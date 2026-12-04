@@ -1,0 +1,3014 @@
+from datetime import datetime, timedelta, timezone
+import hashlib
+import re
+from typing import Any, Dict, List, Optional, Tuple
+from cryptography.hazmat.primitives import serialization
+import oci
+
+
+PROTOCOL_MAP = {
+    "all": "All Protocols",
+    "1": "ICMP",
+    "6": "TCP",
+    "17": "UDP",
+    "58": "ICMPv6",
+}
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def normalize_pem(pem_text: str) -> str:
+    """Normalize PEM private key text pasted from browsers, terminals, or files."""
+    raw = (pem_text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    lines = [line.strip() for line in raw.splitlines() if line.strip() and line.strip() != "OCI_API_KEY"]
+    text = "\n".join(lines)
+
+    # Handle single-line flattened PEM paste (e.g. spaces instead of newlines)
+    m = re.match(r"^(-----BEGIN [A-Z0-9 ]+-----)\s+(.+?)\s+(-----END [A-Z0-9 ]+-----)$", text)
+    if m:
+        header, body, footer = m.group(1), re.sub(r"\s+", "", m.group(2)), m.group(3)
+        wrapped = "\n".join(body[i:i + 64] for i in range(0, len(body), 64))
+        text = f"{header}\n{wrapped}\n{footer}"
+
+    return text + ("\n" if text and not text.endswith("\n") else "")
+
+
+def normalize_tenancy_fields(tenancy: dict) -> dict:
+    """Return a copy of tenancy fields trimmed and normalized for OCI SDK."""
+    normalized = dict(tenancy)
+    if normalized.get("user_ocid"):
+        normalized["user_ocid"] = re.sub(r"\s+", "", normalized["user_ocid"])
+    if normalized.get("tenancy_ocid"):
+        normalized["tenancy_ocid"] = re.sub(r"\s+", "", normalized["tenancy_ocid"])
+    if normalized.get("region"):
+        normalized["region"] = normalized["region"].strip().lower()
+    if normalized.get("fingerprint"):
+        normalized["fingerprint"] = re.sub(r"\s+", "", normalized["fingerprint"]).lower()
+    if normalized.get("private_key_pem"):
+        normalized["private_key_pem"] = normalize_pem(normalized["private_key_pem"])
+    return normalized
+
+
+def compute_pem_md5_fingerprint(pem_text: str) -> str:
+    """Load an unencrypted private key and return its OCI MD5 colon-hex fingerprint."""
+    private_key = oci.signer.load_private_key(pem_text, None)
+    pub_der = private_key.public_key().public_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    digest = hashlib.md5(pub_der).hexdigest()
+    return ":".join(digest[i:i + 2] for i in range(0, len(digest), 2))
+
+
+def build_oci_config(tenancy: dict, region_override: Optional[str] = None) -> dict:
+    """Build an OCI SDK config dict from a stored tenancy record."""
+    norm = normalize_tenancy_fields(tenancy)
+    return {
+        "user": norm["user_ocid"],
+        "fingerprint": norm["fingerprint"],
+        "tenancy": norm["tenancy_ocid"],
+        "region": (region_override or norm["region"]).strip().lower(),
+        "key_content": norm["private_key_pem"],
+    }
+
+
+def validate_oci_credentials(tenancy: dict) -> Tuple[bool, Dict[str, str]]:
+    """
+    Validate OCI config format, verify key-to-fingerprint match locally,
+    and verify authentication against OCI Identity API.
+    Returns (is_valid, details_dict) with resolved tenancy_name and user_name.
+    """
+    norm = normalize_tenancy_fields(tenancy)
+
+    if not norm.get("user_ocid", "").startswith("ocid1.user."):
+        return False, {"message": "Invalid User OCID: must start with 'ocid1.user.'."}
+    if not norm.get("tenancy_ocid", "").startswith("ocid1.tenancy."):
+        return False, {"message": "Invalid Tenancy OCID: must start with 'ocid1.tenancy.'."}
+
+    try:
+        computed_fp = compute_pem_md5_fingerprint(norm["private_key_pem"])
+    except oci.exceptions.MissingPrivateKeyPassphrase:
+        return False, {
+            "message": "The provided private key is encrypted with a passphrase. Please provide an unencrypted PEM private key."
+        }
+    except oci.exceptions.InvalidPrivateKey as exc:
+        return False, {"message": f"Invalid private key: {exc}"}
+    except Exception as exc:
+        return False, {"message": f"Could not parse private key (.pem): {exc}"}
+
+    if computed_fp != norm["fingerprint"]:
+        return False, {
+            "message": (
+                f"Fingerprint mismatch: the Private Key corresponds to '{computed_fp}', "
+                f"which does not match entered Fingerprint '{norm['fingerprint']}'."
+            )
+        }
+
+    try:
+        config = build_oci_config(norm)
+        oci.config.validate_config(config)
+        identity_client = oci.identity.IdentityClient(config)
+
+        tenancy_resp = identity_client.get_tenancy(tenancy_id=config["tenancy"])
+        tenancy_obj = tenancy_resp.data
+        resolved_tenancy_name = getattr(tenancy_obj, "name", "") or norm.get("tenancy_name") or config["tenancy"]
+
+        resolved_user_name = norm.get("user_name") or ""
+        try:
+            user_resp = identity_client.get_user(user_id=config["user"])
+            user_obj = user_resp.data
+            resolved_user_name = getattr(user_obj, "name", "") or resolved_user_name
+        except oci.exceptions.ServiceError:
+            if not resolved_user_name:
+                resolved_user_name = config["user"]
+
+        return True, {
+            "tenancy_name": resolved_tenancy_name,
+            "user_name": resolved_user_name,
+            "region": config["region"],
+            "message": f"Authenticated ({resolved_tenancy_name} / {resolved_user_name})",
+        }
+    except oci.exceptions.InvalidConfig as exc:
+        return False, {"message": f"Invalid OCI config: {exc}"}
+    except oci.exceptions.ServiceError as exc:
+        if exc.status == 401:
+            return False, {
+                "message": (
+                    f"OCI authentication failed (401 {exc.code}): {exc.message} "
+                    "Your Private Key and Fingerprint match locally, so check in OCI Console that: "
+                    "(1) the matching public key is added under this exact User OCID's API Keys, "
+                    "(2) User OCID belongs to this Tenancy OCID, and "
+                    "(3) Region is your Tenancy Home Region or a subscribed/replicated region."
+                )
+            }
+        return False, {"message": f"OCI authentication failed ({exc.status} {exc.code}): {exc.message}"}
+    except Exception as exc:
+        return False, {"message": f"OCI validation error: {exc}"}
+
+
+def _format_port_range(port_range: Any) -> str:
+    if not port_range:
+        return "All"
+    p_min = getattr(port_range, "min", None)
+    p_max = getattr(port_range, "max", None)
+    if p_min is None and p_max is None:
+        return "All"
+    if p_min == p_max:
+        return str(p_min)
+    return f"{p_min}-{p_max}"
+
+
+def _extract_rule_ports(rule: Any) -> Dict[str, str]:
+    proto = str(getattr(rule, "protocol", "") or "").lower()
+    tcp = getattr(rule, "tcp_options", None)
+    udp = getattr(rule, "udp_options", None)
+    icmp = getattr(rule, "icmp_options", None)
+
+    src_port = "All"
+    dst_port = "All"
+    icmp_info = ""
+
+    if tcp:
+        src_port = _format_port_range(getattr(tcp, "source_port_range", None))
+        dst_port = _format_port_range(getattr(tcp, "destination_port_range", None))
+    elif udp:
+        src_port = _format_port_range(getattr(udp, "source_port_range", None))
+        dst_port = _format_port_range(getattr(udp, "destination_port_range", None))
+    elif icmp:
+        i_type = getattr(icmp, "type", None)
+        i_code = getattr(icmp, "code", None)
+        if i_type is not None:
+            icmp_info = f"Type {i_type}" + (f" / Code {i_code}" if i_code is not None else "")
+
+    return {
+        "protocol_code": proto,
+        "protocol_name": PROTOCOL_MAP.get(proto, f"Protocol {proto}" if proto else "Unknown"),
+        "source_port_range": src_port,
+        "destination_port_range": dst_port,
+        "icmp_info": icmp_info,
+    }
+
+
+def _safe_list_all(fn, **kwargs) -> list:
+    return oci.pagination.list_call_get_all_results(fn, **kwargs).data
+
+
+def _list_compartments(identity_client: oci.identity.IdentityClient, tenancy: dict) -> Dict[str, str]:
+    """Return {compartment_ocid: compartment_name} including root tenancy."""
+    compartments: Dict[str, str] = {
+        tenancy["tenancy_ocid"]: f"{tenancy['tenancy_name']} (root)"
+    }
+    try:
+        items = _safe_list_all(
+            identity_client.list_compartments,
+            compartment_id=tenancy["tenancy_ocid"],
+            compartment_id_in_subtree=True,
+            access_level="ANY",
+            lifecycle_state="ACTIVE",
+        )
+        for comp in items:
+            compartments[comp.id] = comp.name
+    except oci.exceptions.ServiceError:
+        # Fallback to root compartment if subtree listing is restricted by IAM policy
+        pass
+    return compartments
+
+
+def _list_subscribed_regions(identity_client: oci.identity.IdentityClient, tenancy: dict) -> List[str]:
+    """Return active subscribed OCI region names for the tenancy."""
+    try:
+        subs = identity_client.list_region_subscriptions(tenancy_id=tenancy["tenancy_ocid"]).data
+        active = [
+            s.region_name
+            for s in subs
+            if getattr(s, "status", "") == "READY" and getattr(s, "region_name", None)
+        ]
+        if active:
+            return active
+    except oci.exceptions.ServiceError:
+        pass
+    return [tenancy["region"]]
+
+
+def sync_tenancy_networking(tenancy: dict) -> Dict[str, Any]:
+    """
+    Collect live OCI networking resources for one enabled tenancy using official OCI SDK clients.
+    """
+    base_config = build_oci_config(tenancy)
+    oci.config.validate_config(base_config)
+
+    identity_client = oci.identity.IdentityClient(base_config)
+    compartments = _list_compartments(identity_client, tenancy)
+    regions = _list_subscribed_regions(identity_client, tenancy)
+
+    vcns: List[dict] = []
+    subnets: List[dict] = []
+    route_tables: List[dict] = []
+    security_lists: List[dict] = []
+    nsgs: List[dict] = []
+    gateways: List[dict] = []
+
+    t_id = tenancy["id"]
+    t_name = tenancy["tenancy_name"]
+
+    for region in regions:
+        reg_config = build_oci_config(tenancy, region_override=region)
+        vnet = oci.core.VirtualNetworkClient(reg_config)
+
+        vcn_name_map: Dict[str, str] = {}
+        subnet_name_map: Dict[str, str] = {}
+        rt_name_map: Dict[str, str] = {}
+        sl_name_map: Dict[str, str] = {}
+        entity_name_map: Dict[str, str] = {}
+
+        region_route_tables: List[Tuple[str, str, Any]] = []
+        region_subnets: List[Tuple[str, str, Any]] = []
+        region_sec_lists: List[Tuple[str, str, Any]] = []
+        region_nsgs: List[Tuple[str, str, Any]] = []
+        region_drgs: List[Tuple[str, str, Any]] = []
+        region_drg_attachments: Dict[str, List[dict]] = {}
+
+        for comp_id, comp_name in compartments.items():
+            # 1. VCNs
+            try:
+                comp_vcns = _safe_list_all(vnet.list_vcns, compartment_id=comp_id)
+            except oci.exceptions.ServiceError:
+                continue
+
+            for vcn in comp_vcns:
+                vcn_name_map[vcn.id] = vcn.display_name or vcn.id
+                vcns.append({
+                    "id": vcn.id,
+                    "display_name": vcn.display_name or vcn.id,
+                    "cidr_block": vcn.cidr_block,
+                    "cidr_blocks": list(vcn.cidr_blocks or []),
+                    "ipv6_cidr_blocks": list(vcn.ipv6_cidr_blocks or []),
+                    "dns_label": vcn.dns_label or "",
+                    "vcn_domain_name": vcn.vcn_domain_name or "",
+                    "default_route_table_id": vcn.default_route_table_id or "",
+                    "default_security_list_id": vcn.default_security_list_id or "",
+                    "default_dhcp_options_id": vcn.default_dhcp_options_id or "",
+                    "lifecycle_state": vcn.lifecycle_state,
+                    "time_created": str(vcn.time_created) if vcn.time_created else "",
+                    "compartment_id": comp_id,
+                    "compartment_name": comp_name,
+                    "region": region,
+                    "tenancy_id": t_id,
+                    "tenancy_name": t_name,
+                })
+
+            # 2. Subnets
+            try:
+                for sub in _safe_list_all(vnet.list_subnets, compartment_id=comp_id):
+                    subnet_name_map[sub.id] = sub.display_name or sub.id
+                    region_subnets.append((comp_id, comp_name, sub))
+            except oci.exceptions.ServiceError:
+                pass
+
+            # 3. Route Tables
+            try:
+                for rt in _safe_list_all(vnet.list_route_tables, compartment_id=comp_id):
+                    rt_name_map[rt.id] = rt.display_name or rt.id
+                    region_route_tables.append((comp_id, comp_name, rt))
+            except oci.exceptions.ServiceError:
+                pass
+
+            # 4. Security Lists
+            try:
+                for sl in _safe_list_all(vnet.list_security_lists, compartment_id=comp_id):
+                    sl_name_map[sl.id] = sl.display_name or sl.id
+                    region_sec_lists.append((comp_id, comp_name, sl))
+            except oci.exceptions.ServiceError:
+                pass
+
+            # 5. Network Security Groups
+            try:
+                for nsg in _safe_list_all(vnet.list_network_security_groups, compartment_id=comp_id):
+                    region_nsgs.append((comp_id, comp_name, nsg))
+            except oci.exceptions.ServiceError:
+                pass
+
+            # 6. Gateways: Internet Gateways
+            try:
+                for igw in _safe_list_all(vnet.list_internet_gateways, compartment_id=comp_id):
+                    entity_name_map[igw.id] = igw.display_name or "Internet Gateway"
+                    gateways.append({
+                        "id": igw.id,
+                        "display_name": igw.display_name or igw.id,
+                        "gateway_type": "Internet Gateway",
+                        "vcn_id": igw.vcn_id,
+                        "vcn_name": vcn_name_map.get(igw.vcn_id, igw.vcn_id),
+                        "route_table_id": getattr(igw, "route_table_id", None) or "",
+                        "is_enabled": getattr(igw, "is_enabled", None),
+                        "block_traffic": None,
+                        "nat_ip": "",
+                        "services": [],
+                        "peering_status": "",
+                        "peer_advertised_cidr": "",
+                        "attachments": [],
+                        "lifecycle_state": igw.lifecycle_state,
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "region": region,
+                        "tenancy_id": t_id,
+                        "tenancy_name": t_name,
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+            # 6b. NAT Gateways
+            try:
+                for nat in _safe_list_all(vnet.list_nat_gateways, compartment_id=comp_id):
+                    entity_name_map[nat.id] = nat.display_name or "NAT Gateway"
+                    gateways.append({
+                        "id": nat.id,
+                        "display_name": nat.display_name or nat.id,
+                        "gateway_type": "NAT Gateway",
+                        "vcn_id": nat.vcn_id,
+                        "vcn_name": vcn_name_map.get(nat.vcn_id, nat.vcn_id),
+                        "route_table_id": getattr(nat, "route_table_id", None) or "",
+                        "is_enabled": not bool(getattr(nat, "block_traffic", False)),
+                        "block_traffic": getattr(nat, "block_traffic", False),
+                        "nat_ip": getattr(nat, "nat_ip", "") or "",
+                        "services": [],
+                        "peering_status": "",
+                        "peer_advertised_cidr": "",
+                        "attachments": [],
+                        "lifecycle_state": nat.lifecycle_state,
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "region": region,
+                        "tenancy_id": t_id,
+                        "tenancy_name": t_name,
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+            # 6c. Service Gateways
+            try:
+                for sgw in _safe_list_all(vnet.list_service_gateways, compartment_id=comp_id):
+                    entity_name_map[sgw.id] = sgw.display_name or "Service Gateway"
+                    svc_names = [
+                        getattr(s, "service_name", "") or getattr(s, "service_id", "")
+                        for s in (getattr(sgw, "services", None) or [])
+                    ]
+                    gateways.append({
+                        "id": sgw.id,
+                        "display_name": sgw.display_name or sgw.id,
+                        "gateway_type": "Service Gateway",
+                        "vcn_id": sgw.vcn_id,
+                        "vcn_name": vcn_name_map.get(sgw.vcn_id, sgw.vcn_id),
+                        "route_table_id": getattr(sgw, "route_table_id", None) or "",
+                        "is_enabled": not bool(getattr(sgw, "block_traffic", False)),
+                        "block_traffic": getattr(sgw, "block_traffic", False),
+                        "nat_ip": "",
+                        "services": svc_names,
+                        "peering_status": "",
+                        "peer_advertised_cidr": "",
+                        "attachments": [],
+                        "lifecycle_state": sgw.lifecycle_state,
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "region": region,
+                        "tenancy_id": t_id,
+                        "tenancy_name": t_name,
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+            # 6d. DRGs & Attachments
+            try:
+                for drg in _safe_list_all(vnet.list_drgs, compartment_id=comp_id):
+                    entity_name_map[drg.id] = drg.display_name or "DRG"
+                    region_drgs.append((comp_id, comp_name, drg))
+                for att in _safe_list_all(vnet.list_drg_attachments, compartment_id=comp_id):
+                    net_details = getattr(att, "network_details", None)
+                    net_type = getattr(net_details, "type", "") if net_details else ""
+                    att_vcn = getattr(att, "vcn_id", None) or (
+                        getattr(net_details, "id", None) if net_details and net_type == "VCN" else ""
+                    )
+                    region_drg_attachments.setdefault(att.drg_id, []).append({
+                        "id": att.id,
+                        "display_name": att.display_name or att.id,
+                        "network_type": net_type or ("VCN" if att_vcn else "OTHER"),
+                        "vcn_id": att_vcn or "",
+                        "vcn_name": vcn_name_map.get(att_vcn, att_vcn) if att_vcn else "",
+                        "lifecycle_state": att.lifecycle_state,
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+            # 6e. Local Peering Gateways (per VCN in this compartment)
+            for vcn in comp_vcns:
+                try:
+                    for lpg in _safe_list_all(vnet.list_local_peering_gateways, compartment_id=comp_id, vcn_id=vcn.id):
+                        entity_name_map[lpg.id] = lpg.display_name or "Local Peering Gateway"
+                        gateways.append({
+                            "id": lpg.id,
+                            "display_name": lpg.display_name or lpg.id,
+                            "gateway_type": "Local Peering Gateway",
+                            "vcn_id": lpg.vcn_id,
+                            "vcn_name": vcn_name_map.get(lpg.vcn_id, lpg.vcn_id),
+                            "route_table_id": getattr(lpg, "route_table_id", None) or "",
+                            "is_enabled": None,
+                            "block_traffic": None,
+                            "nat_ip": "",
+                            "services": [],
+                            "peering_status": getattr(lpg, "peering_status", "") or "",
+                            "peer_advertised_cidr": getattr(lpg, "peer_advertised_cidr", "") or "",
+                            "attachments": [],
+                            "lifecycle_state": lpg.lifecycle_state,
+                            "compartment_id": comp_id,
+                            "compartment_name": comp_name,
+                            "region": region,
+                            "tenancy_id": t_id,
+                            "tenancy_name": t_name,
+                        })
+                except oci.exceptions.ServiceError:
+                    pass
+
+        # Finalize DRGs with resolved attachments and VCN names across all compartments
+        for comp_id, comp_name, drg in region_drgs:
+            atts = region_drg_attachments.get(drg.id, [])
+            for att in atts:
+                if att.get("vcn_id"):
+                    att["vcn_name"] = vcn_name_map.get(att["vcn_id"], att["vcn_id"])
+            gateways.append({
+                "id": drg.id,
+                "display_name": drg.display_name or drg.id,
+                "gateway_type": "DRG",
+                "vcn_id": atts[0]["vcn_id"] if atts else "",
+                "vcn_name": ", ".join(a["vcn_name"] or a["display_name"] for a in atts) if atts else "Unattached",
+                "route_table_id": "",
+                "is_enabled": None,
+                "block_traffic": None,
+                "nat_ip": "",
+                "services": [],
+                "peering_status": "",
+                "peer_advertised_cidr": "",
+                "attachments": atts,
+                "lifecycle_state": drg.lifecycle_state,
+                "compartment_id": comp_id,
+                "compartment_name": comp_name,
+                "region": region,
+                "tenancy_id": t_id,
+                "tenancy_name": t_name,
+            })
+
+        # Ensure all gateways in this region have resolved VCN names even across compartments
+        for gw in gateways:
+            if gw["region"] == region and gw.get("vcn_id") and gw["gateway_type"] != "DRG":
+                gw["vcn_name"] = vcn_name_map.get(gw["vcn_id"], gw["vcn_id"])
+
+        # Finalize Subnets with resolved VCN, Route Table, Security List names
+        for comp_id, comp_name, sub in region_subnets:
+            sl_ids = list(sub.security_list_ids or [])
+            subnets.append({
+                "id": sub.id,
+                "display_name": sub.display_name or sub.id,
+                "vcn_id": sub.vcn_id,
+                "vcn_name": vcn_name_map.get(sub.vcn_id, sub.vcn_id),
+                "cidr_block": sub.cidr_block,
+                "ipv4_cidr_blocks": list(getattr(sub, "ipv4_cidr_blocks", None) or []),
+                "ipv6_cidr_block": getattr(sub, "ipv6_cidr_block", None) or "",
+                "availability_domain": sub.availability_domain or "Regional",
+                "subnet_access": "Private" if sub.prohibit_public_ip_on_vnic else "Public",
+                "prohibit_public_ip_on_vnic": bool(sub.prohibit_public_ip_on_vnic),
+                "prohibit_internet_ingress": bool(getattr(sub, "prohibit_internet_ingress", False)),
+                "dns_label": sub.dns_label or "",
+                "subnet_domain_name": sub.subnet_domain_name or "",
+                "virtual_router_ip": sub.virtual_router_ip or "",
+                "route_table_id": sub.route_table_id or "",
+                "route_table_name": rt_name_map.get(sub.route_table_id, sub.route_table_id or ""),
+                "security_list_ids": sl_ids,
+                "security_list_names": [sl_name_map.get(sid, sid) for sid in sl_ids],
+                "lifecycle_state": sub.lifecycle_state,
+                "compartment_id": comp_id,
+                "compartment_name": comp_name,
+                "region": region,
+                "tenancy_id": t_id,
+                "tenancy_name": t_name,
+            })
+
+        # Finalize Route Tables with resolved gateway entity names
+        for comp_id, comp_name, rt in region_route_tables:
+            parsed_rules = []
+            for rr in (rt.route_rules or []):
+                ent_id = getattr(rr, "network_entity_id", "") or ""
+                parsed_rules.append({
+                    "destination": getattr(rr, "destination", None) or getattr(rr, "cidr_block", "") or "",
+                    "destination_type": getattr(rr, "destination_type", "") or "CIDR_BLOCK",
+                    "network_entity_id": ent_id,
+                    "network_entity_name": entity_name_map.get(ent_id, ent_id),
+                    "route_type": getattr(rr, "route_type", "") or "STATIC",
+                    "description": getattr(rr, "description", "") or "",
+                })
+            route_tables.append({
+                "id": rt.id,
+                "display_name": rt.display_name or rt.id,
+                "vcn_id": rt.vcn_id,
+                "vcn_name": vcn_name_map.get(rt.vcn_id, rt.vcn_id),
+                "route_rules": parsed_rules,
+                "lifecycle_state": rt.lifecycle_state,
+                "compartment_id": comp_id,
+                "compartment_name": comp_name,
+                "region": region,
+                "tenancy_id": t_id,
+                "tenancy_name": t_name,
+            })
+
+        # Finalize Security Lists & rules
+        for comp_id, comp_name, sl in region_sec_lists:
+            ingress = []
+            for rule in (sl.ingress_security_rules or []):
+                ports = _extract_rule_ports(rule)
+                ingress.append({
+                    "direction": "INGRESS",
+                    "source_or_dest": getattr(rule, "source", "") or "",
+                    "source_or_dest_type": getattr(rule, "source_type", "") or "",
+                    "is_stateless": bool(getattr(rule, "is_stateless", False)),
+                    "description": getattr(rule, "description", "") or "",
+                    **ports,
+                })
+            egress = []
+            for rule in (sl.egress_security_rules or []):
+                ports = _extract_rule_ports(rule)
+                egress.append({
+                    "direction": "EGRESS",
+                    "source_or_dest": getattr(rule, "destination", "") or "",
+                    "source_or_dest_type": getattr(rule, "destination_type", "") or "",
+                    "is_stateless": bool(getattr(rule, "is_stateless", False)),
+                    "description": getattr(rule, "description", "") or "",
+                    **ports,
+                })
+            security_lists.append({
+                "id": sl.id,
+                "display_name": sl.display_name or sl.id,
+                "vcn_id": sl.vcn_id,
+                "vcn_name": vcn_name_map.get(sl.vcn_id, sl.vcn_id),
+                "ingress_rules": ingress,
+                "egress_rules": egress,
+                "lifecycle_state": sl.lifecycle_state,
+                "compartment_id": comp_id,
+                "compartment_name": comp_name,
+                "region": region,
+                "tenancy_id": t_id,
+                "tenancy_name": t_name,
+            })
+
+        # Finalize NSGs, NSG security rules, and attached VNICs/IPs
+        vnic_info_cache: Dict[str, dict] = {}
+        res_name_cache: Dict[str, str] = {}
+        compute_client = None
+        lb_client = None
+
+        for comp_id, comp_name, nsg in region_nsgs:
+            nsg_rules = []
+            try:
+                raw_rules = _safe_list_all(
+                    vnet.list_network_security_group_security_rules,
+                    network_security_group_id=nsg.id,
+                )
+                for rule in raw_rules:
+                    ports = _extract_rule_ports(rule)
+                    direction = getattr(rule, "direction", "") or ""
+                    target = (
+                        getattr(rule, "source", "")
+                        if direction == "INGRESS"
+                        else getattr(rule, "destination", "")
+                    ) or ""
+                    target_type = (
+                        getattr(rule, "source_type", "")
+                        if direction == "INGRESS"
+                        else getattr(rule, "destination_type", "")
+                    ) or ""
+                    nsg_rules.append({
+                        "id": getattr(rule, "id", "") or "",
+                        "direction": direction,
+                        "source_or_dest": target,
+                        "source_or_dest_type": target_type,
+                        "is_stateless": bool(getattr(rule, "is_stateless", False)),
+                        "is_valid": getattr(rule, "is_valid", True),
+                        "description": getattr(rule, "description", "") or "",
+                        **ports,
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+            attached_vnics = []
+            try:
+                nsg_vnics = _safe_list_all(
+                    vnet.list_network_security_group_vnics,
+                    network_security_group_id=nsg.id,
+                )
+                for nv in nsg_vnics:
+                    vid = getattr(nv, "vnic_id", None) or ""
+                    rid = getattr(nv, "resource_id", None) or ""
+                    time_assoc = str(getattr(nv, "time_associated", "") or "")
+                    if not vid:
+                        continue
+                    if vid not in vnic_info_cache:
+                        try:
+                            v_obj = vnet.get_vnic(vnic_id=vid).data
+                            vnic_info_cache[vid] = {
+                                "vnic_id": vid,
+                                "vnic_name": getattr(v_obj, "display_name", None) or vid,
+                                "private_ip": getattr(v_obj, "private_ip", None) or "-",
+                                "public_ip": getattr(v_obj, "public_ip", None) or "",
+                                "hostname_label": getattr(v_obj, "hostname_label", None) or "",
+                                "subnet_id": getattr(v_obj, "subnet_id", None) or "",
+                                "subnet_name": subnet_name_map.get(getattr(v_obj, "subnet_id", ""), getattr(v_obj, "subnet_id", "") or "-"),
+                                "is_primary": bool(getattr(v_obj, "is_primary", False)),
+                            }
+                        except Exception:
+                            vnic_info_cache[vid] = {
+                                "vnic_id": vid,
+                                "vnic_name": vid,
+                                "private_ip": "-",
+                                "public_ip": "",
+                                "hostname_label": "",
+                                "subnet_id": "",
+                                "subnet_name": "-",
+                                "is_primary": False,
+                            }
+
+                    res_type = "Resource"
+                    if "loadbalancer." in rid:
+                        res_type = "Load Balancer"
+                    elif "networkloadbalancer." in rid:
+                        res_type = "Network LB"
+                    elif "instance." in rid:
+                        res_type = "Instance"
+                    elif "mounttarget." in rid:
+                        res_type = "Mount Target"
+
+                    res_name = ""
+                    if rid:
+                        if rid in res_name_cache:
+                            res_name = res_name_cache[rid]
+                        else:
+                            try:
+                                if "instance." in rid:
+                                    if compute_client is None:
+                                        compute_client = oci.core.ComputeClient(reg_config)
+                                    res_name = compute_client.get_instance(instance_id=rid).data.display_name or rid
+                                elif "loadbalancer." in rid:
+                                    if lb_client is None:
+                                        lb_client = oci.load_balancer.LoadBalancerClient(reg_config)
+                                    res_name = lb_client.get_load_balancer(load_balancer_id=rid).data.display_name or rid
+                            except Exception:
+                                res_name = ""
+                            res_name_cache[rid] = res_name
+
+                    vdata = dict(vnic_info_cache[vid])
+                    vdata["resource_id"] = rid
+                    vdata["resource_type"] = res_type
+                    vdata["resource_name"] = res_name or vdata["vnic_name"]
+                    vdata["time_associated"] = time_assoc
+                    attached_vnics.append(vdata)
+            except oci.exceptions.ServiceError:
+                pass
+
+            nsgs.append({
+                "id": nsg.id,
+                "display_name": nsg.display_name or nsg.id,
+                "vcn_id": nsg.vcn_id,
+                "vcn_name": vcn_name_map.get(nsg.vcn_id, nsg.vcn_id),
+                "rules": nsg_rules,
+                "attached_vnics": attached_vnics,
+                "lifecycle_state": nsg.lifecycle_state,
+                "compartment_id": comp_id,
+                "compartment_name": comp_name,
+                "region": region,
+                "tenancy_id": t_id,
+                "tenancy_name": t_name,
+            })
+
+    return {
+        "regions": regions,
+        "compartments_count": len(compartments),
+        "vcns": vcns,
+        "subnets": subnets,
+        "route_tables": route_tables,
+        "security_lists": security_lists,
+        "nsgs": nsgs,
+        "gateways": gateways,
+    }
+
+
+def _serialize_dt(val: Any) -> str:
+    return str(val) if val else ""
+
+
+def _resolve_image_info(compute_client: oci.core.ComputeClient, image_cache: Dict[str, dict], image_id: Optional[str]) -> dict:
+    if not image_id:
+        return {"name": "-", "os": "-", "os_version": ""}
+    if image_id in image_cache:
+        return image_cache[image_id]
+    try:
+        img = compute_client.get_image(image_id=image_id).data
+        info = {
+            "name": getattr(img, "display_name", "") or "Image",
+            "os": getattr(img, "operating_system", "") or "-",
+            "os_version": getattr(img, "operating_system_version", "") or "",
+        }
+    except oci.exceptions.ServiceError:
+        info = {"name": "Platform / Unavailable Image", "os": "-", "os_version": ""}
+    image_cache[image_id] = info
+    return info
+
+
+def sync_tenancy_compute(tenancy: dict) -> Dict[str, Any]:
+    """
+    Collect live OCI Compute & Instances components for one enabled tenancy:
+    instances, instance maintenance events, dedicated VM hosts, instance configurations,
+    instance pools, autoscaling configurations, capacity reservations, and custom images.
+    """
+    base_config = build_oci_config(tenancy)
+    oci.config.validate_config(base_config)
+
+    identity_client = oci.identity.IdentityClient(base_config)
+    compartments = _list_compartments(identity_client, tenancy)
+    regions = _list_subscribed_regions(identity_client, tenancy)
+
+    instances: List[dict] = []
+    maintenance_events: List[dict] = []
+    dedicated_hosts: List[dict] = []
+    instance_configs: List[dict] = []
+    instance_pools: List[dict] = []
+    autoscaling_configs: List[dict] = []
+    capacity_reservations: List[dict] = []
+    custom_images: List[dict] = []
+
+    t_id = tenancy["id"]
+    t_name = tenancy["tenancy_name"]
+
+    for region in regions:
+        reg_config = build_oci_config(tenancy, region_override=region)
+        compute = oci.core.ComputeClient(reg_config)
+        compute_mgmt = oci.core.ComputeManagementClient(reg_config)
+        autoscaling = oci.autoscaling.AutoScalingClient(reg_config)
+        vnet = oci.core.VirtualNetworkClient(reg_config)
+        bs = oci.core.BlockstorageClient(reg_config)
+        wr_client = oci.work_requests.WorkRequestClient(reg_config)
+        osmh_client = oci.os_management_hub.ManagedInstanceClient(reg_config) if hasattr(oci, "os_management_hub") else None
+        vol_meta_cache: Dict[str, dict] = {}
+
+        def _get_volume_meta(vol_id: Optional[str]) -> dict:
+            if not vol_id:
+                return {}
+            if vol_id in vol_meta_cache:
+                return vol_meta_cache[vol_id]
+            meta: dict = {}
+            try:
+                if ".bootvolume." in vol_id:
+                    vobj = bs.get_boot_volume(boot_volume_id=vol_id).data
+                else:
+                    vobj = bs.get_volume(volume_id=vol_id).data
+                meta = {
+                    "display_name": getattr(vobj, "display_name", "") or "",
+                    "size_in_gbs": getattr(vobj, "size_in_gbs", None),
+                    "vpus_per_gb": getattr(vobj, "vpus_per_gb", None),
+                    "is_auto_tune_enabled": bool(getattr(vobj, "is_auto_tune_enabled", False)),
+                }
+            except Exception:
+                meta = {}
+            vol_meta_cache[vol_id] = meta
+            return meta
+
+        image_cache: Dict[str, dict] = {}
+        vcn_name_map: Dict[str, str] = {}
+        rt_name_map: Dict[str, str] = {}
+        sl_name_map: Dict[str, str] = {}
+        subnet_name_map: Dict[str, str] = {}
+        subnet_meta_map: Dict[str, dict] = {}
+        subnet_vcn_map: Dict[str, str] = {}
+        nsg_name_map: Dict[str, str] = {}
+        instance_name_map: Dict[str, str] = {}
+        dedicated_host_name_map: Dict[str, str] = {}
+        cap_res_name_map: Dict[str, str] = {}
+        inst_cfg_name_map: Dict[str, str] = {}
+        inst_pool_name_map: Dict[str, str] = {}
+
+        # Pre-resolve VCN, Route Table, Security List, Subnet & NSG names in this region
+        raw_subnets_region: List[Any] = []
+        for comp_id in compartments:
+            try:
+                for vcn in _safe_list_all(vnet.list_vcns, compartment_id=comp_id):
+                    vcn_name_map[vcn.id] = vcn.display_name or "VCN"
+            except oci.exceptions.ServiceError:
+                pass
+            try:
+                for rt in _safe_list_all(vnet.list_route_tables, compartment_id=comp_id):
+                    rt_name_map[rt.id] = rt.display_name or "Route Table"
+            except oci.exceptions.ServiceError:
+                pass
+            try:
+                for sl in _safe_list_all(vnet.list_security_lists, compartment_id=comp_id):
+                    sl_name_map[sl.id] = sl.display_name or "Security List"
+            except oci.exceptions.ServiceError:
+                pass
+            try:
+                for sub in _safe_list_all(vnet.list_subnets, compartment_id=comp_id):
+                    subnet_name_map[sub.id] = sub.display_name or "Subnet"
+                    subnet_vcn_map[sub.id] = sub.vcn_id
+                    raw_subnets_region.append(sub)
+            except oci.exceptions.ServiceError:
+                pass
+            try:
+                for nsg in _safe_list_all(vnet.list_network_security_groups, compartment_id=comp_id):
+                    nsg_name_map[nsg.id] = nsg.display_name or "NSG"
+            except oci.exceptions.ServiceError:
+                pass
+
+        for sub in raw_subnets_region:
+            rt_id = getattr(sub, "route_table_id", "") or ""
+            sl_ids = list(getattr(sub, "security_list_ids", None) or [])
+            subnet_meta_map[sub.id] = {
+                "cidr": getattr(sub, "cidr_block", "") or "",
+                "access": "Private" if getattr(sub, "prohibit_public_ip_on_vnic", False) else "Public",
+                "route_table_name": rt_name_map.get(rt_id, "-") if rt_id else "-",
+                "security_list_names": [sl_name_map.get(sid, "Security List") for sid in sl_ids],
+            }
+
+        # Collect Dedicated Hosts, Capacity Reservations, Instance Configs first for cross-references
+        raw_hosts: List[Tuple[str, str, Any]] = []
+        raw_resvs: List[Tuple[str, str, Any]] = []
+        raw_inst_cfgs: List[Tuple[str, str, Any]] = []
+        raw_pools: List[Tuple[str, str, Any]] = []
+        raw_instances: List[Tuple[str, str, Any]] = []
+        raw_maint: List[Tuple[str, str, Any]] = []
+        raw_autoscale: List[Tuple[str, str, Any]] = []
+
+        for comp_id, comp_name in compartments.items():
+            # Dedicated VM Hosts
+            try:
+                for host in _safe_list_all(compute.list_dedicated_vm_hosts, compartment_id=comp_id):
+                    dedicated_host_name_map[host.id] = host.display_name or "Dedicated Host"
+                    raw_hosts.append((comp_id, comp_name, host))
+            except oci.exceptions.ServiceError:
+                pass
+
+            # Capacity Reservations
+            try:
+                for cr in _safe_list_all(compute.list_compute_capacity_reservations, compartment_id=comp_id):
+                    cap_res_name_map[cr.id] = cr.display_name or "Capacity Reservation"
+                    raw_resvs.append((comp_id, comp_name, cr))
+            except oci.exceptions.ServiceError:
+                pass
+
+            # Instance Configurations
+            try:
+                for ic in _safe_list_all(compute_mgmt.list_instance_configurations, compartment_id=comp_id):
+                    inst_cfg_name_map[ic.id] = ic.display_name or "Instance Configuration"
+                    raw_inst_cfgs.append((comp_id, comp_name, ic))
+            except oci.exceptions.ServiceError:
+                pass
+
+            # Instance Pools
+            try:
+                for ipool in _safe_list_all(compute_mgmt.list_instance_pools, compartment_id=comp_id):
+                    inst_pool_name_map[ipool.id] = ipool.display_name or "Instance Pool"
+                    raw_pools.append((comp_id, comp_name, ipool))
+            except oci.exceptions.ServiceError:
+                pass
+
+            # Instances
+            try:
+                for inst in _safe_list_all(compute.list_instances, compartment_id=comp_id):
+                    if inst.lifecycle_state == "TERMINATED":
+                        continue
+                    instance_name_map[inst.id] = inst.display_name or "Instance"
+                    raw_instances.append((comp_id, comp_name, inst))
+            except oci.exceptions.ServiceError:
+                pass
+
+            # Instance Maintenance Events
+            try:
+                for ev in _safe_list_all(compute.list_instance_maintenance_events, compartment_id=comp_id):
+                    raw_maint.append((comp_id, comp_name, ev))
+            except oci.exceptions.ServiceError:
+                pass
+
+            # Autoscaling Configurations
+            try:
+                for acfg in _safe_list_all(autoscaling.list_auto_scaling_configurations, compartment_id=comp_id):
+                    raw_autoscale.append((comp_id, comp_name, acfg))
+            except oci.exceptions.ServiceError:
+                pass
+
+            # Custom Images (strictly user compartment images, excluding Oracle platform images)
+            try:
+                for img in _safe_list_all(compute.list_images, compartment_id=comp_id):
+                    if img.compartment_id == comp_id:
+                        image_cache[img.id] = {
+                            "name": img.display_name or "Custom Image",
+                            "os": getattr(img, "operating_system", "") or "-",
+                            "os_version": getattr(img, "operating_system_version", "") or "",
+                        }
+                        launch_opts = getattr(img, "launch_options", None)
+                        custom_images.append({
+                            "id": img.id,
+                            "display_name": img.display_name or "Custom Image",
+                            "operating_system": getattr(img, "operating_system", "") or "-",
+                            "operating_system_version": getattr(img, "operating_system_version", "") or "",
+                            "size_in_mbs": getattr(img, "size_in_mbs", None),
+                            "billable_size_in_gbs": getattr(img, "billable_size_in_gbs", None),
+                            "launch_mode": getattr(img, "launch_mode", "") or "-",
+                            "network_type": getattr(launch_opts, "network_type", "") if launch_opts else "",
+                            "boot_volume_type": getattr(launch_opts, "boot_volume_type", "") if launch_opts else "",
+                            "create_image_allowed": bool(getattr(img, "create_image_allowed", False)),
+                            "lifecycle_state": img.lifecycle_state,
+                            "time_created": _serialize_dt(img.time_created),
+                            "compartment_id": comp_id,
+                            "compartment_name": comp_name,
+                            "region": region,
+                            "tenancy_id": t_id,
+                            "tenancy_name": t_name,
+                        })
+            except oci.exceptions.ServiceError:
+                pass
+
+        # Index VNIC attachments, Volume attachments & Console Connections per compartment
+        vnic_by_instance: Dict[str, List[dict]] = {}
+        vols_by_instance: Dict[str, List[dict]] = {}
+        console_by_instance: Dict[str, List[dict]] = {}
+        ads_seen = set(inst.availability_domain for _, _, inst in raw_instances if getattr(inst, "availability_domain", None))
+
+        for comp_id in compartments:
+            # Instance Console Connections
+            try:
+                for cc in _safe_list_all(compute.list_instance_console_connections, compartment_id=comp_id):
+                    if getattr(cc, "lifecycle_state", "") == "DELETED":
+                        continue
+                    console_by_instance.setdefault(cc.instance_id, []).append({
+                        "id": cc.id,
+                        "fingerprint": getattr(cc, "fingerprint", "") or "-",
+                        "service_host_key_fingerprint": getattr(cc, "service_host_key_fingerprint", "") or "-",
+                        "lifecycle_state": getattr(cc, "lifecycle_state", "") or "-",
+                    })
+            except Exception:
+                pass
+
+            # VNIC attachments -> resolve VNIC details
+            try:
+                for va in _safe_list_all(compute.list_vnic_attachments, compartment_id=comp_id):
+                    if va.lifecycle_state == "DETACHED":
+                        continue
+                    sub_vcn_id = subnet_vcn_map.get(va.subnet_id, "")
+                    sub_meta = subnet_meta_map.get(va.subnet_id, {})
+                    vnic_info = {
+                        "display_name": va.display_name or "VNIC",
+                        "vcn_name": vcn_name_map.get(sub_vcn_id, "-") if sub_vcn_id else "-",
+                        "subnet_name": subnet_name_map.get(va.subnet_id, "Subnet"),
+                        "subnet_cidr": sub_meta.get("cidr", ""),
+                        "subnet_access": sub_meta.get("access", ""),
+                        "route_table_name": sub_meta.get("route_table_name", "-"),
+                        "security_list_names": list(sub_meta.get("security_list_names", [])),
+                        "private_ip": "",
+                        "public_ip": "",
+                        "ipv6_addresses": [],
+                        "hostname": "",
+                        "mac_address": "",
+                        "is_primary": False,
+                        "skip_source_dest_check": False,
+                        "nsg_names": [],
+                        "lifecycle_state": va.lifecycle_state,
+                    }
+                    if getattr(va, "vnic_id", None):
+                        try:
+                            vobj = vnet.get_vnic(vnic_id=va.vnic_id).data
+                            vsub_id = getattr(vobj, "subnet_id", None) or va.subnet_id
+                            v_vcn_id = subnet_vcn_map.get(vsub_id, "")
+                            v_meta = subnet_meta_map.get(vsub_id, sub_meta)
+                            vnic_info["display_name"] = getattr(vobj, "display_name", "") or vnic_info["display_name"]
+                            vnic_info["vcn_name"] = vcn_name_map.get(v_vcn_id, vnic_info["vcn_name"]) if v_vcn_id else vnic_info["vcn_name"]
+                            vnic_info["subnet_name"] = subnet_name_map.get(vsub_id, vnic_info["subnet_name"])
+                            vnic_info["subnet_cidr"] = v_meta.get("cidr", "")
+                            vnic_info["subnet_access"] = v_meta.get("access", "")
+                            vnic_info["route_table_name"] = v_meta.get("route_table_name", "-")
+                            vnic_info["security_list_names"] = list(v_meta.get("security_list_names", []))
+                            vnic_info["private_ip"] = getattr(vobj, "private_ip", "") or ""
+                            vnic_info["public_ip"] = getattr(vobj, "public_ip", "") or ""
+                            vnic_info["ipv6_addresses"] = list(getattr(vobj, "ipv6_addresses", None) or [])
+                            vnic_info["hostname"] = getattr(vobj, "hostname_label", "") or ""
+                            vnic_info["mac_address"] = getattr(vobj, "mac_address", "") or ""
+                            vnic_info["is_primary"] = bool(getattr(vobj, "is_primary", False))
+                            vnic_info["skip_source_dest_check"] = bool(getattr(vobj, "skip_source_dest_check", False))
+                            vnic_info["nsg_names"] = [
+                                nsg_name_map.get(nid, "NSG") for nid in (getattr(vobj, "nsg_ids", None) or [])
+                            ]
+                        except oci.exceptions.ServiceError:
+                            pass
+                    vnic_by_instance.setdefault(va.instance_id, []).append(vnic_info)
+            except oci.exceptions.ServiceError:
+                pass
+
+            # Block Volume attachments
+            try:
+                for vol in _safe_list_all(compute.list_volume_attachments, compartment_id=comp_id):
+                    if vol.lifecycle_state == "DETACHED":
+                        continue
+                    vol_id = getattr(vol, "volume_id", None)
+                    vmeta = _get_volume_meta(vol_id)
+                    is_secondary_boot = bool(vol_id and ".bootvolume." in vol_id)
+                    vols_by_instance.setdefault(vol.instance_id, []).append({
+                        "id": vol_id or vol.id,
+                        "display_name": vmeta.get("display_name") or vol.display_name or "Block Volume",
+                        "attachment_name": vol.display_name or "-",
+                        "kind": "Block Volume (Boot Image)" if is_secondary_boot else "Block Volume",
+                        "size_in_gbs": vmeta.get("size_in_gbs"),
+                        "vpus_per_gb": vmeta.get("vpus_per_gb"),
+                        "is_auto_tune_enabled": vmeta.get("is_auto_tune_enabled", False),
+                        "attachment_type": getattr(vol, "attachment_type", "") or "-",
+                        "device": getattr(vol, "device", "") or "-",
+                        "is_read_only": bool(getattr(vol, "is_read_only", False)),
+                        "is_shareable": bool(getattr(vol, "is_shareable", False)),
+                        "is_multipath": bool(getattr(vol, "is_multipath", False)),
+                        "iscsi_login_state": getattr(vol, "iscsi_login_state", "") or "-",
+                        "in_transit_encryption": bool(getattr(vol, "is_pv_encryption_in_transit_enabled", False) or getattr(vol, "is_encryption_in_transit_enabled", False)),
+                        "lifecycle_state": vol.lifecycle_state,
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+            # Boot Volume attachments (per AD)
+            for ad in ads_seen:
+                try:
+                    for bvol in _safe_list_all(compute.list_boot_volume_attachments, availability_domain=ad, compartment_id=comp_id):
+                        if bvol.lifecycle_state == "DETACHED":
+                            continue
+                        bvid = getattr(bvol, "boot_volume_id", None)
+                        bvmeta = _get_volume_meta(bvid)
+                        vols_by_instance.setdefault(bvol.instance_id, []).append({
+                            "id": bvid or bvol.id,
+                            "display_name": bvmeta.get("display_name") or bvol.display_name or "Boot Volume",
+                            "attachment_name": bvol.display_name or "-",
+                            "kind": "Boot Volume",
+                            "size_in_gbs": bvmeta.get("size_in_gbs"),
+                            "vpus_per_gb": bvmeta.get("vpus_per_gb"),
+                            "is_auto_tune_enabled": bvmeta.get("is_auto_tune_enabled", False),
+                            "attachment_type": "boot",
+                            "device": "Boot Device",
+                            "is_read_only": False,
+                            "is_shareable": False,
+                            "is_multipath": False,
+                            "iscsi_login_state": "-",
+                            "in_transit_encryption": bool(getattr(bvol, "is_pv_encryption_in_transit_enabled", False) or getattr(bvol, "is_encryption_in_transit_enabled", False)),
+                            "lifecycle_state": bvol.lifecycle_state,
+                        })
+                except oci.exceptions.ServiceError:
+                    pass
+
+        # 1. Finalize Instances (all Oracle Docs fields resolved cleanly without raw OCIDs)
+        for comp_id, comp_name, inst in raw_instances:
+            sc = getattr(inst, "shape_config", None)
+            img_info = _resolve_image_info(compute, image_cache, getattr(inst, "image_id", None))
+            agent_cfg = getattr(inst, "agent_config", None)
+            launch_opts = getattr(inst, "launch_options", None)
+            src_det = getattr(inst, "source_details", None)
+            avail_cfg = getattr(inst, "availability_config", None)
+            inst_opts = getattr(inst, "instance_options", None)
+            plat_cfg = getattr(inst, "platform_config", None)
+            preempt_cfg = getattr(inst, "preemptible_instance_config", None)
+
+            dvh_id = getattr(inst, "dedicated_vm_host_id", None) or ""
+            cr_id = getattr(inst, "capacity_reservation_id", None) or ""
+            ic_id = getattr(inst, "instance_configuration_id", None) or ""
+
+            inst_vnics = vnic_by_instance.get(inst.id, [])
+            primary_vnic = next((v for v in inst_vnics if v.get("is_primary")), inst_vnics[0] if inst_vnics else None)
+            inst_vols = vols_by_instance.get(inst.id, [])
+            boot_vol = next((v for v in inst_vols if v.get("kind") == "Boot Volume"), None)
+
+            # Work Requests for this instance
+            inst_work_requests: List[dict] = []
+            try:
+                for wr in _safe_list_all(wr_client.list_work_requests, compartment_id=comp_id, resource_id=inst.id):
+                    inst_work_requests.append({
+                        "id": getattr(wr, "id", "") or "",
+                        "operation_type": getattr(wr, "operation_type", "") or "-",
+                        "status": getattr(wr, "status", "") or "-",
+                        "percent_complete": getattr(wr, "percent_complete", None),
+                        "time_accepted": _serialize_dt(getattr(wr, "time_accepted", None)),
+                        "time_started": _serialize_dt(getattr(wr, "time_started", None)),
+                        "time_finished": _serialize_dt(getattr(wr, "time_finished", None)),
+                    })
+            except Exception:
+                pass
+
+            # OS Management Hub (if registered & enabled on this instance)
+            osmh_info: dict = {"registered": False, "status": "Not Registered", "updates_available": None}
+            if osmh_client is not None:
+                try:
+                    mi = osmh_client.get_managed_instance(managed_instance_id=inst.id).data
+                    osmh_info = {
+                        "registered": True,
+                        "status": getattr(mi, "status", "") or "ACTIVE",
+                        "os_family": getattr(mi, "os_family", "") or "-",
+                        "os_name": getattr(mi, "os_name", "") or "-",
+                        "os_kernel_version": getattr(mi, "os_kernel_version", "") or "-",
+                        "architecture": getattr(mi, "architecture", "") or "-",
+                        "installed_packages": getattr(mi, "installed_packages", None),
+                        "updates_available": getattr(mi, "updates_available", None),
+                        "security_updates_available": getattr(mi, "security_updates_available", None),
+                        "bug_updates_available": getattr(mi, "bug_updates_available", None),
+                        "other_updates_available": getattr(mi, "other_updates_available", None),
+                        "is_reboot_required": bool(getattr(mi, "is_reboot_required", False)),
+                        "agent_version": getattr(mi, "agent_version", "") or "-",
+                        "time_last_checkin": _serialize_dt(getattr(mi, "time_last_checkin", None)),
+                    }
+                except Exception:
+                    pass
+
+            # Sanitized metadata summary & tags
+            raw_meta = dict(getattr(inst, "metadata", None) or {})
+            meta_items = []
+            for mk, mv in raw_meta.items():
+                if mk in ("ssh_authorized_keys", "user_data"):
+                    line_cnt = len([ln for ln in str(mv).splitlines() if ln.strip()])
+                    summary_val = f"Configured ({line_cnt} entry, {len(str(mv))} chars)" if mk == "ssh_authorized_keys" else f"Configured ({len(str(mv))} chars)"
+                else:
+                    sv = str(mv)
+                    summary_val = sv if len(sv) <= 180 else sv[:177] + "..."
+                meta_items.append({"key": mk, "value": summary_val})
+
+            plugins = []
+            if agent_cfg and getattr(agent_cfg, "plugins_config", None):
+                for pl in agent_cfg.plugins_config:
+                    plugins.append({
+                        "name": getattr(pl, "name", "") or "-",
+                        "desired_state": getattr(pl, "desired_state", "") or "-",
+                    })
+
+            instances.append({
+                "id": inst.id,
+                "display_name": inst.display_name or "Instance",
+                "vcn_name": primary_vnic.get("vcn_name", "-") if primary_vnic else "-",
+                "subnet_name": primary_vnic.get("subnet_name", "-") if primary_vnic else "-",
+                "shape": inst.shape or "-",
+                "ocpus": getattr(sc, "ocpus", None) if sc else None,
+                "vcpus": getattr(sc, "vcpus", None) if sc else None,
+                "memory_in_gbs": getattr(sc, "memory_in_gbs", None) if sc else None,
+                "baseline_ocpu_utilization": getattr(sc, "baseline_ocpu_utilization", "") if sc else "",
+                "processor_description": getattr(sc, "processor_description", "") if sc else "",
+                "networking_bandwidth_in_gbps": getattr(sc, "networking_bandwidth_in_gbps", None) if sc else None,
+                "max_vnic_attachments": getattr(sc, "max_vnic_attachments", None) if sc else None,
+                "gpus": getattr(sc, "gpus", 0) if sc else 0,
+                "gpu_description": getattr(sc, "gpu_description", "") if sc else "",
+                "local_disks": getattr(sc, "local_disks", 0) if sc else 0,
+                "local_disks_total_size_in_gbs": getattr(sc, "local_disks_total_size_in_gbs", None) if sc else None,
+                "local_disk_description": getattr(sc, "local_disk_description", "") if sc else "",
+                "image_name": img_info["name"],
+                "operating_system": f"{img_info['os']} {img_info['os_version']}".strip(),
+                "source_type": getattr(src_det, "source_type", "") if src_det else "-",
+                "boot_volume_size_in_gbs": (getattr(src_det, "boot_volume_size_in_gbs", None) if src_det else None) or (boot_vol.get("size_in_gbs") if boot_vol else None),
+                "boot_volume_vpus_per_gb": (getattr(src_det, "boot_volume_vpus_per_gb", None) if src_det else None) or (boot_vol.get("vpus_per_gb") if boot_vol else None),
+                "availability_domain": inst.availability_domain or "-",
+                "fault_domain": inst.fault_domain or "-",
+                "launch_mode": getattr(inst, "launch_mode", "") or "-",
+                "boot_volume_type": getattr(launch_opts, "boot_volume_type", "") if launch_opts else "-",
+                "firmware": getattr(launch_opts, "firmware", "") if launch_opts else "-",
+                "network_type": getattr(launch_opts, "network_type", "") if launch_opts else "-",
+                "remote_data_volume_type": getattr(launch_opts, "remote_data_volume_type", "") if launch_opts else "-",
+                "pv_encryption_in_transit": bool(getattr(launch_opts, "is_pv_encryption_in_transit_enabled", False)) if launch_opts else False,
+                "consistent_volume_naming": bool(getattr(launch_opts, "is_consistent_volume_naming_enabled", False)) if launch_opts else False,
+                "recovery_action": getattr(avail_cfg, "recovery_action", "") if avail_cfg else "-",
+                "live_migration_preferred": getattr(avail_cfg, "is_live_migration_preferred", None) if avail_cfg else None,
+                "legacy_imds_disabled": bool(getattr(inst_opts, "are_legacy_imds_endpoints_disabled", False)) if inst_opts else False,
+                "platform_type": getattr(plat_cfg, "type", "") if plat_cfg else "",
+                "secure_boot_enabled": bool(getattr(plat_cfg, "is_secure_boot_enabled", False)) if plat_cfg else False,
+                "tpm_enabled": bool(getattr(plat_cfg, "is_trusted_platform_module_enabled", False)) if plat_cfg else False,
+                "measured_boot_enabled": bool(getattr(plat_cfg, "is_measured_boot_enabled", False)) if plat_cfg else False,
+                "memory_encryption_enabled": bool(getattr(plat_cfg, "is_memory_encryption_enabled", False)) if plat_cfg else False,
+                "is_preemptible": bool(preempt_cfg),
+                "dedicated_host_name": dedicated_host_name_map.get(dvh_id, "") if dvh_id else "",
+                "capacity_reservation_name": cap_res_name_map.get(cr_id, "") if cr_id else "",
+                "instance_configuration_name": inst_cfg_name_map.get(ic_id, "") if ic_id else "",
+                "monitoring_disabled": bool(getattr(agent_cfg, "is_monitoring_disabled", False)) if agent_cfg else False,
+                "management_disabled": bool(getattr(agent_cfg, "is_management_disabled", False)) if agent_cfg else False,
+                "all_plugins_disabled": bool(getattr(agent_cfg, "are_all_plugins_disabled", False)) if agent_cfg else False,
+                "agent_plugins": plugins,
+                "console_connections": console_by_instance.get(inst.id, []),
+                "work_requests": inst_work_requests,
+                "os_management": osmh_info,
+                "metadata_items": meta_items,
+                "freeform_tags": dict(getattr(inst, "freeform_tags", None) or {}),
+                "defined_tags": dict(getattr(inst, "defined_tags", None) or {}),
+                "system_tags": dict(getattr(inst, "system_tags", None) or {}),
+                "time_maintenance_reboot_due": _serialize_dt(getattr(inst, "time_maintenance_reboot_due", None)),
+                "vnics": inst_vnics,
+                "volumes": inst_vols,
+                "lifecycle_state": inst.lifecycle_state,
+                "time_created": _serialize_dt(inst.time_created),
+                "compartment_id": comp_id,
+                "compartment_name": comp_name,
+                "region": region,
+                "tenancy_id": t_id,
+                "tenancy_name": t_name,
+            })
+
+        # 2. Finalize Instance Maintenance Events
+        for comp_id, comp_name, ev in raw_maint:
+            maintenance_events.append({
+                "id": ev.id,
+                "display_name": ev.display_name or "Maintenance Event",
+                "instance_name": instance_name_map.get(ev.instance_id, "Instance"),
+                "maintenance_category": getattr(ev, "maintenance_category", "") or "-",
+                "maintenance_reason": getattr(ev, "maintenance_reason", "") or "-",
+                "instance_action": getattr(ev, "instance_action", "") or "-",
+                "alternative_resolution_actions": list(getattr(ev, "alternative_resolution_actions", None) or []),
+                "time_window_start": _serialize_dt(getattr(ev, "time_window_start", None)),
+                "estimated_duration": getattr(ev, "estimated_duration", "") or "-",
+                "time_started": _serialize_dt(getattr(ev, "time_started", None)),
+                "time_finished": _serialize_dt(getattr(ev, "time_finished", None)),
+                "time_hard_due_date": _serialize_dt(getattr(ev, "time_hard_due_date", None)),
+                "can_reschedule": bool(getattr(ev, "can_reschedule", False)),
+                "description": getattr(ev, "description", "") or "",
+                "lifecycle_state": ev.lifecycle_state,
+                "lifecycle_details": getattr(ev, "lifecycle_details", "") or "",
+                "compartment_id": comp_id,
+                "compartment_name": comp_name,
+                "region": region,
+                "tenancy_id": t_id,
+                "tenancy_name": t_name,
+            })
+
+        # 3. Finalize Dedicated VM Hosts & Hosted Instances
+        for comp_id, comp_name, host in raw_hosts:
+            hosted = []
+            try:
+                for hi in _safe_list_all(compute.list_dedicated_vm_host_instances, compartment_id=comp_id, dedicated_vm_host_id=host.id):
+                    hosted.append({
+                        "instance_name": instance_name_map.get(hi.instance_id, "Instance"),
+                        "shape": getattr(hi, "shape", "") or "-",
+                        "availability_domain": getattr(hi, "availability_domain", "") or "-",
+                        "is_memory_encryption_enabled": bool(getattr(hi, "is_memory_encryption_enabled", False)),
+                        "is_burstable": bool(getattr(hi, "is_burstable", False)),
+                        "time_created": _serialize_dt(getattr(hi, "time_created", None)),
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+            dedicated_hosts.append({
+                "id": host.id,
+                "display_name": host.display_name or "Dedicated Host",
+                "dedicated_vm_host_shape": getattr(host, "dedicated_vm_host_shape", "") or "-",
+                "availability_domain": getattr(host, "availability_domain", "") or "-",
+                "fault_domain": getattr(host, "fault_domain", "") or "-",
+                "total_ocpus": getattr(host, "total_ocpus", None),
+                "remaining_ocpus": getattr(host, "remaining_ocpus", None),
+                "total_memory_in_gbs": getattr(host, "total_memory_in_gbs", None),
+                "remaining_memory_in_gbs": getattr(host, "remaining_memory_in_gbs", None),
+                "total_local_volume_in_gbs": getattr(host, "total_local_volume_in_gbs", None),
+                "remaining_local_volume_in_gbs": getattr(host, "remaining_local_volume_in_gbs", None),
+                "is_memory_encryption_enabled": bool(getattr(host, "is_memory_encryption_enabled", False)),
+                "is_burstable": bool(getattr(host, "is_burstable", False)),
+                "hosted_instances": hosted,
+                "lifecycle_state": host.lifecycle_state,
+                "time_created": _serialize_dt(host.time_created),
+                "compartment_id": comp_id,
+                "compartment_name": comp_name,
+                "region": region,
+                "tenancy_id": t_id,
+                "tenancy_name": t_name,
+            })
+
+        # 4. Finalize Instance Configurations (fetch details)
+        for comp_id, comp_name, ic in raw_inst_cfgs:
+            shape = "-"
+            ocpus = None
+            mem_gb = None
+            image_name = "-"
+            subnet_name = "-"
+            assign_public_ip = False
+            nsg_names: List[str] = []
+            block_vols_count = 0
+            source_type = "-"
+            try:
+                full_ic = compute_mgmt.get_instance_configuration(instance_configuration_id=ic.id).data
+                source_type = getattr(full_ic, "source", "") or "NONE"
+                details = getattr(full_ic, "instance_details", None)
+                launch_det = getattr(details, "launch_details", None) if details else None
+                if launch_det:
+                    shape = getattr(launch_det, "shape", "") or "-"
+                    sc = getattr(launch_det, "shape_config", None)
+                    if sc:
+                        ocpus = getattr(sc, "ocpus", None)
+                        mem_gb = getattr(sc, "memory_in_gbs", None)
+                    src_det = getattr(launch_det, "source_details", None)
+                    if src_det and getattr(src_det, "image_id", None):
+                        image_name = _resolve_image_info(compute, image_cache, src_det.image_id)["name"]
+                    vnic_det = getattr(launch_det, "create_vnic_details", None)
+                    if vnic_det:
+                        sub_id = getattr(vnic_det, "subnet_id", None)
+                        if sub_id:
+                            subnet_name = subnet_name_map.get(sub_id, "Subnet")
+                        assign_public_ip = bool(getattr(vnic_det, "assign_public_ip", False))
+                        nsg_names = [nsg_name_map.get(nid, "NSG") for nid in (getattr(vnic_det, "nsg_ids", None) or [])]
+                block_vols = getattr(details, "block_volumes", None) if details else None
+                block_vols_count = len(block_vols or [])
+            except oci.exceptions.ServiceError:
+                pass
+
+            instance_configs.append({
+                "id": ic.id,
+                "display_name": ic.display_name or "Instance Configuration",
+                "source": source_type,
+                "shape": shape,
+                "ocpus": ocpus,
+                "memory_in_gbs": mem_gb,
+                "image_name": image_name,
+                "subnet_name": subnet_name,
+                "assign_public_ip": assign_public_ip,
+                "nsg_names": nsg_names,
+                "block_volumes_count": block_vols_count,
+                "time_created": _serialize_dt(ic.time_created),
+                "compartment_id": comp_id,
+                "compartment_name": comp_name,
+                "region": region,
+                "tenancy_id": t_id,
+                "tenancy_name": t_name,
+            })
+
+        # 5. Finalize Instance Pools
+        for comp_id, comp_name, ipool in raw_pools:
+            placements = []
+            load_balancers = []
+            pool_members = []
+            ic_id = getattr(ipool, "instance_configuration_id", "") or ""
+            try:
+                full_pool = compute_mgmt.get_instance_pool(instance_pool_id=ipool.id).data
+                ic_id = getattr(full_pool, "instance_configuration_id", "") or ic_id
+                for pc in (getattr(full_pool, "placement_configurations", None) or []):
+                    placements.append({
+                        "availability_domain": getattr(pc, "availability_domain", "") or "-",
+                        "primary_subnet_name": subnet_name_map.get(getattr(pc, "primary_subnet_id", ""), "-"),
+                        "fault_domains": list(getattr(pc, "fault_domains", None) or []),
+                    })
+                for lb in (getattr(full_pool, "load_balancers", None) or []):
+                    load_balancers.append({
+                        "backend_set_name": getattr(lb, "backend_set_name", "") or "-",
+                        "port": getattr(lb, "port", None),
+                        "vnic_selection": getattr(lb, "vnic_selection", "") or "-",
+                        "lifecycle_state": getattr(lb, "lifecycle_state", "") or "-",
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+            try:
+                for pm in _safe_list_all(compute_mgmt.list_instance_pool_instances, compartment_id=comp_id, instance_pool_id=ipool.id):
+                    pool_members.append({
+                        "display_name": getattr(pm, "display_name", "") or instance_name_map.get(getattr(pm, "id", ""), "Instance"),
+                        "shape": getattr(pm, "shape", "") or "-",
+                        "availability_domain": getattr(pm, "availability_domain", "") or "-",
+                        "fault_domain": getattr(pm, "fault_domain", "") or "-",
+                        "state": getattr(pm, "state", "") or "-",
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+            instance_pools.append({
+                "id": ipool.id,
+                "display_name": ipool.display_name or "Instance Pool",
+                "instance_configuration_name": inst_cfg_name_map.get(ic_id, "-") if ic_id else "-",
+                "pool_type": getattr(ipool, "pool_type", "") or "INSTANCE_POOL",
+                "size": getattr(ipool, "size", 0),
+                "current_size": getattr(ipool, "current_size", 0),
+                "availability_domains": list(getattr(ipool, "availability_domains", None) or []),
+                "placements": placements,
+                "load_balancers": load_balancers,
+                "pool_members": pool_members,
+                "lifecycle_state": ipool.lifecycle_state,
+                "time_created": _serialize_dt(ipool.time_created),
+                "compartment_id": comp_id,
+                "compartment_name": comp_name,
+                "region": region,
+                "tenancy_id": t_id,
+                "tenancy_name": t_name,
+            })
+
+        # 6. Finalize Autoscaling Configurations
+        for comp_id, comp_name, acfg in raw_autoscale:
+            min_cnt = None
+            max_cnt = None
+            policies = []
+            res_obj = getattr(acfg, "resource", None)
+            res_type = getattr(res_obj, "type", "") if res_obj else "-"
+            res_id = getattr(res_obj, "id", "") if res_obj else ""
+            res_name = inst_pool_name_map.get(res_id, res_type) if res_id else res_type
+
+            try:
+                full_ac = autoscaling.get_auto_scaling_configuration(auto_scaling_configuration_id=acfg.id).data
+                min_cnt = getattr(full_ac, "min_resource_count", None)
+                max_cnt = getattr(full_ac, "max_resource_count", None)
+                for p in (getattr(full_ac, "policies", None) or []):
+                    cap = getattr(p, "capacity", None)
+                    policies.append({
+                        "display_name": getattr(p, "display_name", "") or "Policy",
+                        "policy_type": getattr(p, "policy_type", "") or "-",
+                        "is_enabled": bool(getattr(p, "is_enabled", True)),
+                        "initial": getattr(cap, "initial", None) if cap else None,
+                        "min": getattr(cap, "min", None) if cap else None,
+                        "max": getattr(cap, "max", None) if cap else None,
+                        "rules_count": len(getattr(p, "rules", None) or []) if hasattr(p, "rules") else 0,
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+            autoscaling_configs.append({
+                "id": acfg.id,
+                "display_name": acfg.display_name or "Autoscaling Configuration",
+                "is_enabled": bool(getattr(acfg, "is_enabled", True)),
+                "cool_down_in_seconds": getattr(acfg, "cool_down_in_seconds", None),
+                "resource_type": res_type,
+                "resource_name": res_name,
+                "min_resource_count": min_cnt,
+                "max_resource_count": max_cnt,
+                "policies": policies,
+                "time_created": _serialize_dt(acfg.time_created),
+                "compartment_id": comp_id,
+                "compartment_name": comp_name,
+                "region": region,
+                "tenancy_id": t_id,
+                "tenancy_name": t_name,
+            })
+
+        # 7. Finalize Capacity Reservations
+        for comp_id, comp_name, cr in raw_resvs:
+            configs = []
+            reserved_instances = []
+            try:
+                full_cr = compute.get_compute_capacity_reservation(capacity_reservation_id=cr.id).data
+                for cfg in (getattr(full_cr, "instance_reservation_configs", None) or []):
+                    sc = getattr(cfg, "instance_shape_config", None)
+                    configs.append({
+                        "instance_shape": getattr(cfg, "instance_shape", "") or "-",
+                        "reserved_count": getattr(cfg, "reserved_count", 0),
+                        "used_count": getattr(cfg, "used_count", 0),
+                        "fault_domain": getattr(cfg, "fault_domain", "") or "Any",
+                        "ocpus": getattr(sc, "ocpus", None) if sc else None,
+                        "memory_in_gbs": getattr(sc, "memory_in_gbs", None) if sc else None,
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+            try:
+                for cri in _safe_list_all(compute.list_compute_capacity_reservation_instances, capacity_reservation_id=cr.id):
+                    reserved_instances.append({
+                        "instance_name": instance_name_map.get(cri.id, "Instance"),
+                        "shape": getattr(cri, "shape", "") or "-",
+                        "fault_domain": getattr(cri, "fault_domain", "") or "-",
+                        "availability_domain": getattr(cri, "availability_domain", "") or "-",
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+            capacity_reservations.append({
+                "id": cr.id,
+                "display_name": cr.display_name or "Capacity Reservation",
+                "availability_domain": getattr(cr, "availability_domain", "") or "-",
+                "reserved_instance_count": getattr(cr, "reserved_instance_count", 0),
+                "used_instance_count": getattr(cr, "used_instance_count", 0),
+                "is_default_reservation": bool(getattr(cr, "is_default_reservation", False)),
+                "configs": configs,
+                "reserved_instances": reserved_instances,
+                "lifecycle_state": cr.lifecycle_state,
+                "time_created": _serialize_dt(cr.time_created),
+                "compartment_id": comp_id,
+                "compartment_name": comp_name,
+                "region": region,
+                "tenancy_id": t_id,
+                "tenancy_name": t_name,
+            })
+
+    # Populate live CPU / Memory utilization for synced instances immediately
+    try:
+        m_map = collect_tenancy_instance_metrics(tenancy, instances)
+        for inst in instances:
+            met = m_map.get(inst.get("id"))
+            if met:
+                inst["cpu_percent"] = met.get("cpu_percent")
+                inst["memory_percent"] = met.get("memory_percent")
+                inst["metrics_updated_at"] = met.get("metrics_updated_at")
+    except Exception:
+        pass
+
+    return {
+        "regions": regions,
+        "compartments_count": len(compartments),
+        "instances": instances,
+        "maintenance_events": maintenance_events,
+        "dedicated_hosts": dedicated_hosts,
+        "instance_configs": instance_configs,
+        "instance_pools": instance_pools,
+        "autoscaling_configs": autoscaling_configs,
+        "capacity_reservations": capacity_reservations,
+        "custom_images": custom_images,
+    }
+
+
+def collect_tenancy_instance_metrics(tenancy: dict, cached_instances: List[dict]) -> Dict[str, dict]:
+    """
+    Query OCI Monitoring (oci_computeagent: CpuUtilization, MemoryUtilization) and
+    Compute lifecycle state for each cached instance belonging to this tenancy.
+    Returns mapping: instance_ocid -> {cpu_percent, memory_percent, lifecycle_state, metrics_updated_at}.
+    """
+    t_id = tenancy.get("id")
+    mine = [i for i in (cached_instances or []) if i.get("tenancy_id") == t_id and i.get("id")]
+    if not mine:
+        return {}
+
+    now_dt = datetime.now(timezone.utc)
+    start_dt = now_dt - timedelta(minutes=10)
+    updated_iso = utc_now_iso()
+    results: Dict[str, dict] = {}
+
+    by_region: Dict[str, List[dict]] = {}
+    for inst in mine:
+        reg = inst.get("region") or tenancy.get("region")
+        if reg:
+            by_region.setdefault(reg, []).append(inst)
+
+    for region, reg_insts in by_region.items():
+        try:
+            reg_config = build_oci_config(tenancy, region_override=region)
+            compute = oci.core.ComputeClient(reg_config)
+            mon = oci.monitoring.MonitoringClient(reg_config)
+        except Exception:
+            continue
+
+        by_comp: Dict[str, List[dict]] = {}
+        for inst in reg_insts:
+            cid = inst.get("compartment_id")
+            if cid:
+                by_comp.setdefault(cid, []).append(inst)
+
+        for comp_id, comp_insts in by_comp.items():
+            # Refresh current lifecycle_state for instances in this compartment
+            state_by_id: Dict[str, str] = {}
+            try:
+                for live_inst in _safe_list_all(compute.list_instances, compartment_id=comp_id):
+                    state_by_id[live_inst.id] = live_inst.lifecycle_state
+            except Exception:
+                pass
+
+            cpu_by_id: Dict[str, Optional[float]] = {}
+            mem_by_id: Dict[str, Optional[float]] = {}
+            disk_read_by_id: Dict[str, Optional[float]] = {}
+            disk_write_by_id: Dict[str, Optional[float]] = {}
+            disk_iops_r_by_id: Dict[str, Optional[float]] = {}
+            disk_iops_w_by_id: Dict[str, Optional[float]] = {}
+            net_in_by_id: Dict[str, Optional[float]] = {}
+            net_out_by_id: Dict[str, Optional[float]] = {}
+            load_by_id: Dict[str, Optional[float]] = {}
+
+            for metric_name, target_map in [
+                ("CpuUtilization", cpu_by_id),
+                ("MemoryUtilization", mem_by_id),
+                ("DiskBytesRead", disk_read_by_id),
+                ("DiskBytesWritten", disk_write_by_id),
+                ("DiskIopsRead", disk_iops_r_by_id),
+                ("DiskIopsWritten", disk_iops_w_by_id),
+                ("NetworksBytesIn", net_in_by_id),
+                ("NetworksBytesOut", net_out_by_id),
+                ("LoadAverage", load_by_id),
+            ]:
+                # Query per instance OCID (exact resourceId filter) cleanly; fast fallback
+                for inst in comp_insts:
+                    iid = inst["id"]
+                    st = state_by_id.get(iid, inst.get("lifecycle_state", "UNKNOWN"))
+                    if st != "RUNNING":
+                        target_map[iid] = None
+                        continue
+                    try:
+                        details = oci.monitoring.models.SummarizeMetricsDataDetails(
+                            namespace="oci_computeagent",
+                            query=f'{metric_name}[1m]{{resourceId = "{iid}"}}.mean()',
+                            start_time=start_dt,
+                            end_time=now_dt,
+                            resolution="1m",
+                        )
+                        series = mon.summarize_metrics_data(
+                            compartment_id=comp_id,
+                            summarize_metrics_data_details=details,
+                        ).data or []
+                        val = None
+                        for s in series:
+                            pts = getattr(s, "aggregated_datapoints", None) or []
+                            if pts:
+                                raw_v = getattr(pts[-1], "value", None)
+                                if raw_v is not None:
+                                    val = round(float(raw_v), 2)
+                                    break
+                        target_map[iid] = val
+                    except Exception:
+                        target_map[iid] = None
+
+            for inst in comp_insts:
+                iid = inst["id"]
+                st = state_by_id.get(iid, inst.get("lifecycle_state", "UNKNOWN"))
+                results[iid] = {
+                    "cpu_percent": round(cpu_by_id[iid], 1) if (st == "RUNNING" and cpu_by_id.get(iid) is not None) else None,
+                    "memory_percent": round(mem_by_id[iid], 1) if (st == "RUNNING" and mem_by_id.get(iid) is not None) else None,
+                    "monitoring_metrics": {
+                        "cpu_percent": cpu_by_id.get(iid) if st == "RUNNING" else None,
+                        "memory_percent": mem_by_id.get(iid) if st == "RUNNING" else None,
+                        "disk_bytes_read": disk_read_by_id.get(iid) if st == "RUNNING" else None,
+                        "disk_bytes_written": disk_write_by_id.get(iid) if st == "RUNNING" else None,
+                        "disk_iops_read": disk_iops_r_by_id.get(iid) if st == "RUNNING" else None,
+                        "disk_iops_written": disk_iops_w_by_id.get(iid) if st == "RUNNING" else None,
+                        "networks_bytes_in": net_in_by_id.get(iid) if st == "RUNNING" else None,
+                        "networks_bytes_out": net_out_by_id.get(iid) if st == "RUNNING" else None,
+                        "load_average": load_by_id.get(iid) if st == "RUNNING" else None,
+                    },
+                    "lifecycle_state": st,
+                    "metrics_updated_at": updated_iso,
+                }
+
+    return results
+
+
+def _dedupe_by_id(items: List[dict]) -> List[dict]:
+    seen = set()
+    out = []
+    for item in items:
+        key = item.get("id") or f"{item.get('region')}::{item.get('compartment_id')}::{item.get('display_name')}"
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
+
+
+def sync_tenancy_storage(tenancy: dict) -> Dict[str, Any]:
+    """
+    Collect live OCI Block Storage, File Storage, and Object & Archive Storage resources
+    for one enabled tenancy across all subscribed regions and compartments.
+    """
+    base_config = build_oci_config(tenancy)
+    oci.config.validate_config(base_config)
+
+    identity_client = oci.identity.IdentityClient(base_config)
+    compartments = _list_compartments(identity_client, tenancy)
+    regions = _list_subscribed_regions(identity_client, tenancy)
+
+    block_volumes: List[dict] = []
+    block_volume_backups: List[dict] = []
+    block_volume_replicas: List[dict] = []
+    boot_volumes: List[dict] = []
+    boot_volume_backups: List[dict] = []
+    boot_volume_replicas: List[dict] = []
+    volume_groups: List[dict] = []
+    volume_group_backups: List[dict] = []
+    volume_group_replicas: List[dict] = []
+    backup_policies: List[dict] = []
+
+    file_systems: List[dict] = []
+    mount_targets: List[dict] = []
+    outbound_connectors: List[dict] = []
+    snapshot_policies: List[dict] = []
+
+    buckets: List[dict] = []
+    private_endpoints: List[dict] = []
+
+    t_id = tenancy["id"]
+    t_name = tenancy["tenancy_name"]
+
+    for region in regions:
+        reg_config = build_oci_config(tenancy, region_override=region)
+        reg_identity = oci.identity.IdentityClient(reg_config)
+        bs = oci.core.BlockstorageClient(reg_config)
+        fs = oci.file_storage.FileStorageClient(reg_config)
+        obj_client = oci.object_storage.ObjectStorageClient(reg_config)
+        compute = oci.core.ComputeClient(reg_config)
+        vnet = oci.core.VirtualNetworkClient(reg_config)
+
+        # Availability Domains in this region
+        ad_names: List[str] = []
+        try:
+            ads = reg_identity.list_availability_domains(compartment_id=tenancy["tenancy_ocid"]).data
+            ad_names = [ad.name for ad in ads if getattr(ad, "name", None)]
+        except oci.exceptions.ServiceError:
+            pass
+
+        # Pre-resolve names for friendly cross-references
+        subnet_name_map: Dict[str, str] = {}
+        nsg_name_map: Dict[str, str] = {}
+        instance_name_map: Dict[str, str] = {}
+        vol_attached_to: Dict[str, str] = {}
+        boot_attached_to: Dict[str, str] = {}
+        vol_name_map: Dict[str, str] = {}
+        boot_name_map: Dict[str, str] = {}
+        vg_name_map: Dict[str, str] = {}
+        fs_name_map: Dict[str, str] = {}
+
+        for comp_id in compartments:
+            try:
+                for sub in _safe_list_all(vnet.list_subnets, compartment_id=comp_id):
+                    subnet_name_map[sub.id] = sub.display_name or "Subnet"
+            except oci.exceptions.ServiceError:
+                pass
+            try:
+                for nsg in _safe_list_all(vnet.list_network_security_groups, compartment_id=comp_id):
+                    nsg_name_map[nsg.id] = nsg.display_name or "NSG"
+            except oci.exceptions.ServiceError:
+                pass
+            try:
+                for inst in _safe_list_all(compute.list_instances, compartment_id=comp_id):
+                    instance_name_map[inst.id] = inst.display_name or "Instance"
+            except oci.exceptions.ServiceError:
+                pass
+            try:
+                for va in _safe_list_all(compute.list_volume_attachments, compartment_id=comp_id):
+                    if va.lifecycle_state != "DETACHED":
+                        vol_attached_to[va.volume_id] = instance_name_map.get(va.instance_id, "Instance")
+            except oci.exceptions.ServiceError:
+                pass
+            for ad in ad_names:
+                try:
+                    for bva in _safe_list_all(compute.list_boot_volume_attachments, availability_domain=ad, compartment_id=comp_id):
+                        if bva.lifecycle_state != "DETACHED":
+                            boot_attached_to[bva.boot_volume_id] = instance_name_map.get(bva.instance_id, "Instance")
+                except oci.exceptions.ServiceError:
+                    pass
+
+        # Oracle-defined Backup Policies (tenancy/global)
+        try:
+            for pol in _safe_list_all(bs.list_volume_backup_policies):
+                schedules = []
+                for sc in (getattr(pol, "schedules", None) or []):
+                    schedules.append({
+                        "backup_type": getattr(sc, "backup_type", "") or "-",
+                        "period": getattr(sc, "period", "") or "-",
+                        "retention_seconds": getattr(sc, "retention_seconds", None),
+                        "hour_of_day": getattr(sc, "hour_of_day", None),
+                        "day_of_week": getattr(sc, "day_of_week", "") or "",
+                        "time_zone": getattr(sc, "time_zone", "") or "UTC",
+                    })
+                backup_policies.append({
+                    "id": pol.id,
+                    "display_name": pol.display_name or "Backup Policy",
+                    "policy_scope": "Oracle Defined",
+                    "destination_region": getattr(pol, "destination_region", "") or "-",
+                    "schedules": schedules,
+                    "time_created": _serialize_dt(getattr(pol, "time_created", None)),
+                    "compartment_id": tenancy["tenancy_ocid"],
+                    "compartment_name": "Oracle Defined",
+                    "region": region,
+                    "tenancy_id": t_id,
+                    "tenancy_name": t_name,
+                })
+        except oci.exceptions.ServiceError:
+            pass
+
+        # Object Storage namespace
+        os_namespace = ""
+        try:
+            os_namespace = obj_client.get_namespace(compartment_id=tenancy["tenancy_ocid"]).data or ""
+        except oci.exceptions.ServiceError:
+            pass
+
+        for comp_id, comp_name in compartments.items():
+            # 1. Block Volumes
+            try:
+                for vol in _safe_list_all(bs.list_volumes, compartment_id=comp_id):
+                    if vol.lifecycle_state == "TERMINATED":
+                        continue
+                    vol_name_map[vol.id] = vol.display_name or "Block Volume"
+                    block_volumes.append({
+                        "id": vol.id,
+                        "display_name": vol.display_name or "Block Volume",
+                        "size_in_gbs": getattr(vol, "size_in_gbs", None),
+                        "vpus_per_gb": getattr(vol, "vpus_per_gb", None),
+                        "is_auto_tune_enabled": bool(getattr(vol, "is_auto_tune_enabled", False)),
+                        "auto_tuned_vpus_per_gb": getattr(vol, "auto_tuned_vpus_per_gb", None),
+                        "is_hydrated": bool(getattr(vol, "is_hydrated", True)),
+                        "attached_instance": vol_attached_to.get(vol.id, "Unattached"),
+                        "availability_domain": getattr(vol, "availability_domain", "") or "-",
+                        "replicas_count": len(getattr(vol, "block_volume_replicas", None) or []),
+                        "lifecycle_state": vol.lifecycle_state,
+                        "time_created": _serialize_dt(vol.time_created),
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "region": region,
+                        "tenancy_id": t_id,
+                        "tenancy_name": t_name,
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+            # 2. Boot Volumes (per AD)
+            for ad in ad_names:
+                try:
+                    for bv in _safe_list_all(bs.list_boot_volumes, availability_domain=ad, compartment_id=comp_id):
+                        if bv.lifecycle_state == "TERMINATED":
+                            continue
+                        boot_name_map[bv.id] = bv.display_name or "Boot Volume"
+                        boot_volumes.append({
+                            "id": bv.id,
+                            "display_name": bv.display_name or "Boot Volume",
+                            "size_in_gbs": getattr(bv, "size_in_gbs", None),
+                            "vpus_per_gb": getattr(bv, "vpus_per_gb", None),
+                            "is_auto_tune_enabled": bool(getattr(bv, "is_auto_tune_enabled", False)),
+                            "attached_instance": boot_attached_to.get(bv.id) or vol_attached_to.get(bv.id, "Unattached"),
+                            "availability_domain": getattr(bv, "availability_domain", "") or ad,
+                            "replicas_count": len(getattr(bv, "boot_volume_replicas", None) or []),
+                            "lifecycle_state": bv.lifecycle_state,
+                            "time_created": _serialize_dt(bv.time_created),
+                            "compartment_id": comp_id,
+                            "compartment_name": comp_name,
+                            "region": region,
+                            "tenancy_id": t_id,
+                            "tenancy_name": t_name,
+                        })
+                except oci.exceptions.ServiceError:
+                    pass
+
+            # 3. Volume Groups
+            try:
+                for vg in _safe_list_all(bs.list_volume_groups, compartment_id=comp_id):
+                    if vg.lifecycle_state == "TERMINATED":
+                        continue
+                    vg_name_map[vg.id] = vg.display_name or "Volume Group"
+                    v_ids = list(getattr(vg, "volume_ids", None) or [])
+                    member_names = [vol_name_map.get(vid) or boot_name_map.get(vid) or "Volume" for vid in v_ids]
+                    volume_groups.append({
+                        "id": vg.id,
+                        "display_name": vg.display_name or "Volume Group",
+                        "size_in_gbs": getattr(vg, "size_in_gbs", None),
+                        "availability_domain": getattr(vg, "availability_domain", "") or "-",
+                        "volume_count": len(v_ids),
+                        "member_names": member_names,
+                        "is_hydrated": bool(getattr(vg, "is_hydrated", True)),
+                        "lifecycle_state": vg.lifecycle_state,
+                        "time_created": _serialize_dt(vg.time_created),
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "region": region,
+                        "tenancy_id": t_id,
+                        "tenancy_name": t_name,
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+            # 4. Block Volume Backups
+            try:
+                for b in _safe_list_all(bs.list_volume_backups, compartment_id=comp_id):
+                    if b.lifecycle_state == "TERMINATED":
+                        continue
+                    block_volume_backups.append({
+                        "id": b.id,
+                        "display_name": b.display_name or "Volume Backup",
+                        "source_volume_name": vol_name_map.get(getattr(b, "volume_id", ""), "Volume"),
+                        "type": getattr(b, "type", "") or "-",
+                        "source_type": getattr(b, "source_type", "") or "-",
+                        "size_in_gbs": getattr(b, "size_in_gbs", None),
+                        "unique_size_in_gbs": getattr(b, "unique_size_in_gbs", None),
+                        "expiration_time": _serialize_dt(getattr(b, "expiration_time", None)),
+                        "lifecycle_state": b.lifecycle_state,
+                        "time_created": _serialize_dt(b.time_created),
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "region": region,
+                        "tenancy_id": t_id,
+                        "tenancy_name": t_name,
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+            # 5. Boot Volume Backups
+            try:
+                for b in _safe_list_all(bs.list_boot_volume_backups, compartment_id=comp_id):
+                    if b.lifecycle_state == "TERMINATED":
+                        continue
+                    boot_volume_backups.append({
+                        "id": b.id,
+                        "display_name": b.display_name or "Boot Volume Backup",
+                        "source_volume_name": boot_name_map.get(getattr(b, "boot_volume_id", ""), "Boot Volume"),
+                        "type": getattr(b, "type", "") or "-",
+                        "source_type": getattr(b, "source_type", "") or "-",
+                        "size_in_gbs": getattr(b, "size_in_gbs", None),
+                        "unique_size_in_gbs": getattr(b, "unique_size_in_gbs", None),
+                        "expiration_time": _serialize_dt(getattr(b, "expiration_time", None)),
+                        "lifecycle_state": b.lifecycle_state,
+                        "time_created": _serialize_dt(b.time_created),
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "region": region,
+                        "tenancy_id": t_id,
+                        "tenancy_name": t_name,
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+            # 6. Volume Group Backups
+            try:
+                for b in _safe_list_all(bs.list_volume_group_backups, compartment_id=comp_id):
+                    if b.lifecycle_state == "TERMINATED":
+                        continue
+                    volume_group_backups.append({
+                        "id": b.id,
+                        "display_name": b.display_name or "Volume Group Backup",
+                        "source_group_name": vg_name_map.get(getattr(b, "volume_group_id", ""), "Volume Group"),
+                        "type": getattr(b, "type", "") or "-",
+                        "source_type": getattr(b, "source_type", "") or "-",
+                        "size_in_gbs": getattr(b, "size_in_gbs", None),
+                        "unique_size_in_gbs": getattr(b, "unique_size_in_gbs", None),
+                        "lifecycle_state": b.lifecycle_state,
+                        "time_created": _serialize_dt(b.time_created),
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "region": region,
+                        "tenancy_id": t_id,
+                        "tenancy_name": t_name,
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+            # 7. Replicas (Block, Boot, Volume Group per AD)
+            for ad in ad_names:
+                try:
+                    for r in _safe_list_all(bs.list_block_volume_replicas, availability_domain=ad, compartment_id=comp_id):
+                        block_volume_replicas.append({
+                            "id": r.id,
+                            "display_name": r.display_name or "Block Volume Replica",
+                            "source_volume_name": vol_name_map.get(getattr(r, "block_volume_id", ""), "Block Volume"),
+                            "size_in_gbs": getattr(r, "size_in_gbs", None),
+                            "total_data_transferred_in_gbs": getattr(r, "total_data_transferred_in_gbs", None),
+                            "time_last_synced": _serialize_dt(getattr(r, "time_last_synced", None)),
+                            "availability_domain": getattr(r, "availability_domain", "") or ad,
+                            "lifecycle_state": r.lifecycle_state,
+                            "compartment_id": comp_id,
+                            "compartment_name": comp_name,
+                            "region": region,
+                            "tenancy_id": t_id,
+                            "tenancy_name": t_name,
+                        })
+                except oci.exceptions.ServiceError:
+                    pass
+                try:
+                    for r in _safe_list_all(bs.list_boot_volume_replicas, availability_domain=ad, compartment_id=comp_id):
+                        boot_volume_replicas.append({
+                            "id": r.id,
+                            "display_name": r.display_name or "Boot Volume Replica",
+                            "source_volume_name": boot_name_map.get(getattr(r, "boot_volume_id", ""), "Boot Volume"),
+                            "size_in_gbs": getattr(r, "size_in_gbs", None),
+                            "total_data_transferred_in_gbs": getattr(r, "total_data_transferred_in_gbs", None),
+                            "time_last_synced": _serialize_dt(getattr(r, "time_last_synced", None)),
+                            "availability_domain": getattr(r, "availability_domain", "") or ad,
+                            "lifecycle_state": r.lifecycle_state,
+                            "compartment_id": comp_id,
+                            "compartment_name": comp_name,
+                            "region": region,
+                            "tenancy_id": t_id,
+                            "tenancy_name": t_name,
+                        })
+                except oci.exceptions.ServiceError:
+                    pass
+                try:
+                    for r in _safe_list_all(bs.list_volume_group_replicas, availability_domain=ad, compartment_id=comp_id):
+                        volume_group_replicas.append({
+                            "id": r.id,
+                            "display_name": r.display_name or "Volume Group Replica",
+                            "source_group_name": vg_name_map.get(getattr(r, "volume_group_id", ""), "Volume Group"),
+                            "size_in_gbs": getattr(r, "size_in_gbs", None),
+                            "member_count": len(getattr(r, "member_replicas", None) or []),
+                            "time_last_synced": _serialize_dt(getattr(r, "time_last_synced", None)),
+                            "availability_domain": getattr(r, "availability_domain", "") or ad,
+                            "lifecycle_state": r.lifecycle_state,
+                            "compartment_id": comp_id,
+                            "compartment_name": comp_name,
+                            "region": region,
+                            "tenancy_id": t_id,
+                            "tenancy_name": t_name,
+                        })
+                except oci.exceptions.ServiceError:
+                    pass
+
+            # 8. Custom User-Defined Backup Policies
+            try:
+                for pol in _safe_list_all(bs.list_volume_backup_policies, compartment_id=comp_id):
+                    schedules = []
+                    for sc in (getattr(pol, "schedules", None) or []):
+                        schedules.append({
+                            "backup_type": getattr(sc, "backup_type", "") or "-",
+                            "period": getattr(sc, "period", "") or "-",
+                            "retention_seconds": getattr(sc, "retention_seconds", None),
+                            "hour_of_day": getattr(sc, "hour_of_day", None),
+                            "day_of_week": getattr(sc, "day_of_week", "") or "",
+                            "time_zone": getattr(sc, "time_zone", "") or "UTC",
+                        })
+                    backup_policies.append({
+                        "id": pol.id,
+                        "display_name": pol.display_name or "Backup Policy",
+                        "policy_scope": "User Defined",
+                        "destination_region": getattr(pol, "destination_region", "") or "-",
+                        "schedules": schedules,
+                        "time_created": _serialize_dt(getattr(pol, "time_created", None)),
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "region": region,
+                        "tenancy_id": t_id,
+                        "tenancy_name": t_name,
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+            # 9. File Storage (per AD)
+            for ad in ad_names:
+                # File Systems
+                try:
+                    for item in _safe_list_all(fs.list_file_systems, compartment_id=comp_id, availability_domain=ad):
+                        if item.lifecycle_state == "DELETED":
+                            continue
+                        fs_name_map[item.id] = item.display_name or "File System"
+                        m_bytes = getattr(item, "metered_bytes", 0) or 0
+                        file_systems.append({
+                            "id": item.id,
+                            "display_name": item.display_name or "File System",
+                            "availability_domain": getattr(item, "availability_domain", "") or ad,
+                            "metered_bytes": m_bytes,
+                            "metered_gb": round(m_bytes / (1024 ** 3), 3),
+                            "is_clone_parent": bool(getattr(item, "is_clone_parent", False)),
+                            "is_hydrated": bool(getattr(item, "is_hydrated", True)),
+                            "quota_enforcement_state": getattr(item, "quota_enforcement_state", "") or "-",
+                            "lifecycle_state": item.lifecycle_state,
+                            "time_created": _serialize_dt(item.time_created),
+                            "compartment_id": comp_id,
+                            "compartment_name": comp_name,
+                            "region": region,
+                            "tenancy_id": t_id,
+                            "tenancy_name": t_name,
+                        })
+                except oci.exceptions.ServiceError:
+                    pass
+
+                # Mount Targets (+ Exports)
+                try:
+                    for mt in _safe_list_all(fs.list_mount_targets, compartment_id=comp_id, availability_domain=ad):
+                        if mt.lifecycle_state == "DELETED":
+                            continue
+                        private_ips = []
+                        for pip_id in (getattr(mt, "private_ip_ids", None) or []):
+                            try:
+                                pip_obj = vnet.get_private_ip(private_ip_id=pip_id).data
+                                if getattr(pip_obj, "ip_address", None):
+                                    private_ips.append(pip_obj.ip_address)
+                            except oci.exceptions.ServiceError:
+                                pass
+                        exports_list = []
+                        if getattr(mt, "export_set_id", None):
+                            try:
+                                for ex in _safe_list_all(fs.list_exports, export_set_id=mt.export_set_id):
+                                    exports_list.append({
+                                        "path": getattr(ex, "path", "") or "-",
+                                        "file_system_name": fs_name_map.get(getattr(ex, "file_system_id", ""), "File System"),
+                                        "lifecycle_state": ex.lifecycle_state,
+                                    })
+                            except oci.exceptions.ServiceError:
+                                pass
+                        mount_targets.append({
+                            "id": mt.id,
+                            "display_name": mt.display_name or "Mount Target",
+                            "availability_domain": getattr(mt, "availability_domain", "") or ad,
+                            "subnet_name": subnet_name_map.get(getattr(mt, "subnet_id", ""), "-"),
+                            "private_ips": private_ips,
+                            "nsg_names": [nsg_name_map.get(nid, "NSG") for nid in (getattr(mt, "nsg_ids", None) or [])],
+                            "observed_throughput": getattr(mt, "observed_throughput", None),
+                            "requested_throughput": getattr(mt, "requested_throughput", None),
+                            "exports": exports_list,
+                            "lifecycle_state": mt.lifecycle_state,
+                            "time_created": _serialize_dt(mt.time_created),
+                            "compartment_id": comp_id,
+                            "compartment_name": comp_name,
+                            "region": region,
+                            "tenancy_id": t_id,
+                            "tenancy_name": t_name,
+                        })
+                except oci.exceptions.ServiceError:
+                    pass
+
+                # Outbound Connectors
+                try:
+                    for oc in _safe_list_all(fs.list_outbound_connectors, compartment_id=comp_id, availability_domain=ad):
+                        if oc.lifecycle_state == "DELETED":
+                            continue
+                        outbound_connectors.append({
+                            "id": oc.id,
+                            "display_name": oc.display_name or "Outbound Connector",
+                            "connector_type": getattr(oc, "connector_type", "") or "-",
+                            "availability_domain": getattr(oc, "availability_domain", "") or ad,
+                            "lifecycle_state": oc.lifecycle_state,
+                            "time_created": _serialize_dt(oc.time_created),
+                            "compartment_id": comp_id,
+                            "compartment_name": comp_name,
+                            "region": region,
+                            "tenancy_id": t_id,
+                            "tenancy_name": t_name,
+                        })
+                except oci.exceptions.ServiceError:
+                    pass
+
+                # Snapshot Policies
+                try:
+                    for sp in _safe_list_all(fs.list_filesystem_snapshot_policies, compartment_id=comp_id, availability_domain=ad):
+                        if sp.lifecycle_state == "DELETED":
+                            continue
+                        schedules = []
+                        try:
+                            full_sp = fs.get_filesystem_snapshot_policy(filesystem_snapshot_policy_id=sp.id).data
+                            for sc in (getattr(full_sp, "schedules", None) or []):
+                                schedules.append({
+                                    "period": getattr(sc, "period", "") or "-",
+                                    "time_zone": getattr(sc, "time_zone", "") or "UTC",
+                                    "retention_duration_in_seconds": getattr(sc, "retention_duration_in_seconds", None),
+                                })
+                        except oci.exceptions.ServiceError:
+                            pass
+                        snapshot_policies.append({
+                            "id": sp.id,
+                            "display_name": sp.display_name or "Snapshot Policy",
+                            "policy_prefix": getattr(sp, "policy_prefix", "") or "-",
+                            "availability_domain": getattr(sp, "availability_domain", "") or ad,
+                            "schedules": schedules,
+                            "lifecycle_state": sp.lifecycle_state,
+                            "time_created": _serialize_dt(sp.time_created),
+                            "compartment_id": comp_id,
+                            "compartment_name": comp_name,
+                            "region": region,
+                            "tenancy_id": t_id,
+                            "tenancy_name": t_name,
+                        })
+                except oci.exceptions.ServiceError:
+                    pass
+
+            # 10. Object Storage & Archive Storage
+            if os_namespace:
+                # Buckets (Standard & Archive tiers)
+                try:
+                    for bsum in _safe_list_all(obj_client.list_buckets, namespace_name=os_namespace, compartment_id=comp_id):
+                        storage_tier = "Standard"
+                        public_access = "NoPublicAccess"
+                        versioning = "Disabled"
+                        auto_tiering = "Disabled"
+                        approx_count = None
+                        approx_size = None
+                        repl_enabled = False
+                        is_ro = False
+                        obj_events = False
+                        try:
+                            full_b = obj_client.get_bucket(
+                                namespace_name=os_namespace,
+                                bucket_name=bsum.name,
+                                fields=["approximateCount", "approximateSize", "autoTiering"],
+                            ).data
+                            storage_tier = getattr(full_b, "storage_tier", "") or "Standard"
+                            public_access = getattr(full_b, "public_access_type", "") or "NoPublicAccess"
+                            versioning = getattr(full_b, "versioning", "") or "Disabled"
+                            auto_tiering = getattr(full_b, "auto_tiering", "") or "Disabled"
+                            approx_count = getattr(full_b, "approximate_count", None)
+                            approx_size = getattr(full_b, "approximate_size", None)
+                            repl_enabled = bool(getattr(full_b, "replication_enabled", False))
+                            is_ro = bool(getattr(full_b, "is_read_only", False))
+                            obj_events = bool(getattr(full_b, "object_events_enabled", False))
+                        except oci.exceptions.ServiceError:
+                            pass
+
+                        buckets.append({
+                            "id": f"{region}::{os_namespace}::{bsum.name}",
+                            "display_name": bsum.name,
+                            "namespace": os_namespace,
+                            "storage_tier": storage_tier,
+                            "public_access_type": public_access,
+                            "versioning": versioning,
+                            "auto_tiering": auto_tiering,
+                            "approximate_count": approx_count,
+                            "approximate_size": approx_size,
+                            "replication_enabled": repl_enabled,
+                            "is_read_only": is_ro,
+                            "object_events_enabled": obj_events,
+                            "time_created": _serialize_dt(getattr(bsum, "time_created", None)),
+                            "compartment_id": comp_id,
+                            "compartment_name": comp_name,
+                            "region": region,
+                            "tenancy_id": t_id,
+                            "tenancy_name": t_name,
+                        })
+                except oci.exceptions.ServiceError:
+                    pass
+
+                # Private Endpoints
+                try:
+                    for pe_sum in _safe_list_all(obj_client.list_private_endpoints, namespace_name=os_namespace, compartment_id=comp_id):
+                        subnet_name = "-"
+                        pe_ip = "-"
+                        nsg_names: List[str] = []
+                        targets = []
+                        try:
+                            full_pe = obj_client.get_private_endpoint(namespace_name=os_namespace, pe_name=pe_sum.name).data
+                            subnet_name = subnet_name_map.get(getattr(full_pe, "subnet_id", ""), "-")
+                            pe_ip = getattr(full_pe, "private_endpoint_ip", "") or "-"
+                            nsg_names = [nsg_name_map.get(nid, "NSG") for nid in (getattr(full_pe, "nsg_ids", None) or [])]
+                            for tgt in (getattr(full_pe, "access_targets", None) or []):
+                                targets.append(
+                                    f"{getattr(tgt, 'namespace', '*')}/{getattr(tgt, 'bucket', '*')}"
+                                )
+                        except oci.exceptions.ServiceError:
+                            pass
+
+                        fqdns_obj = getattr(pe_sum, "fqdns", None)
+                        fqdn_prefix = ""
+                        if fqdns_obj and getattr(fqdns_obj, "prefix_fqdns", None):
+                            fqdn_prefix = getattr(fqdns_obj.prefix_fqdns, "object_storage_api_fqdn", "") or ""
+
+                        private_endpoints.append({
+                            "id": f"{region}::{os_namespace}::{pe_sum.name}",
+                            "display_name": pe_sum.name,
+                            "namespace": os_namespace,
+                            "prefix": getattr(pe_sum, "prefix", "") or "-",
+                            "subnet_name": subnet_name,
+                            "private_endpoint_ip": pe_ip,
+                            "nsg_names": nsg_names,
+                            "access_targets": targets,
+                            "fqdn": fqdn_prefix,
+                            "lifecycle_state": getattr(pe_sum, "lifecycle_state", "") or "-",
+                            "time_created": _serialize_dt(getattr(pe_sum, "time_created", None)),
+                            "compartment_id": comp_id,
+                            "compartment_name": comp_name,
+                            "region": region,
+                            "tenancy_id": t_id,
+                            "tenancy_name": t_name,
+                        })
+                except oci.exceptions.ServiceError:
+                    pass
+
+    return {
+        "regions": regions,
+        "compartments_count": len(compartments),
+        "block_volumes": _dedupe_by_id(block_volumes),
+        "block_volume_backups": _dedupe_by_id(block_volume_backups),
+        "block_volume_replicas": _dedupe_by_id(block_volume_replicas),
+        "boot_volumes": _dedupe_by_id(boot_volumes),
+        "boot_volume_backups": _dedupe_by_id(boot_volume_backups),
+        "boot_volume_replicas": _dedupe_by_id(boot_volume_replicas),
+        "volume_groups": _dedupe_by_id(volume_groups),
+        "volume_group_backups": _dedupe_by_id(volume_group_backups),
+        "volume_group_replicas": _dedupe_by_id(volume_group_replicas),
+        "backup_policies": _dedupe_by_id(backup_policies),
+        "file_systems": _dedupe_by_id(file_systems),
+        "mount_targets": _dedupe_by_id(mount_targets),
+        "outbound_connectors": _dedupe_by_id(outbound_connectors),
+        "snapshot_policies": _dedupe_by_id(snapshot_policies),
+        "buckets": _dedupe_by_id(buckets),
+        "private_endpoints": _dedupe_by_id(private_endpoints),
+    }
+
+
+def sync_tenancy_load_balancers(tenancy: dict) -> Dict[str, Any]:
+    """
+    Collect live OCI Application Load Balancers (L7) and Network Load Balancers (L4)
+    including listeners, backend sets, backends, health status, certificates, hostnames,
+    path route sets, rule sets, routing policies, subnets, VCNs, and NSGs.
+    """
+    base_config = build_oci_config(tenancy)
+    oci.config.validate_config(base_config)
+
+    identity_client = oci.identity.IdentityClient(base_config)
+    compartments = _list_compartments(identity_client, tenancy)
+    regions = _list_subscribed_regions(identity_client, tenancy)
+
+    application_lbs: List[dict] = []
+    network_lbs: List[dict] = []
+
+    t_id = tenancy["id"]
+    t_name = tenancy["tenancy_name"]
+
+    for region in regions:
+        reg_config = build_oci_config(tenancy, region_override=region)
+        lb_client = oci.load_balancer.LoadBalancerClient(reg_config)
+        nlb_client = oci.network_load_balancer.NetworkLoadBalancerClient(reg_config)
+        vnet = oci.core.VirtualNetworkClient(reg_config)
+        compute = oci.core.ComputeClient(reg_config)
+        waf_client = oci.waf.WafClient(reg_config)
+
+        vcn_name_map: Dict[str, str] = {}
+        subnet_name_map: Dict[str, str] = {}
+        subnet_vcn_map: Dict[str, str] = {}
+        nsg_name_map: Dict[str, str] = {}
+        instance_name_map: Dict[str, str] = {}
+        waf_by_lb_id: Dict[str, dict] = {}
+        waf_policy_cache: Dict[str, dict] = {}
+
+        for comp_id in compartments:
+            try:
+                for vcn in _safe_list_all(vnet.list_vcns, compartment_id=comp_id):
+                    vcn_name_map[vcn.id] = vcn.display_name or "VCN"
+            except oci.exceptions.ServiceError:
+                pass
+            try:
+                for sub in _safe_list_all(vnet.list_subnets, compartment_id=comp_id):
+                    subnet_name_map[sub.id] = sub.display_name or "Subnet"
+                    subnet_vcn_map[sub.id] = sub.vcn_id
+            except oci.exceptions.ServiceError:
+                pass
+            try:
+                for nsg in _safe_list_all(vnet.list_network_security_groups, compartment_id=comp_id):
+                    nsg_name_map[nsg.id] = nsg.display_name or "NSG"
+            except oci.exceptions.ServiceError:
+                pass
+            try:
+                for inst in _safe_list_all(compute.list_instances, compartment_id=comp_id):
+                    instance_name_map[inst.id] = inst.display_name or "Instance"
+            except oci.exceptions.ServiceError:
+                pass
+            try:
+                for wf in _safe_list_all(waf_client.list_web_app_firewalls, compartment_id=comp_id):
+                    if getattr(wf, "lifecycle_state", "") in ("DELETED", "DELETING"):
+                        continue
+                    lb_target_id = getattr(wf, "load_balancer_id", None)
+                    if not lb_target_id or getattr(wf, "backend_type", "") != "LOAD_BALANCER":
+                        continue
+                    pol_id = getattr(wf, "web_app_firewall_policy_id", None)
+                    pol_info = {"name": "-", "state": "-", "protections": []}
+                    if pol_id:
+                        if pol_id in waf_policy_cache:
+                            pol_info = waf_policy_cache[pol_id]
+                        else:
+                            try:
+                                pol = waf_client.get_web_app_firewall_policy(web_app_firewall_policy_id=pol_id).data
+                                prots = []
+                                rp = getattr(pol, "request_protection", None)
+                                if rp and getattr(rp, "rules", None):
+                                    prots.append(f"Request Protection ({len(rp.rules)})")
+                                rac = getattr(pol, "request_access_control", None)
+                                if rac and getattr(rac, "rules", None):
+                                    prots.append(f"Access Control ({len(rac.rules)})")
+                                rrl = getattr(pol, "request_rate_limiting", None)
+                                if rrl and getattr(rrl, "rules", None):
+                                    prots.append(f"Rate Limiting ({len(rrl.rules)})")
+                                resp_ac = getattr(pol, "response_access_control", None)
+                                if resp_ac and getattr(resp_ac, "rules", None):
+                                    prots.append(f"Response AC ({len(resp_ac.rules)})")
+                                resp_p = getattr(pol, "response_protection", None)
+                                if resp_p and getattr(resp_p, "rules", None):
+                                    prots.append(f"Response Protection ({len(resp_p.rules)})")
+                                pol_info = {
+                                    "name": getattr(pol, "display_name", None) or "WAF Policy",
+                                    "state": getattr(pol, "lifecycle_state", None) or "-",
+                                    "protections": prots,
+                                }
+                            except Exception:
+                                pol_info = {"name": format_entity_name(pol_id) if "format_entity_name" in globals() else "WAF Policy", "state": "-", "protections": []}
+                            waf_policy_cache[pol_id] = pol_info
+                    waf_by_lb_id[lb_target_id] = {
+                        "enabled": True,
+                        "firewall_id": wf.id,
+                        "firewall_name": getattr(wf, "display_name", None) or "Web Application Firewall",
+                        "lifecycle_state": getattr(wf, "lifecycle_state", None) or "ACTIVE",
+                        "lifecycle_details": getattr(wf, "lifecycle_details", None) or "",
+                        "policy_id": pol_id or "",
+                        "policy_name": pol_info["name"],
+                        "policy_state": pol_info["state"],
+                        "protections_configured": pol_info["protections"],
+                    }
+            except Exception:
+                pass
+
+        for comp_id, comp_name in compartments.items():
+            # 1. Application Load Balancers
+            try:
+                for lb in _safe_list_all(lb_client.list_load_balancers, compartment_id=comp_id):
+                    if lb.lifecycle_state in ("DELETED", "DELETING"):
+                        continue
+
+                    lb_health_status = "UNKNOWN"
+                    try:
+                        lh = lb_client.get_load_balancer_health(load_balancer_id=lb.id).data
+                        lb_health_status = getattr(lh, "status", "") or "UNKNOWN"
+                    except oci.exceptions.ServiceError:
+                        pass
+
+                    subnet_ids = list(getattr(lb, "subnet_ids", None) or [])
+                    subnet_names = [subnet_name_map.get(sid, "Subnet") for sid in subnet_ids]
+                    vcn_names = sorted({
+                        vcn_name_map.get(subnet_vcn_map.get(sid, ""), "-")
+                        for sid in subnet_ids if subnet_vcn_map.get(sid)
+                    })
+                    nsg_names = [
+                        nsg_name_map.get(nid, "NSG")
+                        for nid in (getattr(lb, "network_security_group_ids", None) or [])
+                    ]
+
+                    ips = [
+                        {
+                            "ip_address": getattr(ip, "ip_address", "") or "-",
+                            "is_public": bool(getattr(ip, "is_public", False)),
+                            "is_reserved": bool(getattr(ip, "reserved_ip", None)),
+                        }
+                        for ip in (getattr(lb, "ip_addresses", None) or [])
+                    ]
+
+                    sd = getattr(lb, "shape_details", None)
+                    min_bw = getattr(sd, "minimum_bandwidth_in_mbps", None) if sd else None
+                    max_bw = getattr(sd, "maximum_bandwidth_in_mbps", None) if sd else None
+
+                    listeners_list = []
+                    for l_name, l_obj in (getattr(lb, "listeners", None) or {}).items():
+                        ssl_cfg = getattr(l_obj, "ssl_configuration", None)
+                        conn_cfg = getattr(l_obj, "connection_configuration", None)
+                        listeners_list.append({
+                            "name": getattr(l_obj, "name", None) or l_name,
+                            "protocol": getattr(l_obj, "protocol", "") or "-",
+                            "port": getattr(l_obj, "port", None),
+                            "default_backend_set_name": getattr(l_obj, "default_backend_set_name", "") or "-",
+                            "hostname_names": list(getattr(l_obj, "hostname_names", None) or []),
+                            "path_route_set_name": getattr(l_obj, "path_route_set_name", "") or "",
+                            "routing_policy_name": getattr(l_obj, "routing_policy_name", "") or "",
+                            "rule_set_names": list(getattr(l_obj, "rule_set_names", None) or []),
+                            "ssl_certificate_name": getattr(ssl_cfg, "certificate_name", "") if ssl_cfg else "",
+                            "ssl_cipher_suite": getattr(ssl_cfg, "cipher_suite_name", "") if ssl_cfg else "",
+                            "idle_timeout": getattr(conn_cfg, "idle_timeout", None) if conn_cfg else None,
+                        })
+
+                    backend_sets_list = []
+                    for bs_name, bs_obj in (getattr(lb, "backend_sets", None) or {}).items():
+                        bs_health = "UNKNOWN"
+                        crit_backends: List[str] = []
+                        warn_backends: List[str] = []
+                        try:
+                            bsh = lb_client.get_backend_set_health(load_balancer_id=lb.id, backend_set_name=bs_name).data
+                            bs_health = getattr(bsh, "status", "") or "UNKNOWN"
+                            crit_backends = list(getattr(bsh, "critical_state_backend_names", None) or [])
+                            warn_backends = list(getattr(bsh, "warning_state_backend_names", None) or [])
+                        except oci.exceptions.ServiceError:
+                            pass
+
+                        hc = getattr(bs_obj, "health_checker", None)
+                        backends = []
+                        for be in (getattr(bs_obj, "backends", None) or []):
+                            be_name = getattr(be, "name", "") or f"{getattr(be, 'ip_address', '')}:{getattr(be, 'port', '')}"
+                            be_status = "OK"
+                            if be_name in crit_backends:
+                                be_status = "CRITICAL"
+                            elif be_name in warn_backends:
+                                be_status = "WARNING"
+                            backends.append({
+                                "name": be_name,
+                                "ip_address": getattr(be, "ip_address", "") or "-",
+                                "port": getattr(be, "port", None),
+                                "weight": getattr(be, "weight", 1),
+                                "backup": bool(getattr(be, "backup", False)),
+                                "drain": bool(getattr(be, "drain", False)),
+                                "offline": bool(getattr(be, "offline", False)),
+                                "health_status": be_status,
+                            })
+
+                        backend_sets_list.append({
+                            "name": getattr(bs_obj, "name", None) or bs_name,
+                            "policy": getattr(bs_obj, "policy", "") or "-",
+                            "health_status": bs_health,
+                            "ssl_enabled": bool(getattr(bs_obj, "ssl_configuration", None)),
+                            "session_persistence": bool(
+                                getattr(bs_obj, "session_persistence_configuration", None)
+                                or getattr(bs_obj, "lb_cookie_session_persistence_configuration", None)
+                            ),
+                            "health_checker": {
+                                "protocol": getattr(hc, "protocol", "") if hc else "-",
+                                "port": getattr(hc, "port", None) if hc else None,
+                                "url_path": getattr(hc, "url_path", "") if hc else "",
+                                "return_code": getattr(hc, "return_code", None) if hc else None,
+                                "interval_in_millis": getattr(hc, "interval_in_millis", None) if hc else None,
+                                "timeout_in_millis": getattr(hc, "timeout_in_millis", None) if hc else None,
+                                "retries": getattr(hc, "retries", None) if hc else None,
+                            },
+                            "backends": backends,
+                        })
+
+                    certs_list = [
+                        {"name": getattr(c, "certificate_name", None) or k}
+                        for k, c in (getattr(lb, "certificates", None) or {}).items()
+                    ]
+                    hostnames_list = [
+                        {"name": getattr(h, "name", None) or k, "hostname": getattr(h, "hostname", "")}
+                        for k, h in (getattr(lb, "hostnames", None) or {}).items()
+                    ]
+                    routing_policies_list = []
+                    for k, rp in (getattr(lb, "routing_policies", None) or {}).items():
+                        rules_detail = []
+                        for r in (getattr(rp, "rules", None) or []):
+                            acts = []
+                            for a in (getattr(r, "actions", None) or []):
+                                acts.append({
+                                    "action": getattr(a, "name", "") or "FORWARD_TO_BACKENDSET",
+                                    "backend_set_name": getattr(a, "backend_set_name", "") or "",
+                                })
+                            rules_detail.append({
+                                "name": getattr(r, "name", "") or "-",
+                                "condition": getattr(r, "condition", "") or "-",
+                                "actions": acts,
+                            })
+                        routing_policies_list.append({
+                            "name": getattr(rp, "name", None) or k,
+                            "condition_language_version": getattr(rp, "condition_language_version", "") or "V1",
+                            "rules_count": len(rules_detail),
+                            "rules": rules_detail,
+                        })
+
+                    path_route_sets_list = []
+                    for k, prs in (getattr(lb, "path_route_sets", None) or {}).items():
+                        prs_routes = []
+                        for pr in (getattr(prs, "path_routes", None) or []):
+                            pm = getattr(pr, "path_match_type", None)
+                            prs_routes.append({
+                                "path": getattr(pr, "path", "") or "/",
+                                "match_type": getattr(pm, "match_type", "") if pm else "-",
+                                "backend_set_name": getattr(pr, "backend_set_name", "") or "-",
+                            })
+                        path_route_sets_list.append({
+                            "name": getattr(prs, "name", None) or k,
+                            "routes_count": len(prs_routes),
+                            "path_routes": prs_routes,
+                        })
+
+                    rule_sets_list = []
+                    for k, rs in (getattr(lb, "rule_sets", None) or {}).items():
+                        rs_items = []
+                        for it in (getattr(rs, "items", None) or []):
+                            rs_items.append({
+                                "action": getattr(it, "action", "") or "-",
+                                "header": getattr(it, "header", "") or "",
+                                "value": getattr(it, "value", "") or "",
+                                "prefix": getattr(it, "prefix", "") or "",
+                                "suffix": getattr(it, "suffix", "") or "",
+                                "response_code": getattr(it, "response_code", None),
+                                "redirect_uri": str(getattr(it, "redirect_uri", "")) if getattr(it, "redirect_uri", None) else "",
+                            })
+                        rule_sets_list.append({
+                            "name": getattr(rs, "name", None) or k,
+                            "items_count": len(rs_items),
+                            "items": rs_items,
+                        })
+
+                    application_lbs.append({
+                        "id": lb.id,
+                        "display_name": lb.display_name or "Application LB",
+                        "lb_type": "Application Load Balancer",
+                        "access_type": "Private" if getattr(lb, "is_private", False) else "Public",
+                        "is_private": bool(getattr(lb, "is_private", False)),
+                        "shape_name": getattr(lb, "shape_name", "") or "-",
+                        "min_bandwidth_mbps": min_bw,
+                        "max_bandwidth_mbps": max_bw,
+                        "ip_mode": getattr(lb, "ip_mode", "") or "IPV4",
+                        "ip_addresses": ips,
+                        "vcn_names": vcn_names,
+                        "subnet_names": subnet_names,
+                        "nsg_names": nsg_names,
+                        "is_delete_protection_enabled": bool(getattr(lb, "is_delete_protection_enabled", False)),
+                        "is_request_id_enabled": bool(getattr(lb, "is_request_id_enabled", False)),
+                        "health_status": lb_health_status,
+                        "waf": waf_by_lb_id.get(lb.id, {"enabled": False, "lifecycle_state": "NOT_ATTACHED", "firewall_name": "", "policy_name": "", "protections_configured": []}),
+                        "listeners": listeners_list,
+                        "backend_sets": backend_sets_list,
+                        "certificates": certs_list,
+                        "hostnames": hostnames_list,
+                        "routing_policies": routing_policies_list,
+                        "path_route_sets": path_route_sets_list,
+                        "rule_sets": rule_sets_list,
+                        "lifecycle_state": lb.lifecycle_state,
+                        "time_created": _serialize_dt(getattr(lb, "time_created", None)),
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "region": region,
+                        "tenancy_id": t_id,
+                        "tenancy_name": t_name,
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+            # 2. Network Load Balancers
+            try:
+                for nlb in _safe_list_all(nlb_client.list_network_load_balancers, compartment_id=comp_id):
+                    if nlb.lifecycle_state in ("DELETED", "DELETING"):
+                        continue
+
+                    nlb_health_status = "UNKNOWN"
+                    try:
+                        nh = nlb_client.get_network_load_balancer_health(network_load_balancer_id=nlb.id).data
+                        nlb_health_status = getattr(nh, "status", "") or "UNKNOWN"
+                    except oci.exceptions.ServiceError:
+                        pass
+
+                    sub_id = getattr(nlb, "subnet_id", "") or ""
+                    sub_name = subnet_name_map.get(sub_id, "-") if sub_id else "-"
+                    vcn_id = subnet_vcn_map.get(sub_id, "")
+                    vcn_name = vcn_name_map.get(vcn_id, "-") if vcn_id else "-"
+                    nsg_names = [
+                        nsg_name_map.get(nid, "NSG")
+                        for nid in (getattr(nlb, "network_security_group_ids", None) or [])
+                    ]
+
+                    ips = [
+                        {
+                            "ip_address": getattr(ip, "ip_address", "") or "-",
+                            "is_public": bool(getattr(ip, "is_public", False)),
+                            "ip_version": getattr(ip, "ip_version", "") or "IPV4",
+                            "is_reserved": bool(getattr(ip, "reserved_ip", None)),
+                        }
+                        for ip in (getattr(nlb, "ip_addresses", None) or [])
+                    ]
+
+                    listeners_list = []
+                    for l_name, l_obj in (getattr(nlb, "listeners", None) or {}).items():
+                        listeners_list.append({
+                            "name": getattr(l_obj, "name", None) or l_name,
+                            "protocol": getattr(l_obj, "protocol", "") or "-",
+                            "port": getattr(l_obj, "port", None),
+                            "default_backend_set_name": getattr(l_obj, "default_backend_set_name", "") or "-",
+                            "ip_version": getattr(l_obj, "ip_version", "") or "IPV4",
+                            "is_ppv2_enabled": bool(getattr(l_obj, "is_ppv2_enabled", False)),
+                            "tcp_idle_timeout": getattr(l_obj, "tcp_idle_timeout", None),
+                            "udp_idle_timeout": getattr(l_obj, "udp_idle_timeout", None),
+                        })
+
+                    backend_sets_list = []
+                    for bs_name, bs_obj in (getattr(nlb, "backend_sets", None) or {}).items():
+                        bs_health = "UNKNOWN"
+                        crit_backends: List[str] = []
+                        warn_backends: List[str] = []
+                        try:
+                            bsh = nlb_client.get_backend_set_health(network_load_balancer_id=nlb.id, backend_set_name=bs_name).data
+                            bs_health = getattr(bsh, "status", "") or "UNKNOWN"
+                            crit_backends = list(getattr(bsh, "critical_state_backend_names", None) or [])
+                            warn_backends = list(getattr(bsh, "warning_state_backend_names", None) or [])
+                        except oci.exceptions.ServiceError:
+                            pass
+
+                        hc = getattr(bs_obj, "health_checker", None)
+                        backends = []
+                        for be in (getattr(bs_obj, "backends", None) or []):
+                            be_name = getattr(be, "name", "") or f"{getattr(be, 'ip_address', '')}:{getattr(be, 'port', '')}"
+                            tgt_id = getattr(be, "target_id", "") or ""
+                            tgt_label = instance_name_map.get(tgt_id, "") if tgt_id else ""
+                            be_status = "OK"
+                            if be_name in crit_backends:
+                                be_status = "CRITICAL"
+                            elif be_name in warn_backends:
+                                be_status = "WARNING"
+                            backends.append({
+                                "name": be_name,
+                                "target_name": tgt_label,
+                                "ip_address": getattr(be, "ip_address", "") or "-",
+                                "port": getattr(be, "port", None),
+                                "weight": getattr(be, "weight", 1),
+                                "is_backup": bool(getattr(be, "is_backup", False)),
+                                "is_drain": bool(getattr(be, "is_drain", False)),
+                                "is_offline": bool(getattr(be, "is_offline", False)),
+                                "health_status": be_status,
+                            })
+
+                        backend_sets_list.append({
+                            "name": getattr(bs_obj, "name", None) or bs_name,
+                            "policy": getattr(bs_obj, "policy", "") or "-",
+                            "health_status": bs_health,
+                            "is_preserve_source": bool(getattr(bs_obj, "is_preserve_source", False)),
+                            "is_fail_open": bool(getattr(bs_obj, "is_fail_open", False)),
+                            "is_instant_failover_enabled": bool(getattr(bs_obj, "is_instant_failover_enabled", False)),
+                            "ip_version": getattr(bs_obj, "ip_version", "") or "IPV4",
+                            "health_checker": {
+                                "protocol": getattr(hc, "protocol", "") if hc else "-",
+                                "port": getattr(hc, "port", None) if hc else None,
+                                "url_path": getattr(hc, "url_path", "") if hc else "",
+                                "return_code": getattr(hc, "return_code", None) if hc else None,
+                                "interval_in_millis": getattr(hc, "interval_in_millis", None) if hc else None,
+                                "timeout_in_millis": getattr(hc, "timeout_in_millis", None) if hc else None,
+                                "retries": getattr(hc, "retries", None) if hc else None,
+                            },
+                            "backends": backends,
+                        })
+
+                    network_lbs.append({
+                        "id": nlb.id,
+                        "display_name": nlb.display_name or "Network LB",
+                        "lb_type": "Network Load Balancer",
+                        "access_type": "Private" if getattr(nlb, "is_private", False) else "Public",
+                        "is_private": bool(getattr(nlb, "is_private", False)),
+                        "nlb_ip_version": getattr(nlb, "nlb_ip_version", "") or "IPV4",
+                        "is_preserve_source_destination": bool(getattr(nlb, "is_preserve_source_destination", False)),
+                        "is_symmetric_hash_enabled": bool(getattr(nlb, "is_symmetric_hash_enabled", False)),
+                        "ip_addresses": ips,
+                        "vcn_name": vcn_name,
+                        "subnet_name": sub_name,
+                        "nsg_names": nsg_names,
+                        "health_status": nlb_health_status,
+                        "listeners": listeners_list,
+                        "backend_sets": backend_sets_list,
+                        "lifecycle_state": nlb.lifecycle_state,
+                        "time_created": _serialize_dt(getattr(nlb, "time_created", None)),
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "region": region,
+                        "tenancy_id": t_id,
+                        "tenancy_name": t_name,
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+    return {
+        "regions": regions,
+        "compartments_count": len(compartments),
+        "application_lbs": _dedupe_by_id(application_lbs),
+        "network_lbs": _dedupe_by_id(network_lbs),
+    }
+
+
+def sync_tenancy_connectivity(tenancy: dict) -> Dict[str, Any]:
+    """
+    Collect live OCI Customer Connectivity resources:
+    - Site-to-Site IPsec Connections, attached CPE devices & device shapes,
+      DRG and DRG Attachments (VCNs / RPCs / Virtual Circuits),
+      per-tunnel status, IKE Phase 1/2 cryptographic details,
+      BGP session parameters, Encryption Domain selectors,
+      Static Routes and per-tunnel BGP/advertised/learned routes.
+    """
+    base_config = build_oci_config(tenancy)
+    oci.config.validate_config(base_config)
+
+    identity_client = oci.identity.IdentityClient(base_config)
+    compartments = _list_compartments(identity_client, tenancy)
+    regions = _list_subscribed_regions(identity_client, tenancy)
+
+    ipsec_connections: List[dict] = []
+    cpes_list: List[dict] = []
+    drgs_list: List[dict] = []
+
+    t_id = tenancy["id"]
+    t_name = tenancy["tenancy_name"]
+
+    for region in regions:
+        reg_config = build_oci_config(tenancy, region_override=region)
+        vnet = oci.core.VirtualNetworkClient(reg_config)
+
+        cpe_shape_map: Dict[str, str] = {}
+        try:
+            for sh in _safe_list_all(vnet.list_cpe_device_shapes):
+                dis = getattr(sh, "cpe_device_info", None)
+                vendor = getattr(dis, "vendor", "") if dis else ""
+                plat = getattr(dis, "platform_software_version", "") if dis else ""
+                label = " ".join(p for p in [vendor, plat] if p).strip() or sh.id
+                cpe_shape_map[sh.id] = label
+        except Exception:
+            pass
+
+        vcn_map: Dict[str, str] = {}
+        for comp_id in compartments:
+            try:
+                for vcn in _safe_list_all(vnet.list_vcns, compartment_id=comp_id):
+                    vcn_map[vcn.id] = vcn.display_name or "VCN"
+            except oci.exceptions.ServiceError:
+                pass
+
+        cpe_map: Dict[str, dict] = {}
+        for comp_id, comp_name in compartments.items():
+            try:
+                for cpe in _safe_list_all(vnet.list_cpes, compartment_id=comp_id):
+                    shape_id = getattr(cpe, "cpe_device_shape_id", None) or ""
+                    cpe_obj = {
+                        "id": cpe.id,
+                        "display_name": cpe.display_name or "CPE",
+                        "ip_address": getattr(cpe, "ip_address", None) or "-",
+                        "is_private": bool(getattr(cpe, "is_private", False)),
+                        "cpe_device_shape_id": shape_id,
+                        "cpe_device_shape_name": cpe_shape_map.get(shape_id, shape_id or "-"),
+                        "time_created": _serialize_dt(getattr(cpe, "time_created", None)),
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "region": region,
+                    }
+                    cpe_map[cpe.id] = cpe_obj
+                    cpes_list.append(cpe_obj)
+            except oci.exceptions.ServiceError:
+                pass
+
+        drg_map: Dict[str, dict] = {}
+        drg_att_by_drg: Dict[str, List[dict]] = {}
+        for comp_id, comp_name in compartments.items():
+            try:
+                for drg in _safe_list_all(vnet.list_drgs, compartment_id=comp_id):
+                    if drg.lifecycle_state in ("TERMINATED", "TERMINATING"):
+                        continue
+                    drg_obj = {
+                        "id": drg.id,
+                        "display_name": drg.display_name or "DRG",
+                        "lifecycle_state": drg.lifecycle_state,
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "region": region,
+                    }
+                    drg_map[drg.id] = drg_obj
+                    drgs_list.append(drg_obj)
+            except oci.exceptions.ServiceError:
+                pass
+            try:
+                for att in _safe_list_all(vnet.list_drg_attachments, compartment_id=comp_id):
+                    if att.lifecycle_state in ("DETACHED", "DETACHING"):
+                        continue
+                    nd = getattr(att, "network_details", None)
+                    net_type = getattr(nd, "type", None) or ("VCN" if getattr(att, "vcn_id", None) else "-")
+                    net_id = getattr(nd, "id", None) or getattr(att, "vcn_id", None) or ""
+                    net_name = vcn_map.get(net_id, net_id) if net_id else "-"
+                    att_item = {
+                        "id": att.id,
+                        "display_name": att.display_name or "DRG Attachment",
+                        "network_type": net_type,
+                        "network_id": net_id,
+                        "network_name": net_name,
+                        "drg_route_table_id": getattr(att, "drg_route_table_id", None) or "",
+                        "lifecycle_state": att.lifecycle_state,
+                    }
+                    drg_att_by_drg.setdefault(att.drg_id, []).append(att_item)
+            except oci.exceptions.ServiceError:
+                pass
+
+        for comp_id, comp_name in compartments.items():
+            try:
+                for ipsc in _safe_list_all(vnet.list_ip_sec_connections, compartment_id=comp_id):
+                    if ipsc.lifecycle_state in ("TERMINATED", "TERMINATING"):
+                        continue
+
+                    cpe_info = cpe_map.get(ipsc.cpe_id)
+                    if not cpe_info and ipsc.cpe_id:
+                        try:
+                            cpe = vnet.get_cpe(cpe_id=ipsc.cpe_id).data
+                            shape_id = getattr(cpe, "cpe_device_shape_id", None) or ""
+                            cpe_info = {
+                                "id": cpe.id,
+                                "display_name": cpe.display_name or "CPE",
+                                "ip_address": getattr(cpe, "ip_address", None) or "-",
+                                "is_private": bool(getattr(cpe, "is_private", False)),
+                                "cpe_device_shape_id": shape_id,
+                                "cpe_device_shape_name": cpe_shape_map.get(shape_id, shape_id or "-"),
+                                "time_created": _serialize_dt(getattr(cpe, "time_created", None)),
+                            }
+                        except Exception:
+                            cpe_info = {"id": ipsc.cpe_id, "display_name": ipsc.cpe_id, "ip_address": "-", "cpe_device_shape_name": "-"}
+
+                    drg_info = drg_map.get(ipsc.drg_id)
+                    if not drg_info and ipsc.drg_id:
+                        try:
+                            d = vnet.get_drg(drg_id=ipsc.drg_id).data
+                            drg_info = {"id": d.id, "display_name": d.display_name or "DRG", "lifecycle_state": d.lifecycle_state}
+                        except Exception:
+                            drg_info = {"id": ipsc.drg_id, "display_name": ipsc.drg_id, "lifecycle_state": "-"}
+
+                    drg_attachments = drg_att_by_drg.get(ipsc.drg_id, [])
+
+                    tunnels_list: List[dict] = []
+                    try:
+                        tunnels_raw = _safe_list_all(vnet.list_ip_sec_connection_tunnels, ipsc_id=ipsc.id)
+                    except oci.exceptions.ServiceError:
+                        tunnels_raw = []
+
+                    for tun in tunnels_raw:
+                        p1 = getattr(tun, "phase_one_details", None)
+                        p2 = getattr(tun, "phase_two_details", None)
+                        bgp = getattr(tun, "bgp_session_info", None)
+                        enc = getattr(tun, "encryption_domain_config", None)
+
+                        routes_list: List[dict] = []
+                        try:
+                            for rt in _safe_list_all(vnet.list_ip_sec_connection_tunnel_routes, ipsc_id=ipsc.id, tunnel_id=tun.id):
+                                routes_list.append({
+                                    "prefix": getattr(rt, "prefix", "") or "-",
+                                    "advertiser": getattr(rt, "advertiser", "") or "-",
+                                    "as_path": list(getattr(rt, "as_path", None) or []),
+                                    "is_best_path": getattr(rt, "is_best_path", None),
+                                    "age": getattr(rt, "age", None),
+                                })
+                        except oci.exceptions.ServiceError:
+                            pass
+
+                        tunnels_list.append({
+                            "id": tun.id,
+                            "display_name": tun.display_name or "Tunnel",
+                            "status": getattr(tun, "status", None) or "UNKNOWN",
+                            "lifecycle_state": getattr(tun, "lifecycle_state", None) or "-",
+                            "vpn_ip": getattr(tun, "vpn_ip", None) or "-",
+                            "cpe_ip": getattr(tun, "cpe_ip", None) or "-",
+                            "routing": getattr(tun, "routing", None) or "-",
+                            "ike_version": getattr(tun, "ike_version", None) or "-",
+                            "dpd_mode": getattr(tun, "dpd_mode", None) or "-",
+                            "dpd_timeout_in_sec": getattr(tun, "dpd_timeout_in_sec", None),
+                            "nat_translation_enabled": getattr(tun, "nat_translation_enabled", None) or "-",
+                            "oracle_can_initiate": getattr(tun, "oracle_can_initiate", None) or "-",
+                            "associated_virtual_circuits": list(getattr(tun, "associated_virtual_circuits", None) or []),
+                            "time_created": _serialize_dt(getattr(tun, "time_created", None)),
+                            "time_status_updated": _serialize_dt(getattr(tun, "time_status_updated", None)),
+                            "phase_one": {
+                                "is_ike_established": getattr(p1, "is_ike_established", None) if p1 else None,
+                                "is_custom": bool(getattr(p1, "is_custom_phase_one_config", False)) if p1 else False,
+                                "encryption": (getattr(p1, "negotiated_encryption_algorithm", None) or getattr(p1, "custom_encryption_algorithm", None) or "-") if p1 else "-",
+                                "authentication": (getattr(p1, "negotiated_authentication_algorithm", None) or getattr(p1, "custom_authentication_algorithm", None) or "-") if p1 else "-",
+                                "dh_group": (getattr(p1, "negotiated_dh_group", None) or getattr(p1, "custom_dh_group", None) or "-") if p1 else "-",
+                                "lifetime": getattr(p1, "lifetime", None) if p1 else None,
+                                "remaining_lifetime": getattr(p1, "remaining_lifetime", None) if p1 else None,
+                            },
+                            "phase_two": {
+                                "is_esp_established": getattr(p2, "is_esp_established", None) if p2 else None,
+                                "is_custom": bool(getattr(p2, "is_custom_phase_two_config", False)) if p2 else False,
+                                "is_pfs_enabled": bool(getattr(p2, "is_pfs_enabled", False)) if p2 else False,
+                                "encryption": (getattr(p2, "negotiated_encryption_algorithm", None) or getattr(p2, "custom_encryption_algorithm", None) or "-") if p2 else "-",
+                                "authentication": (getattr(p2, "negotiated_authentication_algorithm", None) or getattr(p2, "custom_authentication_algorithm", None) or "-") if p2 else "-",
+                                "dh_group": (getattr(p2, "negotiated_dh_group", None) or getattr(p2, "dh_group", None) or "-") if p2 else "-",
+                                "lifetime": getattr(p2, "lifetime", None) if p2 else None,
+                                "remaining_lifetime": getattr(p2, "remaining_lifetime", None) if p2 else None,
+                            },
+                            "bgp": {
+                                "bgp_state": getattr(bgp, "bgp_state", None) if bgp else None,
+                                "bgp_ipv6_state": getattr(bgp, "bgp_ipv6_state", None) if bgp else None,
+                                "oracle_bgp_asn": getattr(bgp, "oracle_bgp_asn", None) if bgp else None,
+                                "customer_bgp_asn": getattr(bgp, "customer_bgp_asn", None) if bgp else None,
+                                "oracle_interface_ip": getattr(bgp, "oracle_interface_ip", None) if bgp else None,
+                                "customer_interface_ip": getattr(bgp, "customer_interface_ip", None) if bgp else None,
+                            },
+                            "encryption_domain": {
+                                "oracle_traffic_selector": list(getattr(enc, "oracle_traffic_selector", None) or []) if enc else [],
+                                "cpe_traffic_selector": list(getattr(enc, "cpe_traffic_selector", None) or []) if enc else [],
+                            },
+                            "routes": routes_list,
+                        })
+
+                    ipsec_connections.append({
+                        "id": ipsc.id,
+                        "display_name": ipsc.display_name or "IPsec Connection",
+                        "lifecycle_state": ipsc.lifecycle_state,
+                        "transport_type": getattr(ipsc, "transport_type", None) or "INTERNET",
+                        "cpe_local_identifier": getattr(ipsc, "cpe_local_identifier", None) or "",
+                        "cpe_local_identifier_type": getattr(ipsc, "cpe_local_identifier_type", None) or "",
+                        "static_routes": list(getattr(ipsc, "static_routes", None) or []),
+                        "cpe": cpe_info or {"id": ipsc.cpe_id, "display_name": "-", "ip_address": "-", "cpe_device_shape_name": "-"},
+                        "drg": drg_info or {"id": ipsc.drg_id, "display_name": "-", "lifecycle_state": "-"},
+                        "drg_attachments": drg_attachments,
+                        "tunnels": tunnels_list,
+                        "time_created": _serialize_dt(getattr(ipsc, "time_created", None)),
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "region": region,
+                        "tenancy_id": t_id,
+                        "tenancy_name": t_name,
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+    for d_item in drgs_list:
+        d_item["attachments"] = drg_att_by_drg.get(d_item["id"], [])
+
+    return {
+        "regions": regions,
+        "compartments_count": len(compartments),
+        "ipsec_connections": _dedupe_by_id(ipsec_connections),
+        "cpes": _dedupe_by_id(cpes_list),
+        "drgs": _dedupe_by_id(drgs_list),
+    }

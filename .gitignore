@@ -1,0 +1,35 @@
+# Secrets, credentials, and environment config
+backend/tenancies.json
+backend/users.json
+backend/sessions.json
+backend/firewall_engine/firewalls.json
+backend/firewall_engine/email_config.json
+backend/firewall_engine/vendor_config.json
+backend/firewall_engine/backup_config.json
+*.pem
+*.key
+.env
+
+# Runtime caches, telemetry, and local databases
+backend/*_cache.json
+backend/snmp_targets.json
+backend/snmp_config.json
+backend/snmp_traps.json
+backend/firewall_engine/telemetry_cache.json
+backend/firewall_engine/backup_index.json
+backend/firewall_engine/backups/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.log
+
+# TLS certificates and virtual environments
+certs/
+.venv/
+.venv-linux/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store

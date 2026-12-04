@@ -1,0 +1,1491 @@
+import asyncio
+from datetime import datetime, timezone
+import json
+import os
+import time
+from typing import Any, Dict, List, Optional, Tuple
+import uuid
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+from pysnmp.hlapi.v3arch.asyncio import (
+    CommunityData,
+    ContextData,
+    ObjectIdentity,
+    ObjectType,
+    SnmpEngine,
+    UdpTransportTarget,
+    UsmUserData,
+    get_cmd,
+    usmAesCfb128Protocol,
+    usmAesCfb192Protocol,
+    usmAesCfb256Protocol,
+    usmDESPrivProtocol,
+    usmHMAC128SHA224AuthProtocol,
+    usmHMAC192SHA256AuthProtocol,
+    usmHMAC256SHA384AuthProtocol,
+    usmHMAC384SHA512AuthProtocol,
+    usmHMACMD5AuthProtocol,
+    usmHMACSHAAuthProtocol,
+    usmNoAuthProtocol,
+    usmNoPrivProtocol,
+    walk_cmd,
+)
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+SNMP_TARGETS_FILE = os.path.join(BASE_DIR, "snmp_targets.json")
+SNMP_CONFIG_FILE = os.path.join(BASE_DIR, "snmp_config.json")
+SNMP_CACHE_FILE = os.path.join(BASE_DIR, "snmp_cache.json")
+
+snmp_router = APIRouter()
+
+# Standard MIB OID Prefixes
+OID_SYS_DESCR = "1.3.6.1.2.1.1.1.0"
+OID_SYS_OBJECT_ID = "1.3.6.1.2.1.1.2.0"
+OID_SYS_UPTIME = "1.3.6.1.2.1.1.3.0"
+OID_SYS_NAME = "1.3.6.1.2.1.1.5.0"
+OID_SYS_LOCATION = "1.3.6.1.2.1.1.6.0"
+
+# UCD-SNMP-MIB (Linux Net-SNMP)
+OID_UCD_CPU_USER = "1.3.6.1.4.1.2021.11.9.0"
+OID_UCD_CPU_SYS = "1.3.6.1.4.1.2021.11.10.0"
+OID_UCD_CPU_IDLE = "1.3.6.1.4.1.2021.11.11.0"
+OID_UCD_LOAD_1 = "1.3.6.1.4.1.2021.10.1.3.1"
+OID_UCD_LOAD_5 = "1.3.6.1.4.1.2021.10.1.3.2"
+OID_UCD_LOAD_15 = "1.3.6.1.4.1.2021.10.1.3.3"
+OID_UCD_MEM_TOTAL = "1.3.6.1.4.1.2021.4.5.0"
+OID_UCD_MEM_AVAIL = "1.3.6.1.4.1.2021.4.6.0"
+OID_UCD_MEM_BUFFER = "1.3.6.1.4.1.2021.4.14.0"
+OID_UCD_MEM_CACHED = "1.3.6.1.4.1.2021.4.15.0"
+OID_UCD_DSK_PATH = "1.3.6.1.4.1.2021.9.1.2"
+OID_UCD_DSK_TOTAL = "1.3.6.1.4.1.2021.9.1.6"
+OID_UCD_DSK_USED = "1.3.6.1.4.1.2021.9.1.8"
+OID_UCD_DSK_PCT = "1.3.6.1.4.1.2021.9.1.9"
+
+# FORTINET-FORTIGATE-MIB (FortiGate Firewall SNMP)
+OID_FG_SYS_VER = "1.3.6.1.4.1.12356.101.4.1.1.0"
+OID_FG_CPU = "1.3.6.1.4.1.12356.101.4.1.3.0"
+OID_FG_MEM = "1.3.6.1.4.1.12356.101.4.1.4.0"
+OID_FG_MEM_CAP = "1.3.6.1.4.1.12356.101.4.1.5.0"
+OID_FG_DISK_USED = "1.3.6.1.4.1.12356.101.4.1.6.0"
+OID_FG_DISK_CAP = "1.3.6.1.4.1.12356.101.4.1.7.0"
+OID_FG_SESS = "1.3.6.1.4.1.12356.101.4.1.8.0"
+OID_FG_LOW_MEM = "1.3.6.1.4.1.12356.101.4.1.9.0"
+OID_FG_LOW_MEM_CAP = "1.3.6.1.4.1.12356.101.4.1.10.0"
+OID_FG_SES_RATE1 = "1.3.6.1.4.1.12356.101.4.1.11.0"
+OID_FG_UPTIME = "1.3.6.1.4.1.12356.101.4.1.20.0"
+OID_FG_PROC_USAGE = "1.3.6.1.4.1.12356.101.4.4.2.1.2"
+OID_FG_VWL_HC_NAME = "1.3.6.1.4.1.12356.101.4.9.2.1.2"
+OID_FG_VWL_HC_LATENCY = "1.3.6.1.4.1.12356.101.4.9.2.1.4"
+OID_FG_LIC_DESC = "1.3.6.1.4.1.12356.101.4.6.3.1.2.1.1"
+OID_FG_LIC_EXPIRY = "1.3.6.1.4.1.12356.101.4.6.3.1.2.1.2"
+OID_FG_HA_MODE = "1.3.6.1.4.1.12356.101.13.1.1.0"
+OID_FG_HA_SERIAL = "1.3.6.1.4.1.12356.101.13.2.1.1.2"
+OID_FG_HA_SYNC_STATUS = "1.3.6.1.4.1.12356.101.13.2.1.1.12"
+OID_FG_HA_MASTER_SERIAL = "1.3.6.1.4.1.12356.101.13.2.1.1.16"
+OID_FG_VPN_P1_NAME = "1.3.6.1.4.1.12356.101.12.2.2.1.2"
+OID_FG_VPN_P2_NAME = "1.3.6.1.4.1.12356.101.12.2.2.1.3"
+OID_FG_VPN_REM_GW = "1.3.6.1.4.1.12356.101.12.2.2.1.4"
+OID_FG_VPN_STATUS = "1.3.6.1.4.1.12356.101.12.2.2.1.20"
+OID_FG_SSL_USERS = "1.3.6.1.4.1.12356.101.12.2.3.1.2"
+OID_FG_IPS_DETECTED = "1.3.6.1.4.1.12356.101.9.2.1.1.2"
+OID_FG_IPS_BLOCKED = "1.3.6.1.4.1.12356.101.9.2.1.1.3"
+OID_FG_AV_DETECTED = "1.3.6.1.4.1.12356.101.10.1.2.1.2"
+OID_FG_AV_BLOCKED = "1.3.6.1.4.1.12356.101.10.1.2.1.3"
+
+KNOWN_SERVICE_PORTS = {
+    "sshd": [22],
+    "nginx": [80, 443],
+    "httpd": [80, 443],
+    "apache2": [80, 443],
+    "mysqld": [3306],
+    "mariadbd": [3306],
+    "postgres": [5432],
+    "redis": [6379],
+    "valkey": [6379],
+    "snmpd": [161],
+    "uvicorn": [8443, 8000],
+    "gunicorn": [8000],
+    "dockerd": [2375, 2376],
+}
+
+# HOST-RESOURCES-MIB
+OID_HR_PROC_LOAD = "1.3.6.1.2.1.25.3.3.1.2"
+OID_HR_STORAGE_TYPE = "1.3.6.1.2.1.25.2.3.1.2"
+OID_HR_STORAGE_DESCR = "1.3.6.1.2.1.25.2.3.1.3"
+OID_HR_STORAGE_UNITS = "1.3.6.1.2.1.25.2.3.1.4"
+OID_HR_STORAGE_SIZE = "1.3.6.1.2.1.25.2.3.1.5"
+OID_HR_STORAGE_USED = "1.3.6.1.2.1.25.2.3.1.6"
+OID_HR_DEV_TYPE = "1.3.6.1.2.1.25.3.2.1.2"
+OID_HR_DEV_DESCR = "1.3.6.1.2.1.25.3.2.1.3"
+OID_HR_DISK_CAP = "1.3.6.1.2.1.25.3.6.1.4"
+
+OID_HR_SWRUN_NAME = "1.3.6.1.2.1.25.4.2.1.2"
+OID_HR_SWRUN_PARAMS = "1.3.6.1.2.1.25.4.2.1.5"
+OID_HR_SWRUN_STATUS = "1.3.6.1.2.1.25.4.2.1.7"
+OID_HR_SWRUN_PERF_CPU = "1.3.6.1.2.1.25.5.1.1.1"
+OID_HR_SWRUN_PERF_MEM = "1.3.6.1.2.1.25.5.1.1.2"
+
+# TCP-MIB & UDP-MIB
+OID_TCP_CURR_ESTAB = "1.3.6.1.2.1.6.9.0"
+OID_TCP_CONN_STATE = "1.3.6.1.2.1.6.13.1.1"        # legacy IPv4
+OID_TCP_CONNECTION_STATE = "1.3.6.1.2.1.6.19.1.7"  # RFC4022 v4/v6 active connections
+OID_TCP_LISTENER_PROCESS = "1.3.6.1.2.1.6.20.1.4"  # RFC4022 v4/v6 listening ports -> PID
+OID_UDP_LOCAL_PORT = "1.3.6.1.2.1.7.5.1.2"
+OID_UDP_ENDPOINT_PROCESS = "1.3.6.1.2.1.7.7.1.8"
+
+# UCD-SNMP-MIB::dskTable
+OID_UCD_DSK_PATH = "1.3.6.1.4.1.2021.9.1.2"
+OID_UCD_DSK_TOTAL = "1.3.6.1.4.1.2021.9.1.6"
+OID_UCD_DSK_USED = "1.3.6.1.4.1.2021.9.1.8"
+OID_UCD_DSK_PERCENT = "1.3.6.1.4.1.2021.9.1.9"
+
+# IF-MIB & IP-MIB
+OID_IF_DESCR = "1.3.6.1.2.1.2.2.1.2"
+OID_IF_MTU = "1.3.6.1.2.1.2.2.1.4"
+OID_IF_SPEED = "1.3.6.1.2.1.2.2.1.5"
+OID_IF_ADMIN_STATUS = "1.3.6.1.2.1.2.2.1.7"
+OID_IF_OPER_STATUS = "1.3.6.1.2.1.2.2.1.8"
+OID_IF_IN_OCTETS = "1.3.6.1.2.1.2.2.1.10"
+OID_IF_IN_DISCARDS = "1.3.6.1.2.1.2.2.1.13"
+OID_IF_IN_ERRORS = "1.3.6.1.2.1.2.2.1.14"
+OID_IF_OUT_OCTETS = "1.3.6.1.2.1.2.2.1.16"
+OID_IF_OUT_DISCARDS = "1.3.6.1.2.1.2.2.1.19"
+OID_IF_OUT_ERRORS = "1.3.6.1.2.1.2.2.1.20"
+OID_IF_HC_IN_OCTETS = "1.3.6.1.2.1.31.1.1.1.6"
+OID_IF_HC_OUT_OCTETS = "1.3.6.1.2.1.31.1.1.1.10"
+OID_IP_AD_ENT_IFIDX = "1.3.6.1.2.1.4.20.1.2"
+OID_IF_OUT_OCTETS = "1.3.6.1.2.1.2.2.1.16"
+
+TCP_STATE_NAMES = {
+    1: "closed",
+    2: "listen",
+    3: "synSent",
+    4: "synReceived",
+    5: "established",
+    6: "finWait1",
+    7: "finWait2",
+    8: "closeWait",
+    9: "lastAck",
+    10: "closing",
+    11: "timeWait",
+    12: "deleteTCB",
+}
+
+SW_STATUS_NAMES = {
+    1: "running",
+    2: "runnable",
+    3: "notRunnable",
+    4: "invalid",
+}
+
+
+def default_snmp_config() -> Dict[str, Any]:
+    return {
+        "poll_interval_seconds": 300,
+        "cpu_warn_pct": 75,
+        "cpu_crit_pct": 90,
+        "mem_warn_pct": 80,
+        "mem_crit_pct": 95,
+        "hung_socket_threshold": 25,
+        "default_services": [
+            {"name": "sshd", "label": "OpenSSH Server", "os": "Linux", "enabled": True},
+            {"name": "systemd", "label": "Systemd Init", "os": "Linux", "enabled": True},
+            {"name": "crond", "label": "Cron Daemon", "os": "Linux", "enabled": True},
+            {"name": "nginx", "label": "Nginx HTTP", "os": "All", "enabled": False},
+            {"name": "httpd", "label": "Apache HTTPD", "os": "Linux", "enabled": False},
+            {"name": "mysqld", "label": "MySQL / MariaDB", "os": "All", "enabled": False},
+            {"name": "postgres", "label": "PostgreSQL", "os": "All", "enabled": False},
+            {"name": "dockerd", "label": "Docker Engine", "os": "Linux", "enabled": False},
+            {"name": "svchost", "label": "Windows Service Host", "os": "Windows", "enabled": True},
+            {"name": "lsass", "label": "Windows LSA", "os": "Windows", "enabled": True},
+        ],
+        "default_ports": [
+            {"port": 22, "proto": "TCP", "label": "SSH", "os": "Linux", "enabled": True},
+            {"port": 443, "proto": "TCP", "label": "HTTPS", "os": "All", "enabled": False},
+            {"port": 80, "proto": "TCP", "label": "HTTP", "os": "All", "enabled": False},
+            {"port": 3306, "proto": "TCP", "label": "MySQL", "os": "All", "enabled": False},
+            {"port": 5432, "proto": "TCP", "label": "PostgreSQL", "os": "All", "enabled": False},
+            {"port": 3389, "proto": "TCP", "label": "RDP", "os": "Windows", "enabled": True},
+            {"port": 8443, "proto": "TCP", "label": "App HTTPS", "os": "All", "enabled": False},
+        ],
+    }
+
+
+def _atomic_write(path: str, data: Any) -> None:
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, path)
+
+
+def load_snmp_config() -> Dict[str, Any]:
+    defaults = default_snmp_config()
+    if not os.path.exists(SNMP_CONFIG_FILE):
+        return defaults
+    try:
+        with open(SNMP_CONFIG_FILE, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if not isinstance(raw, dict):
+            return defaults
+        for k, v in defaults.items():
+            raw.setdefault(k, v)
+        return raw
+    except Exception:
+        return defaults
+
+
+def save_snmp_config(cfg: Dict[str, Any]) -> None:
+    _atomic_write(SNMP_CONFIG_FILE, cfg)
+
+
+def load_snmp_targets() -> List[Dict[str, Any]]:
+    if not os.path.exists(SNMP_TARGETS_FILE):
+        return []
+    try:
+        with open(SNMP_TARGETS_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, list) else []
+    except Exception:
+        return []
+
+
+def save_snmp_targets(targets: List[Dict[str, Any]]) -> None:
+    _atomic_write(SNMP_TARGETS_FILE, targets)
+
+
+def load_snmp_cache() -> Dict[str, Any]:
+    if not os.path.exists(SNMP_CACHE_FILE):
+        return {}
+    try:
+        with open(SNMP_CACHE_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_snmp_cache(cache: Dict[str, Any]) -> None:
+    _atomic_write(SNMP_CACHE_FILE, cache)
+
+
+def _build_auth_data(cfg: Dict[str, Any]):
+    ver = (cfg.get("snmp_version") or "v2c").lower()
+    if ver == "v3":
+        user = (cfg.get("v3_username") or "snmpuser").strip()
+        ap = (cfg.get("v3_auth_proto") or "SHA").upper()
+        pp = (cfg.get("v3_priv_proto") or "AES128").upper()
+        auth_map = {
+            "MD5": usmHMACMD5AuthProtocol,
+            "SHA": usmHMACSHAAuthProtocol,
+            "SHA224": usmHMAC128SHA224AuthProtocol,
+            "SHA256": usmHMAC192SHA256AuthProtocol,
+            "SHA384": usmHMAC256SHA384AuthProtocol,
+            "SHA512": usmHMAC384SHA512AuthProtocol,
+            "NONE": usmNoAuthProtocol,
+        }
+        priv_map = {
+            "DES": usmDESPrivProtocol,
+            "AES": usmAesCfb128Protocol,
+            "AES128": usmAesCfb128Protocol,
+            "AES192": usmAesCfb192Protocol,
+            "AES256": usmAesCfb256Protocol,
+            "NONE": usmNoPrivProtocol,
+        }
+        auth_key = cfg.get("v3_auth_key") or None
+        priv_key = cfg.get("v3_priv_key") or None
+        a_proto = auth_map.get(ap, usmHMACSHAAuthProtocol) if auth_key else usmNoAuthProtocol
+        p_proto = priv_map.get(pp, usmAesCfb128Protocol) if (auth_key and priv_key) else usmNoPrivProtocol
+        return UsmUserData(
+            userName=user,
+            authKey=auth_key,
+            privKey=priv_key,
+            authProtocol=a_proto,
+            privProtocol=p_proto,
+        )
+    comm = (cfg.get("community") or "public").strip()
+    return CommunityData(comm, mpModel=1)
+
+
+def _format_uptime(ticks: int) -> str:
+    if ticks <= 0:
+        return "0m"
+    total_sec = int(ticks // 100)
+    days = total_sec // 86400
+    hours = (total_sec % 86400) // 3600
+    mins = (total_sec % 3600) // 60
+    if days > 0:
+        return f"{days}d {hours}h {mins}m"
+    if hours > 0:
+        return f"{hours}h {mins}m"
+    return f"{mins}m"
+
+
+def _to_int(val: Any) -> Optional[int]:
+    try:
+        s = str(val)
+        if "No Such" in s or s == "" or s == "None":
+            return None
+        return int(val)
+    except Exception:
+        return None
+
+
+def _to_float(val: Any) -> Optional[float]:
+    try:
+        s = str(val).strip()
+        if "No Such" in s or not s or s == "None":
+            return None
+        return float(s)
+    except Exception:
+        return None
+
+
+def _to_str(val: Any) -> str:
+    s = str(val) if val is not None else ""
+    if "No Such" in s:
+        return ""
+    return s.strip()
+
+
+async def _snmp_walk_map(
+    engine: SnmpEngine,
+    auth_data,
+    transport,
+    base_oid: str,
+    max_rows: int = 2000,
+) -> Dict[str, Any]:
+    rows: Dict[str, Any] = {}
+    prefix = base_oid + "."
+    count = 0
+    try:
+        async for err_ind, err_stat, _err_idx, var_binds in walk_cmd(
+            engine,
+            auth_data,
+            transport,
+            ContextData(),
+            ObjectType(ObjectIdentity(base_oid)),
+            lexicographicMode=False,
+        ):
+            if err_ind or err_stat:
+                break
+            for vb in var_binds:
+                oid_str = str(vb[0])
+                if not oid_str.startswith(prefix) and oid_str != base_oid:
+                    return rows
+                suffix = oid_str[len(prefix):] if oid_str.startswith(prefix) else ""
+                rows[suffix] = vb[1]
+                count += 1
+                if count >= max_rows:
+                    return rows
+    except Exception:
+        pass
+    return rows
+
+
+def _extract_tcp_port_and_ip_count(suffix: str, addr_type_hint: str) -> Optional[Tuple[int, str]]:
+    """
+    Parse local port cleanly from either RFC1213 tcpConnTable suffix
+    (<ip4_a>.<b >. <c>.<d>.<port>...) or RFC4022 tcpConnectionState suffix
+    (<lType>.<len>.<addr_octets...>.<lPort>.<rType>.<len>.<rAddr...>.<rPort>).
+    """
+    parts = [p for p in suffix.split(".") if p.isdigit()]
+    if addr_type_hint == "legacy" and len(parts) >= 5:
+        try:
+            return int(parts[4]), f"{'.'.join(parts[0:4])}:{parts[4]}"
+        except Exception:
+            return None
+    if addr_type_hint == "rfc4022" and len(parts) >= 4:
+        try:
+            idx = 0
+            # tcpConnectionState index may start with InetAddressType(1|2|0) then address octets (4 or 16) OR length-prefixed
+            atype = int(parts[0])
+            if atype in (1, 2):
+                alen = 4 if atype == 1 else 16
+                # Check if length sub-identifier is included or raw fixed octets
+                if len(parts) > 2 + alen and int(parts[1]) == alen:
+                    port_idx = 2 + alen
+                elif len(parts) > 1 + alen:
+                    port_idx = 1 + alen
+                else:
+                    return None
+                return int(parts[port_idx]), f"port:{parts[port_idx]}"
+        except Exception:
+            return None
+    return None
+
+
+def _effective_services_and_ports(target: Dict[str, Any], gcfg: Dict[str, Any]) -> Tuple[List[str], List[int]]:
+    os_type = (target.get("os_type") or "Linux").lower()
+    use_global = bool(target.get("use_global_defaults", True))
+    svcs: List[str] = []
+    ports: List[int] = []
+
+    if use_global:
+        for s in gcfg.get("default_services", []):
+            if not s.get("enabled", True):
+                continue
+            sos = (s.get("os") or "All").lower()
+            if sos == "all" or sos in os_type or os_type in sos:
+                nm = (s.get("name") or "").strip()
+                if nm and nm.lower() not in [x.lower() for x in svcs]:
+                    svcs.append(nm)
+        for p in gcfg.get("default_ports", []):
+            if not p.get("enabled", True):
+                continue
+            pos = (p.get("os") or "All").lower()
+            if pos == "all" or pos in os_type or os_type in pos:
+                pt = _to_int(p.get("port"))
+                if pt and pt not in ports:
+                    ports.append(pt)
+
+    for raw_s in (target.get("required_services") or []):
+        nm = str(raw_s).strip()
+        if nm and nm.lower() not in [x.lower() for x in svcs]:
+            svcs.append(nm)
+    for raw_p in (target.get("required_ports") or []):
+        pt = _to_int(raw_p)
+        if pt and pt not in ports:
+            ports.append(pt)
+
+    return svcs, sorted(ports)
+
+
+async def poll_single_snmp_target(
+    target: Dict[str, Any],
+    prev_entry: Optional[Dict[str, Any]] = None,
+    global_cfg: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    gcfg = global_cfg or load_snmp_config()
+    prev = prev_entry or {}
+    t_id = target.get("id") or "test"
+    host = (target.get("host") or "").strip()
+    port = int(target.get("port") or 161)
+    now_ts = int(time.time())
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    time_short = datetime.now().strftime("%H:%M:%S")
+
+    req_services, req_ports = _effective_services_and_ports(target, gcfg)
+
+    if not host:
+        return {
+            "id": t_id,
+            "name": target.get("name", "SNMP Endpoint"),
+            "host": host,
+            "port": port,
+            "os_type": target.get("os_type", "Linux"),
+            "snmp_version": target.get("snmp_version", "v2c"),
+            "role": target.get("role", "Production"),
+            "status": "Down",
+            "status_reason": "Missing Target Host / IP",
+            "error": "Target IP/Host is empty.",
+            "last_polled_ts": now_ts,
+            "last_polled_iso": now_iso,
+        }
+
+    engine = SnmpEngine()
+    auth_data = _build_auth_data(target)
+    try:
+        transport = await UdpTransportTarget.create((host, port), timeout=2.5, retries=1)
+        # 1. Core System + UCD Scalars + TCP Established
+        err_ind, err_stat, _err_idx, sys_vbs = await get_cmd(
+            engine,
+            auth_data,
+            transport,
+            ContextData(),
+            ObjectType(ObjectIdentity(OID_SYS_DESCR)),
+            ObjectType(ObjectIdentity(OID_SYS_OBJECT_ID)),
+            ObjectType(ObjectIdentity(OID_SYS_UPTIME)),
+            ObjectType(ObjectIdentity(OID_SYS_NAME)),
+            ObjectType(ObjectIdentity(OID_SYS_LOCATION)),
+            ObjectType(ObjectIdentity(OID_TCP_CURR_ESTAB)),
+            ObjectType(ObjectIdentity(OID_UCD_CPU_IDLE)),
+            ObjectType(ObjectIdentity(OID_UCD_CPU_USER)),
+            ObjectType(ObjectIdentity(OID_UCD_CPU_SYS)),
+            ObjectType(ObjectIdentity(OID_UCD_LOAD_1)),
+            ObjectType(ObjectIdentity(OID_UCD_LOAD_5)),
+            ObjectType(ObjectIdentity(OID_UCD_LOAD_15)),
+            ObjectType(ObjectIdentity(OID_UCD_MEM_TOTAL)),
+            ObjectType(ObjectIdentity(OID_UCD_MEM_AVAIL)),
+            ObjectType(ObjectIdentity(OID_UCD_MEM_BUFFER)),
+            ObjectType(ObjectIdentity(OID_UCD_MEM_CACHED)),
+        )
+        if err_ind or err_stat:
+            err_text = str(err_ind or err_stat)
+            if "wrong snmp pdu digest" in err_text.lower() or "wrongdigest" in err_text.lower():
+                raise ConnectionError(
+                    "SNMPv3 Authentication Failed (Wrong SNMP PDU digest / usmStatsWrongDigests): "
+                    "Target agent is reachable on UDP 161, but rejected the SNMPv3 username, auth protocol, or auth password."
+                )
+            raise ConnectionError(f"SNMP request failed ({err_text})")
+
+        scalars = {str(vb[0]): vb[1] for vb in sys_vbs}
+        sys_descr = _to_str(scalars.get(OID_SYS_DESCR))
+        sys_name = _to_str(scalars.get(OID_SYS_NAME)) or target.get("name") or host
+        sys_location = _to_str(scalars.get(OID_SYS_LOCATION))
+        uptime_ticks = _to_int(scalars.get(OID_SYS_UPTIME)) or 0
+        uptime_str = _format_uptime(uptime_ticks)
+        tcp_curr_estab = _to_int(scalars.get(OID_TCP_CURR_ESTAB)) or 0
+
+        # 1b. FortiGate Enterprise MIB scalars & tables when os_type == FortiGate
+        is_fortigate = (target.get("os_type") or "").lower() == "fortigate"
+        fg_scalars: Dict[str, Any] = {}
+        fg_data: Dict[str, Any] = {}
+        if is_fortigate:
+            try:
+                f_ei, f_es, _fi, f_vbs = await get_cmd(
+                    engine, auth_data, transport, ContextData(),
+                    ObjectType(ObjectIdentity(OID_FG_SYS_VER)),
+                    ObjectType(ObjectIdentity(OID_FG_CPU)),
+                    ObjectType(ObjectIdentity(OID_FG_MEM)),
+                    ObjectType(ObjectIdentity(OID_FG_MEM_CAP)),
+                    ObjectType(ObjectIdentity(OID_FG_DISK_USED)),
+                    ObjectType(ObjectIdentity(OID_FG_DISK_CAP)),
+                    ObjectType(ObjectIdentity(OID_FG_SESS)),
+                    ObjectType(ObjectIdentity(OID_FG_LOW_MEM)),
+                    ObjectType(ObjectIdentity(OID_FG_LOW_MEM_CAP)),
+                    ObjectType(ObjectIdentity(OID_FG_SES_RATE1)),
+                    ObjectType(ObjectIdentity(OID_FG_UPTIME)),
+                    ObjectType(ObjectIdentity(OID_FG_HA_MODE)),
+                )
+                if not f_ei and not f_es:
+                    fg_scalars = {str(vb[0]): vb[1] for vb in f_vbs}
+            except Exception:
+                fg_scalars = {}
+
+            fg_proc_map = await _snmp_walk_map(engine, auth_data, transport, OID_FG_PROC_USAGE, max_rows=64)
+            fg_vwl_names = await _snmp_walk_map(engine, auth_data, transport, OID_FG_VWL_HC_NAME, max_rows=64)
+            fg_vwl_lats = await _snmp_walk_map(engine, auth_data, transport, OID_FG_VWL_HC_LATENCY, max_rows=64)
+            fg_ha_serials = await _snmp_walk_map(engine, auth_data, transport, OID_FG_HA_SERIAL, max_rows=16)
+            fg_ha_syncs = await _snmp_walk_map(engine, auth_data, transport, OID_FG_HA_SYNC_STATUS, max_rows=16)
+            fg_ha_masters = await _snmp_walk_map(engine, auth_data, transport, OID_FG_HA_MASTER_SERIAL, max_rows=16)
+            fg_vpn_p1 = await _snmp_walk_map(engine, auth_data, transport, OID_FG_VPN_P1_NAME, max_rows=128)
+            fg_vpn_p2 = await _snmp_walk_map(engine, auth_data, transport, OID_FG_VPN_P2_NAME, max_rows=128)
+            fg_vpn_gw = await _snmp_walk_map(engine, auth_data, transport, OID_FG_VPN_REM_GW, max_rows=128)
+            fg_vpn_st = await _snmp_walk_map(engine, auth_data, transport, OID_FG_VPN_STATUS, max_rows=128)
+            fg_ssl_map = await _snmp_walk_map(engine, auth_data, transport, OID_FG_SSL_USERS, max_rows=32)
+            fg_lic_desc = await _snmp_walk_map(engine, auth_data, transport, OID_FG_LIC_DESC, max_rows=64)
+            fg_lic_exp = await _snmp_walk_map(engine, auth_data, transport, OID_FG_LIC_EXPIRY, max_rows=64)
+            fg_ips_det = await _snmp_walk_map(engine, auth_data, transport, OID_FG_IPS_DETECTED, max_rows=32)
+            fg_ips_blk = await _snmp_walk_map(engine, auth_data, transport, OID_FG_IPS_BLOCKED, max_rows=32)
+            fg_av_det = await _snmp_walk_map(engine, auth_data, transport, OID_FG_AV_DETECTED, max_rows=32)
+            fg_av_blk = await _snmp_walk_map(engine, auth_data, transport, OID_FG_AV_BLOCKED, max_rows=32)
+
+            ha_mode_code = _to_int(fg_scalars.get(OID_FG_HA_MODE))
+            ha_mode_map = {1: "Standalone", 2: "Active-Active", 3: "Active-Passive"}
+            ha_members = []
+            for idx, s_raw in fg_ha_serials.items():
+                ser = _to_str(s_raw)
+                m_ser = _to_str(fg_ha_masters.get(idx))
+                sync_c = _to_int(fg_ha_syncs.get(idx))
+                ha_members.append({
+                    "serial": ser,
+                    "role": "Primary / Master" if (m_ser and ser == m_ser) else ("Secondary / Slave" if m_ser else "Standalone"),
+                    "sync_status": "In-Sync" if sync_c == 1 else ("Out-of-Sync" if sync_c == 0 else "Unknown"),
+                    "master_serial": m_ser or "-",
+                })
+
+            vpn_tunnels = []
+            for idx, st_raw in fg_vpn_st.items():
+                st_c = _to_int(st_raw)
+                vpn_tunnels.append({
+                    "name": _to_str(fg_vpn_p2.get(idx)) or _to_str(fg_vpn_p1.get(idx)) or f"Tunnel {idx}",
+                    "phase1": _to_str(fg_vpn_p1.get(idx)) or "-",
+                    "remote_gw": _to_str(fg_vpn_gw.get(idx)) or "-",
+                    "status": "UP" if st_c == 2 else "DOWN",
+                })
+
+            licenses = []
+            for idx, ld_raw in fg_lic_desc.items():
+                licenses.append({
+                    "name": _to_str(ld_raw),
+                    "expiry": _to_str(fg_lic_exp.get(idx)) or "-",
+                })
+
+            health_checks = []
+            for idx, hname in fg_vwl_names.items():
+                lat_val = _to_float(fg_vwl_lats.get(idx))
+                health_checks.append({
+                    "name": _to_str(hname),
+                    "latency_ms": round(lat_val, 2) if lat_val is not None else None,
+                })
+
+            fg_data = {
+                "low_mem_pct": _to_float(fg_scalars.get(OID_FG_LOW_MEM)),
+                "low_mem_cap_kb": _to_int(fg_scalars.get(OID_FG_LOW_MEM_CAP)),
+                "ses_rate_1s": _to_int(fg_scalars.get(OID_FG_SES_RATE1)),
+                "per_core_cpu": [{"core": k, "usage": _to_int(v) or 0} for k, v in fg_proc_map.items()],
+                "health_checks": health_checks,
+                "ha_mode": ha_mode_map.get(ha_mode_code, "Standalone" if ha_mode_code is None else str(ha_mode_code)),
+                "ha_members": ha_members,
+                "vpn_tunnels": vpn_tunnels,
+                "ssl_vpn_users": sum(_to_int(v) or 0 for v in fg_ssl_map.values()) if fg_ssl_map else 0,
+                "licenses": licenses,
+                "ips_detected": sum(_to_int(v) or 0 for v in fg_ips_det.values()),
+                "ips_blocked": sum(_to_int(v) or 0 for v in fg_ips_blk.values()),
+                "av_detected": sum(_to_int(v) or 0 for v in fg_av_det.values()),
+                "av_blocked": sum(_to_int(v) or 0 for v in fg_av_blk.values()),
+                "upstream_public_ip": host,
+            }
+
+        fg_ver = _to_str(fg_scalars.get(OID_FG_SYS_VER))
+        if fg_ver and not sys_descr:
+            sys_descr = f"FortiGate {fg_ver}"
+
+        # 2. CPU Utilization (FortiGate MIB, UCD, hrProcessorLoad)
+        hr_cpus = await _snmp_walk_map(engine, auth_data, transport, OID_HR_PROC_LOAD, max_rows=256)
+        core_loads = [v for v in (_to_int(val) for val in hr_cpus.values()) if v is not None]
+        ucd_idle = _to_float(scalars.get(OID_UCD_CPU_IDLE))
+        ucd_user = _to_float(scalars.get(OID_UCD_CPU_USER))
+        ucd_sys = _to_float(scalars.get(OID_UCD_CPU_SYS))
+        load_1m = _to_float(scalars.get(OID_UCD_LOAD_1))
+        load_5m = _to_float(scalars.get(OID_UCD_LOAD_5))
+        load_15m = _to_float(scalars.get(OID_UCD_LOAD_15))
+        fg_cpu = _to_float(fg_scalars.get(OID_FG_CPU))
+
+        if fg_cpu is not None:
+            cpu_pct = round(fg_cpu, 1)
+        elif ucd_idle is not None and 0.0 <= ucd_idle <= 100.0:
+            cpu_pct = round(100.0 - ucd_idle, 1)
+        elif core_loads:
+            cpu_pct = round(sum(core_loads) / len(core_loads), 1)
+        else:
+            cpu_pct = 0.0
+
+        # 3. Memory & Fixed Disks (UCD + hrStorageTable)
+        st_types = await _snmp_walk_map(engine, auth_data, transport, OID_HR_STORAGE_TYPE, max_rows=128)
+        st_descrs = await _snmp_walk_map(engine, auth_data, transport, OID_HR_STORAGE_DESCR, max_rows=128)
+        st_units = await _snmp_walk_map(engine, auth_data, transport, OID_HR_STORAGE_UNITS, max_rows=128)
+        st_sizes = await _snmp_walk_map(engine, auth_data, transport, OID_HR_STORAGE_SIZE, max_rows=128)
+        st_useds = await _snmp_walk_map(engine, auth_data, transport, OID_HR_STORAGE_USED, max_rows=128)
+
+        mem_total_kb = _to_int(scalars.get(OID_UCD_MEM_TOTAL))
+        mem_avail_kb = _to_int(scalars.get(OID_UCD_MEM_AVAIL))
+        mem_buf_kb = _to_int(scalars.get(OID_UCD_MEM_BUFFER)) or 0
+        mem_cache_kb = _to_int(scalars.get(OID_UCD_MEM_CACHED)) or 0
+
+        mem_pct = 0.0
+        mem_used_gb = 0.0
+        mem_total_gb = 0.0
+        disks: List[Dict[str, Any]] = []
+
+        fg_mem = _to_float(fg_scalars.get(OID_FG_MEM))
+        fg_mem_cap_kb = _to_int(fg_scalars.get(OID_FG_MEM_CAP))
+        fg_dsk_used_mb = _to_int(fg_scalars.get(OID_FG_DISK_USED))
+        fg_dsk_cap_mb = _to_int(fg_scalars.get(OID_FG_DISK_CAP))
+        fg_sess = _to_int(fg_scalars.get(OID_FG_SESS))
+        if fg_sess is not None:
+            tcp_curr_estab = fg_sess
+
+        if fg_mem is not None:
+            mem_pct = round(fg_mem, 1)
+            if fg_mem_cap_kb and fg_mem_cap_kb > 0:
+                mem_total_gb = round(fg_mem_cap_kb / (1024 * 1024), 2)
+                mem_used_gb = round((mem_total_gb * mem_pct) / 100.0, 2)
+        elif mem_total_kb and mem_total_kb > 0 and mem_avail_kb is not None:
+            actual_avail_kb = min(mem_total_kb, mem_avail_kb + mem_buf_kb + mem_cache_kb)
+            used_kb = max(0, mem_total_kb - actual_avail_kb)
+            mem_pct = round((used_kb / mem_total_kb) * 100.0, 1)
+            mem_used_gb = round(used_kb / (1024 * 1024), 2)
+            mem_total_gb = round(mem_total_kb / (1024 * 1024), 2)
+
+        if fg_dsk_cap_mb and fg_dsk_cap_mb > 0 and fg_dsk_used_mb is not None:
+            disks.append({
+                "mount": "FortiGate Flash / Log Disk",
+                "used_gb": round(fg_dsk_used_mb / 1024.0, 2),
+                "total_gb": round(fg_dsk_cap_mb / 1024.0, 2),
+                "percent": round((fg_dsk_used_mb / fg_dsk_cap_mb) * 100.0, 1),
+            })
+
+        for idx, st_oid in st_types.items():
+            stype = str(st_oid)
+            descr = _to_str(st_descrs.get(idx)) or f"Storage {idx}"
+            unit = _to_int(st_units.get(idx)) or 0
+            size_u = _to_int(st_sizes.get(idx)) or 0
+            used_u = _to_int(st_useds.get(idx)) or 0
+            if unit <= 0 or size_u <= 0:
+                continue
+            total_bytes = size_u * unit
+            used_bytes = used_u * unit
+            pct = round((used_bytes / total_bytes) * 100.0, 1)
+            if stype.endswith(".25.2.1.2") or descr.lower() == "physical memory":
+                if mem_total_gb == 0.0:
+                    mem_total_gb = round(total_bytes / (1024 ** 3), 2)
+                    mem_used_gb = round(used_bytes / (1024 ** 3), 2)
+                    mem_pct = pct
+            elif stype.endswith((".25.2.1.4", ".25.2.1.5", ".25.2.1.10")):
+                # Fixed / removable / network disk mount or volume
+                if descr.startswith(("/", "C:", "D:", "E:")) or ":\\" in descr:
+                    if not any(descr.startswith(skip) for skip in ("/sys", "/proc", "/dev", "/run", "/boot/efi")):
+                        disks.append({
+                            "mount": descr,
+                            "used_gb": round(used_bytes / (1024 ** 3), 2),
+                            "total_gb": round(total_bytes / (1024 ** 3), 2),
+                            "percent": pct,
+                        })
+
+        # Also check UCD-SNMP-MIB::dskTable (1.3.6.1.4.1.2021.9.1) for mounts not already present
+        dsk_paths = await _snmp_walk_map(engine, auth_data, transport, OID_UCD_DSK_PATH, max_rows=64)
+        if dsk_paths:
+            dsk_totals = await _snmp_walk_map(engine, auth_data, transport, OID_UCD_DSK_TOTAL, max_rows=64)
+            dsk_useds = await _snmp_walk_map(engine, auth_data, transport, OID_UCD_DSK_USED, max_rows=64)
+            dsk_pcts = await _snmp_walk_map(engine, auth_data, transport, OID_UCD_DSK_PCT, max_rows=64)
+            seen_mounts = {d["mount"] for d in disks}
+            for idx, p_raw in dsk_paths.items():
+                mp = _to_str(p_raw)
+                if not mp or mp in seen_mounts or any(mp.startswith(skip) for skip in ("/sys", "/proc", "/dev", "/run", "/boot/efi")):
+                    continue
+                tot_kb = _to_int(dsk_totals.get(idx)) or 0
+                usd_kb = _to_int(dsk_useds.get(idx)) or 0
+                pct_v = _to_float(dsk_pcts.get(idx))
+                if tot_kb > 0:
+                    disks.append({
+                        "mount": mp,
+                        "used_gb": round(usd_kb / (1024 * 1024), 2),
+                        "total_gb": round(tot_kb / (1024 * 1024), 2),
+                        "percent": round(pct_v, 1) if pct_v is not None else round((usd_kb / tot_kb) * 100.0, 1),
+                    })
+                    seen_mounts.add(mp)
+
+        # Also walk hrDeviceTable + hrDiskStorageCapacity so unmounted / newly attached raw drives appear immediately
+        block_devices: List[Dict[str, Any]] = []
+        hr_dev_types = await _snmp_walk_map(engine, auth_data, transport, OID_HR_DEV_TYPE, max_rows=128)
+        if hr_dev_types:
+            hr_dev_descrs = await _snmp_walk_map(engine, auth_data, transport, OID_HR_DEV_DESCR, max_rows=128)
+            hr_disk_caps = await _snmp_walk_map(engine, auth_data, transport, OID_HR_DISK_CAP, max_rows=128)
+            for idx, dt_oid in hr_dev_types.items():
+                if str(dt_oid).endswith(".25.3.1.6"):
+                    descr = _to_str(hr_dev_descrs.get(idx)) or f"Disk {idx}"
+                    cap_kb = _to_int(hr_disk_caps.get(idx)) or 0
+                    block_devices.append({
+                        "device": descr,
+                        "capacity_gb": round(cap_kb / (1024 * 1024), 2) if cap_kb > 0 else 0.0,
+                        "kind": "LVM Volume" if "lvm" in descr.lower() else "Block Disk",
+                    })
+
+        # 4. Production Ports & TCP Sessions (RFC4022 tcpListenerTable + tcpConnectionState + legacy tcpConnTable)
+        tcp_listeners = await _snmp_walk_map(engine, auth_data, transport, OID_TCP_LISTENER_PROCESS, max_rows=1000)
+        tcp_legacy = await _snmp_walk_map(engine, auth_data, transport, OID_TCP_CONN_STATE, max_rows=2000)
+        tcp_v46 = await _snmp_walk_map(engine, auth_data, transport, OID_TCP_CONNECTION_STATE, max_rows=2000)
+        udp_ports_raw = await _snmp_walk_map(engine, auth_data, transport, OID_UDP_LOCAL_PORT, max_rows=500)
+        udp_ep_raw = await _snmp_walk_map(engine, auth_data, transport, OID_UDP_ENDPOINT_PROCESS, max_rows=500)
+
+        port_stats: Dict[int, Dict[str, int]] = {}
+        state_totals = {"established": 0, "listen": 0, "close_wait": 0, "syn_recv": 0, "time_wait": 0}
+
+        # Parse RFC4022 tcpListenerTable (<addrType>.<len>.<addr...>.<port> -> PID)
+        seen_listen_ports = set()
+        for sfx in tcp_listeners.keys():
+            parts = [p for p in sfx.split(".") if p.isdigit()]
+            if parts:
+                try:
+                    lp = int(parts[-1])
+                    if 0 < lp <= 65535:
+                        ent = port_stats.setdefault(lp, {"listen": 0, "established": 0, "close_wait": 0, "syn_recv": 0})
+                        ent["listen"] += 1
+                        seen_listen_ports.add(lp)
+                except Exception:
+                    pass
+        state_totals["listen"] = len(seen_listen_ports)
+
+        def _acc_tcp(suf: str, val: Any, hint: str):
+            st = _to_int(val)
+            if not st:
+                return
+            parsed = _extract_tcp_port_and_ip_count(suf, hint)
+            if not parsed:
+                return
+            lport, _ = parsed
+            ent = port_stats.setdefault(lport, {"listen": 0, "established": 0, "close_wait": 0, "syn_recv": 0})
+            if st == 2:
+                ent["listen"] += 1
+                seen_listen_ports.add(lport)
+                state_totals["listen"] = len(seen_listen_ports)
+            elif st == 5:
+                ent["established"] += 1
+                state_totals["established"] += 1
+            elif st == 8:
+                ent["close_wait"] += 1
+                state_totals["close_wait"] += 1
+            elif st == 4:
+                ent["syn_recv"] += 1
+                state_totals["syn_recv"] += 1
+            elif st == 11:
+                state_totals["time_wait"] += 1
+
+        if tcp_v46:
+            for sfx, val in tcp_v46.items():
+                _acc_tcp(sfx, val, "rfc4022")
+        if tcp_legacy:
+            for sfx, val in tcp_legacy.items():
+                _acc_tcp(sfx, val, "legacy")
+
+        udp_listening = set()
+        for val in udp_ports_raw.values():
+            up = _to_int(val)
+            if up and 0 < up <= 65535:
+                udp_listening.add(up)
+        for sfx in udp_ep_raw.keys():
+            parts = [p for p in sfx.split(".") if p.isdigit()]
+            if len(parts) >= 3:
+                try:
+                    # <lType>.<len>.<lAddr...>.<lPort>.<rType>...
+                    atype = int(parts[0])
+                    if atype in (1, 2):
+                        alen = 4 if atype == 1 else 16
+                        pidx = 2 + alen if len(parts) > 2 + alen and int(parts[1]) == alen else 1 + alen
+                        if pidx < len(parts):
+                            up = int(parts[pidx])
+                            if 0 < up <= 65535:
+                                udp_listening.add(up)
+                except Exception:
+                    pass
+
+        if fg_sess is not None:
+            tcp_curr_estab = fg_sess
+        elif tcp_curr_estab == 0 and state_totals["established"] > 0:
+            tcp_curr_estab = state_totals["established"]
+
+        hung_thresh = int(gcfg.get("hung_socket_threshold") or 25)
+        req_port_set = set(req_ports)
+        all_ports = sorted(req_port_set | {lp for lp, inf in port_stats.items() if inf["listen"] > 0} | udp_listening)
+        port_checks: List[Dict[str, Any]] = []
+        for rp in all_ports:
+            ps = port_stats.get(rp, {"listen": 0, "established": 0, "close_wait": 0, "syn_recv": 0})
+            is_udp = rp in udp_listening
+            is_listening = ps["listen"] > 0 or is_udp
+            is_req = rp in req_port_set
+            stalled_cnt = ps["close_wait"] + ps["syn_recv"]
+            if not is_listening:
+                p_status = "Stopped"
+            elif stalled_cnt >= hung_thresh:
+                p_status = "Hung"
+            else:
+                p_status = "Listening"
+            port_checks.append({
+                "port": rp,
+                "protocol": "UDP" if (is_udp and ps["listen"] == 0) else "TCP",
+                "status": p_status,
+                "required": is_req,
+                "established": ps["established"],
+                "close_wait": ps["close_wait"],
+                "syn_recv": ps["syn_recv"],
+            })
+
+        # Discovered listening ports list (real active listeners on the host)
+        discovered_ports = sorted(
+            [
+                {
+                    "port": lp,
+                    "established": info["established"],
+                    "close_wait": info["close_wait"],
+                }
+                for lp, info in port_stats.items()
+                if info["listen"] > 0
+            ],
+            key=lambda x: x["port"],
+        )
+
+        # 5. Services / Processes (hrSWRunTable + hrSWRunPerfTable)
+        sw_names = await _snmp_walk_map(engine, auth_data, transport, OID_HR_SWRUN_NAME, max_rows=1500)
+        sw_params = await _snmp_walk_map(engine, auth_data, transport, OID_HR_SWRUN_PARAMS, max_rows=1500)
+        sw_statuses = await _snmp_walk_map(engine, auth_data, transport, OID_HR_SWRUN_STATUS, max_rows=1500)
+        sw_cpu = await _snmp_walk_map(engine, auth_data, transport, OID_HR_SWRUN_PERF_CPU, max_rows=1500)
+        sw_mem = await _snmp_walk_map(engine, auth_data, transport, OID_HR_SWRUN_PERF_MEM, max_rows=1500)
+
+        all_listening_set = {lp for lp, inf in port_stats.items() if inf["listen"] > 0} | udp_listening
+
+        def _match_listening_ports(proc_name: str, proc_params: str = "") -> List[int]:
+            found: List[int] = []
+            low_n = proc_name.lower()
+            low_p = (proc_params or "").lower()
+            for svc_k, kports in KNOWN_SERVICE_PORTS.items():
+                if svc_k in low_n or svc_k in low_p:
+                    for kp in kports:
+                        if kp in all_listening_set and kp not in found:
+                            found.append(kp)
+            for lp in all_listening_set:
+                if f":{lp}" in low_p or f"--port {lp}" in low_p or f" {lp}" in low_p:
+                    if lp not in found:
+                        found.append(lp)
+            return sorted(found)
+
+        processes: List[Dict[str, Any]] = []
+        for pid_str, nm_raw in sw_names.items():
+            pname = _to_str(nm_raw)
+            if not pname:
+                continue
+            pparams = _to_str(sw_params.get(pid_str))
+            st_code = _to_int(sw_statuses.get(pid_str)) or 1
+            cpu_cs = _to_int(sw_cpu.get(pid_str)) or 0
+            mem_kb = _to_int(sw_mem.get(pid_str)) or 0
+            processes.append({
+                "pid": _to_int(pid_str) or 0,
+                "name": pname,
+                "params": pparams,
+                "ports": _match_listening_ports(pname, pparams),
+                "raw_status": SW_STATUS_NAMES.get(st_code, "running"),
+                "is_hung": st_code == 3,
+                "cpu_sec": round(cpu_cs / 100.0, 1),
+                "mem_mb": round(mem_kb / 1024.0, 1),
+            })
+
+        prev_svc_pids: Dict[str, List[int]] = prev.get("service_pid_map") or {}
+        prev_svc_states: Dict[str, str] = prev.get("service_state_map") or {}
+        cur_svc_pids: Dict[str, List[int]] = {}
+        cur_svc_states: Dict[str, str] = {}
+        service_checks: List[Dict[str, Any]] = []
+        new_events: List[Dict[str, Any]] = list(prev.get("events") or [])
+
+        def _record_event(ev_type: str, target_label: str, detail: str):
+            new_events.insert(0, {
+                "timestamp": now_ts,
+                "time_iso": now_iso,
+                "type": ev_type,
+                "subject": target_label,
+                "detail": detail,
+            })
+
+        last_reboot_ts = now_ts - int(uptime_ticks // 100) if uptime_ticks > 0 else 0
+        last_reboot_iso = datetime.fromtimestamp(last_reboot_ts, timezone.utc).strftime("%Y-%m-%d %H:%M:%S") if last_reboot_ts > 0 else (prev.get("last_reboot_iso") or "-")
+        last_reboot_reason = prev.get("last_reboot_reason") or ""
+        last_down_reason = prev.get("last_down_reason") or ""
+        last_down_iso = prev.get("last_down_iso") or ""
+
+        # Host Reboot / Restart Detection
+        prev_ticks = _to_int(prev.get("uptime_ticks")) or 0
+        host_restarted = False
+        if prev_ticks > 0 and uptime_ticks < prev_ticks:
+            host_restarted = True
+            last_reboot_reason = f"Uptime reset detected ({_format_uptime(prev_ticks)} -> {uptime_str}) at {now_iso}"
+            _record_event("RESTARTED", sys_name, last_reboot_reason)
+
+        for svc_name in req_services:
+            needle = svc_name.lower()
+            matched = [
+                p for p in processes
+                if needle in p["name"].lower() or needle in p["params"].lower()
+            ]
+            pids = sorted([p["pid"] for p in matched if p["pid"] > 0])
+            cur_svc_pids[svc_name] = pids
+            old_pids = prev_svc_pids.get(svc_name, [])
+            old_state = prev_svc_states.get(svc_name, "")
+
+            if not matched:
+                s_state = "Stopped"
+                if old_state and old_state not in ("Stopped", ""):
+                    _record_event("STOPPED", svc_name, f"Service '{svc_name}' stopped (no active processes in SNMP process table)")
+            elif any(p["is_hung"] for p in matched):
+                s_state = "Hung"
+                if old_state != "Hung":
+                    _record_event("HUNG", svc_name, f"Service '{svc_name}' entered notRunnable/hung state (PIDs: {', '.join(map(str, pids[:5]))})")
+            elif old_pids and pids and set(pids) != set(old_pids) and not (set(pids) & set(old_pids)):
+                s_state = "Restarted"
+                _record_event("RESTARTED", svc_name, f"Service '{svc_name}' restarted (PID {','.join(map(str, old_pids[:3]))} -> {','.join(map(str, pids[:3]))})")
+            else:
+                s_state = "Running"
+                if old_state in ("Stopped", "Hung"):
+                    _record_event("RECOVERED", svc_name, f"Service '{svc_name}' recovered cleanly (PID {','.join(map(str, pids[:3]))})")
+
+            cur_svc_states[svc_name] = s_state
+            tot_mem_mb = round(sum(p["mem_mb"] for p in matched), 1)
+            tot_cpu_sec = round(sum(p["cpu_sec"] for p in matched), 1)
+            svc_ports: List[int] = []
+            for p in matched:
+                for pt in (p.get("ports") or []):
+                    if pt not in svc_ports:
+                        svc_ports.append(pt)
+            if not svc_ports:
+                svc_ports = _match_listening_ports(svc_name, "")
+            service_checks.append({
+                "name": svc_name,
+                "status": s_state,
+                "ports": sorted(svc_ports),
+                "process_count": len(matched),
+                "pids": pids[:8],
+                "mem_mb": tot_mem_mb,
+                "cpu_sec": tot_cpu_sec,
+            })
+
+        # 6. Network Interfaces (IF-MIB + IP-MIB)
+        if_descrs = await _snmp_walk_map(engine, auth_data, transport, OID_IF_DESCR, max_rows=128)
+        if_mtus = await _snmp_walk_map(engine, auth_data, transport, OID_IF_MTU, max_rows=128)
+        if_speeds = await _snmp_walk_map(engine, auth_data, transport, OID_IF_SPEED, max_rows=128)
+        if_admins = await _snmp_walk_map(engine, auth_data, transport, OID_IF_ADMIN_STATUS, max_rows=128)
+        if_opers = await _snmp_walk_map(engine, auth_data, transport, OID_IF_OPER_STATUS, max_rows=128)
+        if_hc_in = await _snmp_walk_map(engine, auth_data, transport, OID_IF_HC_IN_OCTETS, max_rows=128)
+        if_hc_out = await _snmp_walk_map(engine, auth_data, transport, OID_IF_HC_OUT_OCTETS, max_rows=128)
+        if_in_octs = await _snmp_walk_map(engine, auth_data, transport, OID_IF_IN_OCTETS, max_rows=128)
+        if_out_octs = await _snmp_walk_map(engine, auth_data, transport, OID_IF_OUT_OCTETS, max_rows=128)
+        if_in_disc = await _snmp_walk_map(engine, auth_data, transport, OID_IF_IN_DISCARDS, max_rows=128)
+        if_out_disc = await _snmp_walk_map(engine, auth_data, transport, OID_IF_OUT_DISCARDS, max_rows=128)
+        if_in_err = await _snmp_walk_map(engine, auth_data, transport, OID_IF_IN_ERRORS, max_rows=128)
+        if_out_err = await _snmp_walk_map(engine, auth_data, transport, OID_IF_OUT_ERRORS, max_rows=128)
+        ip_if_map = await _snmp_walk_map(engine, auth_data, transport, OID_IP_AD_ENT_IFIDX, max_rows=256)
+
+        if_to_ips: Dict[str, List[str]] = {}
+        for ip_str, ifidx_raw in ip_if_map.items():
+            ifidx = str(_to_int(ifidx_raw) or "")
+            if ifidx:
+                if_to_ips.setdefault(ifidx, []).append(ip_str)
+
+        prev_if_counters: Dict[str, dict] = prev.get("if_counters") or {}
+        prev_poll_ts = _to_int(prev.get("last_polled_ts")) or now_ts
+        dt_sec = max(1, now_ts - prev_poll_ts)
+        cur_if_counters: Dict[str, dict] = {}
+        interfaces: List[Dict[str, Any]] = []
+
+        for idx, d_raw in if_descrs.items():
+            ifname = _to_str(d_raw)
+            if not ifname or ifname == "lo":
+                continue
+            spd = _to_int(if_speeds.get(idx)) or 0
+            adm = _to_int(if_admins.get(idx)) or 1
+            oper = _to_int(if_opers.get(idx)) or 2
+            mtu = _to_int(if_mtus.get(idx)) or 0
+            ino = _to_int(if_hc_in.get(idx))
+            if ino is None:
+                ino = _to_int(if_in_octs.get(idx)) or 0
+            outo = _to_int(if_hc_out.get(idx))
+            if outo is None:
+                outo = _to_int(if_out_octs.get(idx)) or 0
+            cur_if_counters[ifname] = {"in": ino, "out": outo}
+
+            rx_mbps = 0.0
+            tx_mbps = 0.0
+            if ifname in prev_if_counters and now_ts > prev_poll_ts:
+                pin = prev_if_counters[ifname].get("in", ino)
+                pout = prev_if_counters[ifname].get("out", outo)
+                din = (ino - pin) if ino >= pin else 0
+                dout = (outo - pout) if outo >= pout else 0
+                rx_mbps = round((din * 8) / (dt_sec * 1_000_000), 3)
+                tx_mbps = round((dout * 8) / (dt_sec * 1_000_000), 3)
+
+            spd_str = f"{spd // 1_000_000} Mbps" if spd >= 1_000_000 else (f"{spd} bps" if spd else "Auto")
+            interfaces.append({
+                "name": ifname,
+                "admin_status": "UP" if adm == 1 else "DOWN",
+                "status": "UP" if oper == 1 else "DOWN",
+                "speed": spd_str,
+                "mtu": mtu,
+                "rx_mbps": rx_mbps,
+                "tx_mbps": tx_mbps,
+                "in_discards": _to_int(if_in_disc.get(idx)) or 0,
+                "out_discards": _to_int(if_out_disc.get(idx)) or 0,
+                "in_errors": _to_int(if_in_err.get(idx)) or 0,
+                "out_errors": _to_int(if_out_err.get(idx)) or 0,
+                "ip_addresses": if_to_ips.get(str(idx), []),
+            })
+
+        # Roll 24-hour metrics retention (86400 seconds)
+        cutoff_24h = now_ts - 86400
+        def _append_hist(lst: List[dict], val: float) -> List[dict]:
+            out = [pt for pt in (lst or []) if (pt.get("ts") or now_ts) >= cutoff_24h]
+            out.append({"ts": now_ts, "value": val, "time_str": now_iso, "time_short": time_short})
+            return out
+
+        cpu_series = _append_hist(prev.get("cpu_time_series"), cpu_pct)
+        mem_series = _append_hist(prev.get("mem_time_series"), mem_pct)
+        sess_series = _append_hist(prev.get("session_time_series"), float(tcp_curr_estab))
+
+        # Top 12 Processes sorted by Memory then CPU
+        top_processes = sorted(processes, key=lambda p: (p["mem_mb"], p["cpu_sec"]), reverse=True)[:12]
+
+        # Compute Overall Health Status
+        stopped_svcs = [s for s in service_checks if s["status"] == "Stopped"]
+        hung_svcs = [s for s in service_checks if s["status"] == "Hung"]
+        restarted_svcs = [s for s in service_checks if s["status"] == "Restarted"]
+        stopped_ports = [p for p in port_checks if p.get("required") and p["status"] == "Stopped"]
+        hung_ports = [p for p in port_checks if p["status"] == "Hung"]
+
+        cpu_crit = float(gcfg.get("cpu_crit_pct") or 90)
+        cpu_warn = float(gcfg.get("cpu_warn_pct") or 75)
+        mem_crit = float(gcfg.get("mem_crit_pct") or 95)
+        mem_warn = float(gcfg.get("mem_warn_pct") or 80)
+
+        reasons: List[str] = []
+        if stopped_svcs:
+            reasons.append(f"Service Stopped: {', '.join(s['name'] for s in stopped_svcs[:3])}")
+        if hung_svcs:
+            reasons.append(f"Service Hung: {', '.join(s['name'] for s in hung_svcs[:3])}")
+        if stopped_ports:
+            reasons.append(f"Port Stopped: {', '.join(str(p['port']) for p in stopped_ports[:4])}")
+        if hung_ports:
+            reasons.append(f"Port Hung: {', '.join(str(p['port']) for p in hung_ports[:4])}")
+        if cpu_pct >= cpu_crit:
+            reasons.append(f"High CPU ({cpu_pct}%)")
+        if mem_pct >= mem_crit:
+            reasons.append(f"High Memory ({mem_pct}%)")
+
+        if stopped_svcs or hung_svcs or stopped_ports or hung_ports or cpu_pct >= cpu_crit or mem_pct >= mem_crit:
+            overall_status = "Critical"
+        elif restarted_svcs or host_restarted or cpu_pct >= cpu_warn or mem_pct >= mem_warn:
+            overall_status = "Warning"
+            if host_restarted:
+                reasons.append("Host Restarted")
+            if restarted_svcs:
+                reasons.append(f"Service Restarted: {', '.join(s['name'] for s in restarted_svcs[:3])}")
+            if not reasons:
+                reasons.append(f"Elevated Resource Usage (CPU {cpu_pct}% / RAM {mem_pct}%)")
+        else:
+            overall_status = "Healthy"
+
+        return {
+            "id": t_id,
+            "name": target.get("name") or sys_name,
+            "sys_name": sys_name,
+            "sys_descr": sys_descr,
+            "sys_location": sys_location,
+            "host": host,
+            "port": port,
+            "os_type": target.get("os_type", "Linux"),
+            "snmp_version": target.get("snmp_version", "v2c"),
+            "role": target.get("role", "Production"),
+            "enabled": bool(target.get("enabled", True)),
+            "status": overall_status,
+            "status_summary": " | ".join(reasons) if reasons else f"All {len(service_checks)} Services & {len(port_checks)} Ports OK",
+            "error": None,
+            "uptime": uptime_str,
+            "uptime_ticks": uptime_ticks,
+            "last_reboot_iso": last_reboot_iso,
+            "last_reboot_reason": last_reboot_reason,
+            "last_down_reason": last_down_reason,
+            "last_down_iso": last_down_iso,
+            "host_restarted": host_restarted,
+            "cpu_percent": cpu_pct,
+            "cpu_cores": len(core_loads),
+            "cpu_user": ucd_user,
+            "cpu_sys": ucd_sys,
+            "load_avg": {"m1": load_1m, "m5": load_5m, "m15": load_15m},
+            "memory_percent": mem_pct,
+            "memory_used_gb": mem_used_gb,
+            "memory_total_gb": mem_total_gb,
+            "sessions_established": tcp_curr_estab,
+            "tcp_state_totals": state_totals,
+            "disks": disks,
+            "block_devices": block_devices,
+            "service_checks": service_checks,
+            "port_checks": port_checks,
+            "discovered_ports": discovered_ports,
+            "top_processes": top_processes,
+            "total_processes": len(processes),
+            "interfaces": interfaces,
+            "fg_data": fg_data,
+            "cpu_time_series": cpu_series,
+            "mem_time_series": mem_series,
+            "session_time_series": sess_series,
+            "service_pid_map": cur_svc_pids,
+            "service_state_map": cur_svc_states,
+            "if_counters": cur_if_counters,
+            "events": new_events[:60],
+            "last_polled_ts": now_ts,
+            "last_polled_iso": now_iso,
+        }
+
+    except Exception as exc:
+        new_events = list(prev.get("events") or [])
+        if prev.get("status") != "Down":
+            new_events.insert(0, {
+                "timestamp": now_ts,
+                "time_iso": now_iso,
+                "type": "UNREACHABLE",
+                "subject": target.get("name") or host,
+                "detail": str(exc),
+            })
+        return {
+            "id": t_id,
+            "name": target.get("name") or host,
+            "sys_name": prev.get("sys_name") or target.get("name") or host,
+            "sys_descr": prev.get("sys_descr") or "",
+            "host": host,
+            "port": port,
+            "os_type": target.get("os_type", "Linux"),
+            "snmp_version": target.get("snmp_version", "v2c"),
+            "role": target.get("role", "Production"),
+            "enabled": bool(target.get("enabled", True)),
+            "status": "Down",
+            "status_summary": "SNMP Agent Unreachable / Timeout",
+            "error": str(exc),
+            "uptime": prev.get("uptime") or "N/A",
+            "uptime_ticks": prev.get("uptime_ticks") or 0,
+            "last_reboot_iso": prev.get("last_reboot_iso") or "-",
+            "last_reboot_reason": prev.get("last_reboot_reason") or "",
+            "last_down_reason": str(exc),
+            "last_down_iso": now_iso,
+            "cpu_percent": 0.0,
+            "memory_percent": 0.0,
+            "memory_used_gb": 0.0,
+            "memory_total_gb": 0.0,
+            "sessions_established": 0,
+            "disks": [],
+            "block_devices": [],
+            "service_checks": prev.get("service_checks") or [],
+            "port_checks": prev.get("port_checks") or [],
+            "discovered_ports": [],
+            "top_processes": [],
+            "total_processes": 0,
+            "interfaces": [],
+            "cpu_time_series": prev.get("cpu_time_series") or [],
+            "mem_time_series": prev.get("mem_time_series") or [],
+            "session_time_series": prev.get("session_time_series") or [],
+            "service_pid_map": prev.get("service_pid_map") or {},
+            "service_state_map": prev.get("service_state_map") or {},
+            "if_counters": prev.get("if_counters") or {},
+            "events": new_events[:60],
+            "last_polled_ts": now_ts,
+            "last_polled_iso": now_iso,
+        }
+    finally:
+        try:
+            engine.close_dispatcher()
+        except Exception:
+            pass
+
+
+# In-memory live cache seeded from disk
+snmp_live_cache: Dict[str, Any] = load_snmp_cache()
+_snmp_task: Optional[asyncio.Task] = None
+
+
+async def poll_all_snmp_targets() -> Dict[str, Any]:
+    targets = load_snmp_targets()
+    gcfg = load_snmp_config()
+    enabled = [t for t in targets if t.get("enabled", True)]
+
+    if not enabled:
+        return {
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "targets": [],
+            "summary": {"total": len(targets), "healthy": 0, "warning": 0, "critical": 0, "down": 0},
+        }
+
+    results = await asyncio.gather(
+        *[poll_single_snmp_target(t, snmp_live_cache.get(t["id"]), gcfg) for t in enabled],
+        return_exceptions=True,
+    )
+    valid_ids = {t["id"] for t in targets}
+    for k in [k for k in list(snmp_live_cache.keys()) if k not in valid_ids]:
+        snmp_live_cache.pop(k, None)
+
+    for res in results:
+        if isinstance(res, dict) and res.get("id"):
+            snmp_live_cache[res["id"]] = res
+
+    save_snmp_cache(snmp_live_cache)
+    return get_snmp_dashboard_payload()
+
+
+def get_snmp_dashboard_payload() -> Dict[str, Any]:
+    targets = load_snmp_targets()
+    gcfg = load_snmp_config()
+    cutoff_24h = int(time.time()) - 86400
+    entries: List[Dict[str, Any]] = []
+    for t in targets:
+        live = dict(snmp_live_cache.get(t["id"]) or {})
+        for ts_key in ("cpu_time_series", "mem_time_series", "session_time_series"):
+            if isinstance(live.get(ts_key), list):
+                live[ts_key] = [pt for pt in live[ts_key] if int(pt.get("ts") or 0) >= cutoff_24h]
+        svcs, ports = _effective_services_and_ports(t, gcfg)
+        entry = {
+            **live,
+            "id": t["id"],
+            "name": live.get("sys_name") or t.get("name") or t.get("host"),
+            "host": t.get("host", ""),
+            "port": t.get("port", 161),
+            "os_type": t.get("os_type", "Linux"),
+            "snmp_version": t.get("snmp_version", "v2c"),
+            "community": "***" if t.get("community") else "",
+            "v3_username": t.get("v3_username", ""),
+            "role": t.get("role", "Production"),
+            "use_global_defaults": bool(t.get("use_global_defaults", True)),
+            "required_services": t.get("required_services", []),
+            "required_ports": t.get("required_ports", []),
+            "effective_services": svcs,
+            "effective_ports": ports,
+            "enabled": bool(t.get("enabled", True)),
+            "status": live.get("status") or ("Disabled" if not t.get("enabled", True) else "Pending Poll"),
+        }
+        entries.append(entry)
+
+    return {
+        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "config": gcfg,
+        "summary": {
+            "total": len(entries),
+            "healthy": sum(1 for e in entries if e["status"] == "Healthy"),
+            "warning": sum(1 for e in entries if e["status"] == "Warning"),
+            "critical": sum(1 for e in entries if e["status"] == "Critical"),
+            "down": sum(1 for e in entries if e["status"] == "Down"),
+            "services_stopped": sum(
+                sum(1 for s in (e.get("service_checks") or []) if s.get("status") == "Stopped")
+                for e in entries
+            ),
+            "services_hung": sum(
+                sum(1 for s in (e.get("service_checks") or []) if s.get("status") == "Hung")
+                for e in entries
+            ),
+            "ports_stopped": sum(
+                sum(1 for p in (e.get("port_checks") or []) if p.get("status") == "Stopped")
+                for e in entries
+            ),
+        },
+        "targets": entries,
+    }
+
+
+async def _snmp_polling_loop() -> None:
+    await asyncio.sleep(2)
+    while True:
+        try:
+            await poll_all_snmp_targets()
+        except Exception:
+            pass
+        interval = max(30, int(load_snmp_config().get("poll_interval_seconds") or 300))
+        await asyncio.sleep(interval)
+
+
+async def start_snmp_engine() -> None:
+    global _snmp_task
+    if _snmp_task is None or _snmp_task.done():
+        _snmp_task = asyncio.create_task(_snmp_polling_loop())
+
+
+async def stop_snmp_engine() -> None:
+    global _snmp_task
+    if _snmp_task is not None:
+        _snmp_task.cancel()
+        try:
+            await _snmp_task
+        except asyncio.CancelledError:
+            pass
+        _snmp_task = None
+
+
+class SnmpTargetPayload(BaseModel):
+    name: str
+    host: str
+    port: int = 161
+    os_type: str = "Linux"
+    snmp_version: str = "v2c"
+    community: str = "public"
+    v3_username: str = ""
+    v3_auth_proto: str = "SHA"
+    v3_auth_key: str = ""
+    v3_priv_proto: str = "AES128"
+    v3_priv_key: str = ""
+    role: str = "Production"
+    use_global_defaults: bool = True
+    required_services: List[str] = []
+    required_ports: List[int] = []
+    enabled: bool = True
+
+
+class SnmpGlobalConfigPayload(BaseModel):
+    poll_interval_seconds: int = 300
+    cpu_warn_pct: int = 75
+    cpu_crit_pct: int = 90
+    mem_warn_pct: int = 80
+    mem_crit_pct: int = 95
+    hung_socket_threshold: int = 25
+    default_services: List[Dict[str, Any]]
+    default_ports: List[Dict[str, Any]]
+
+
+@snmp_router.get("/api/snmp/targets")
+def api_get_snmp_targets():
+    return get_snmp_dashboard_payload()
+
+
+@snmp_router.post("/api/snmp/test")
+async def api_test_snmp_target(payload: SnmpTargetPayload):
+    res = await poll_single_snmp_target(payload.model_dump(), prev_entry=None)
+    if res.get("status") == "Down":
+        raise HTTPException(status_code=502, detail=res.get("error") or "SNMP endpoint unreachable")
+    return res
+
+
+@snmp_router.post("/api/snmp/targets")
+async def api_create_snmp_target(payload: SnmpTargetPayload):
+    host = (payload.host or "").strip()
+    if not host:
+        raise HTTPException(status_code=400, detail="Target IP or hostname is required.")
+    targets = load_snmp_targets()
+    if any((t.get("host") or "").strip().lower() == host.lower() and int(t.get("port") or 161) == int(payload.port or 161) for t in targets):
+        raise HTTPException(status_code=409, detail=f"SNMP endpoint {host}:{payload.port} is already configured.")
+    rec = payload.model_dump()
+    rec["id"] = f"snmp-{str(uuid.uuid4())[:8]}"
+    rec["host"] = host
+    rec["name"] = (payload.name or host).strip()
+    rec["created_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    targets.append(rec)
+    save_snmp_targets(targets)
+
+    live = await poll_single_snmp_target(rec, prev_entry=None)
+    if live.get("sys_name"):
+        rec["name"] = live["sys_name"]
+        save_snmp_targets(targets)
+    snmp_live_cache[rec["id"]] = live
+    save_snmp_cache(snmp_live_cache)
+    return live
+
+
+@snmp_router.put("/api/snmp/targets/{target_id}")
+async def api_update_snmp_target(target_id: str, payload: SnmpTargetPayload):
+    targets = load_snmp_targets()
+    for i, t in enumerate(targets):
+        if t.get("id") == target_id:
+            upd = payload.model_dump()
+            # Preserve existing credentials when frontend submits masked/blank placeholder
+            if upd.get("community") == "***":
+                upd["community"] = t.get("community", "public")
+            if upd.get("snmp_version") == "v3":
+                if not upd.get("v3_auth_key"):
+                    upd["v3_auth_key"] = t.get("v3_auth_key", "")
+                if not upd.get("v3_priv_key"):
+                    upd["v3_priv_key"] = t.get("v3_priv_key", "")
+            upd["id"] = target_id
+            upd["created_at"] = t.get("created_at", "")
+            targets[i] = upd
+            save_snmp_targets(targets)
+            live = await poll_single_snmp_target(upd, prev_entry=snmp_live_cache.get(target_id))
+            snmp_live_cache[target_id] = live
+            save_snmp_cache(snmp_live_cache)
+            return live
+    raise HTTPException(status_code=404, detail="SNMP target not found.")
+
+
+@snmp_router.delete("/api/snmp/targets/{target_id}")
+def api_delete_snmp_target(target_id: str):
+    targets = load_snmp_targets()
+    new_targets = [t for t in targets if t.get("id") != target_id]
+    if len(new_targets) == len(targets):
+        raise HTTPException(status_code=404, detail="SNMP target not found.")
+    save_snmp_targets(new_targets)
+    snmp_live_cache.pop(target_id, None)
+    save_snmp_cache(snmp_live_cache)
+    return {"deleted": True, "id": target_id}
+
+
+@snmp_router.post("/api/snmp/targets/{target_id}/poll")
+async def api_poll_one_snmp_target(target_id: str):
+    targets = load_snmp_targets()
+    target = next((t for t in targets if t.get("id") == target_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="SNMP target not found.")
+    live = await poll_single_snmp_target(target, prev_entry=snmp_live_cache.get(target_id))
+    snmp_live_cache[target_id] = live
+    save_snmp_cache(snmp_live_cache)
+    return live
+
+
+@snmp_router.get("/api/snmp/config")
+def api_get_snmp_config():
+    return load_snmp_config()
+
+
+@snmp_router.post("/api/snmp/config")
+def api_save_snmp_config(cfg: SnmpGlobalConfigPayload):
+    data = cfg.model_dump()
+    data["poll_interval_seconds"] = max(30, min(3600, int(data["poll_interval_seconds"])))
+    save_snmp_config(data)
+    return data
