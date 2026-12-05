@@ -1861,6 +1861,249 @@
       border-top: 1px solid var(--border-color);
     }
 
+    .snmp-win-bar {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 3px;
+      border-radius: 999px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      flex-wrap: wrap;
+    }
+
+    .snmp-win-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      padding: 4px 11px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 400;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+
+    .snmp-win-btn:hover {
+      color: var(--text-primary);
+      background: rgba(14, 165, 233, 0.08);
+    }
+
+    .snmp-win-btn.active {
+      background: rgba(14, 165, 233, 0.14);
+      color: #0284c7;
+      box-shadow: inset 0 0 0 1px rgba(14, 165, 233, 0.35);
+    }
+
+    .snmp-mon-toggle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 8px;
+      min-width: 112px;
+      padding: 4px 12px 4px 6px;
+      border-radius: 999px;
+      border: 1px solid var(--border-color);
+      background: var(--bg-surface);
+      color: var(--text-muted);
+      font-size: 12.5px;
+      font-weight: 400;
+      white-space: nowrap;
+      user-select: none;
+      cursor: pointer;
+      transition: background 0.22s ease, border-color 0.22s ease, color 0.22s ease;
+    }
+
+    .snmp-mon-toggle:hover {
+      border-color: rgba(16, 185, 129, 0.45);
+      color: var(--text-primary);
+    }
+
+    .snmp-mon-track {
+      width: 28px;
+      height: 16px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.32);
+      position: relative;
+      transition: background 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+      flex-shrink: 0;
+    }
+
+    .snmp-mon-knob {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: #ffffff;
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+      transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+      will-change: transform;
+    }
+
+    .snmp-mon-toggle.active {
+      background: rgba(16, 185, 129, 0.10);
+      border-color: rgba(16, 185, 129, 0.38);
+      color: #059669;
+    }
+
+    .snmp-mon-toggle.active .snmp-mon-track {
+      background: #10b981;
+    }
+
+    .snmp-mon-toggle.active .snmp-mon-knob {
+      transform: translateX(12px);
+    }
+
+    .snmp-hdr-mon-strip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      min-width: 0;
+    }
+
+    .snmp-endpoint-header {
+      display: grid !important;
+      grid-template-columns: minmax(220px, 1.05fr) 230px minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 16px;
+    }
+
+    @media (max-width: 1180px) {
+      .snmp-endpoint-header {
+        display: flex !important;
+        flex-wrap: wrap;
+      }
+    }
+
+    .snmp-port-status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 400;
+      white-space: nowrap;
+    }
+
+    .mon-cat-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .mon-cat-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border-color);
+      background: var(--bg-surface);
+      color: var(--text-secondary);
+      font-size: 13.5px;
+      font-weight: 400;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+
+    .mon-cat-tab:hover {
+      border-color: rgba(14, 165, 233, 0.45);
+      color: var(--text-primary);
+      background: rgba(14, 165, 233, 0.05);
+    }
+
+    .mon-cat-tab.active {
+      background: rgba(14, 165, 233, 0.12);
+      border-color: rgba(14, 165, 233, 0.45);
+      color: #0284c7;
+    }
+
+    .mon-cat-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .mon-act-wrap {
+      position: relative;
+      display: inline-block;
+    }
+
+    .mon-act-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      min-width: 195px;
+      padding: 7px 13px;
+      border-radius: 10px;
+      border: 1px solid var(--border-color);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-size: 13.5px;
+      font-weight: 400;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+
+    .mon-act-btn:hover {
+      border-color: rgba(14, 165, 233, 0.45);
+    }
+
+    .mon-act-menu {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      min-width: 220px;
+      max-height: 290px;
+      overflow-y: auto;
+      padding: 6px;
+      border-radius: 12px;
+      border: 1px solid var(--border-color);
+      background: var(--bg-surface);
+      box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
+      z-index: 60;
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .mon-act-wrap.open .mon-act-menu {
+      display: flex;
+    }
+
+    .mon-act-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: none;
+      background: transparent;
+      color: var(--text-primary);
+      font-size: 13.5px;
+      font-weight: 400;
+      text-align: left;
+      cursor: pointer;
+      transition: background 0.14s ease;
+    }
+
+    .mon-act-item:hover {
+      background: var(--bg-subtle);
+    }
+
+    .mon-act-item.active {
+      background: rgba(14, 165, 233, 0.12);
+      color: #0284c7;
+    }
+
     .snmp-step-card {
       background: var(--bg-surface);
       border: 1px solid var(--border-color);
@@ -2630,6 +2873,10 @@
         <span class="nav-icon-badge nav-ico-snmp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 3v18h18"/><rect x="7" y="10" width="3" height="7"/><rect x="12" y="6" width="3" height="11"/><rect x="17" y="13" width="3" height="4"/></svg></span>
         Reports
       </button>
+      <button class="nav-item" data-page="Monitoring">
+        <span class="nav-icon-badge nav-ico-flow"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg></span>
+        Monitoring
+      </button>
       <button class="nav-item" data-page="Settings">
         <span class="nav-icon-badge nav-ico-set"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
         Settings
@@ -3256,6 +3503,8 @@
         fetchCcData(true);
       } else if (page === "SNMP") {
         fetchSnmpData(true);
+      } else if (page === "Monitoring") {
+        fetchMonitoringEvents(true);
       }
       renderPage(true);
     }
@@ -3780,9 +4029,20 @@
         bodyHtml = `
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Endpoint</th><th>IP : Port</th><th>OS</th><th>CPU / RAM</th><th>Sessions</th><th>Status</th></tr></thead>
+              <thead><tr><th>Endpoint</th><th>IP : Port</th><th>OS</th><th>CPU / RAM</th><th>Sessions</th><th>Monitored Ports &amp; Alerts</th><th>Status</th></tr></thead>
               <tbody>
-                ${tgts.map(t => `<tr><td>${escapeHtml(t.name || t.host)}</td><td>${escapeHtml(t.host)}:${t.port || 161}</td><td>${escapeHtml(t.os_type || "-")}</td><td>${t.cpu_percent ?? 0}% / ${t.memory_percent ?? 0}%</td><td>${t.sessions_established ?? 0}</td><td>${snmpStatusPill(t.status)}</td></tr>`).join("")}
+                ${tgts.map(t => {
+                  const mPorts = (t.port_checks || []).filter(p => p.monitored);
+                  const al = t.active_alerts || [];
+                  const evs = (t.events || []).slice(0, 2);
+                  let monSummary = mPorts.length ? `${mPorts.length} Port(s) Monitored` : "None";
+                  if (al.length > 0) {
+                    monSummary = al.slice(0, 2).map(a => `<span class="status-pill ${a.severity === "critical" ? "status-error" : "status-warning"}">${escapeHtml(a.event_type || a.kind || "ALERT")}: ${escapeHtml(a.subject || a.title || "")}</span>`).join(" ");
+                  } else if (evs.length > 0 && ["STARTED", "STOPPED", "RESTARTED", "HUNG"].includes(String(evs[0].type || "").toUpperCase())) {
+                    monSummary = `<span class="color-pill pill-subnet">${escapeHtml(evs[0].type)}: ${escapeHtml(evs[0].subject || "")}</span>`;
+                  }
+                  return `<tr><td>${escapeHtml(t.name || t.host)}</td><td>${escapeHtml(t.host)}:${t.port || 161}</td><td>${escapeHtml(t.os_type || "-")}</td><td>${t.cpu_percent ?? 0}% / ${t.memory_percent ?? 0}%</td><td>${t.sessions_established ?? 0}</td><td>${monSummary}</td><td>${snmpStatusPill(t.status)}</td></tr>`;
+                }).join("")}
               </tbody>
             </table>
           </div>
@@ -3796,7 +4056,17 @@
             <table>
               <thead><tr><th>Resource</th><th>Type</th><th>IP / Gateway</th><th>State</th></tr></thead>
               <tbody>
-                ${ipsecs.map(x => `<tr><td>${escapeHtml(x.display_name || "-")}</td><td><span class="color-pill pill-nsg">IPSec</span></td><td>${escapeHtml(x.cpe_ip_address || x.drg_name || "-")}</td><td><span class="status-pill ${String(x.lifecycle_state).toUpperCase() === "AVAILABLE" ? "status-enabled" : "status-warning"}">${escapeHtml(x.lifecycle_state || "-")}</span></td></tr>`).join("")}
+                ${ipsecs.map(x => {
+                  const tuns = x.tunnels || [];
+                  const upT = tuns.filter(t => String(t.status || "").toUpperCase() === "UP").length;
+                  const lc = String(x.lifecycle_state || "").toUpperCase();
+                  let stText = "DOWN", stCls = "status-error";
+                  if (lc === "AVAILABLE") {
+                    if (tuns.length === 0 || upT === tuns.length) { stText = "UP"; stCls = "status-enabled"; }
+                    else if (upT > 0) { stText = `PARTIALLY UP (${upT}/${tuns.length})`; stCls = "status-warning"; }
+                  }
+                  return `<tr><td>${escapeHtml(x.display_name || "-")}</td><td><span class="color-pill pill-nsg">IPSec</span></td><td>${escapeHtml(x.cpe_ip_address || x.drg_name || "-")}</td><td><span class="status-pill ${stCls}">${escapeHtml(stText)}</span></td></tr>`;
+                }).join("")}
                 ${vcs.map(x => `<tr><td>${escapeHtml(x.display_name || "-")}</td><td><span class="color-pill pill-vcn">FastConnect</span></td><td>${escapeHtml(x.bandwidth_shape_name || "-")}</td><td><span class="status-pill status-enabled">${escapeHtml(x.lifecycle_state || "-")}</span></td></tr>`).join("")}
                 ${cpes.map(x => `<tr><td>${escapeHtml(x.display_name || "-")}</td><td><span class="color-pill pill-neutral">CPE</span></td><td>${escapeHtml(x.ip_address || "-")}</td><td><span class="color-pill pill-vcn">${escapeHtml(x.cpe_device_shape_name || "Configured")}</span></td></tr>`).join("")}
               </tbody>
@@ -3874,11 +4144,25 @@
     function dashOpenPage(pageName) {
       currentPage = pageName;
       sessionStorage.setItem("nmon_page", pageName);
-      document.querySelectorAll(".nav-item").forEach(btn => btn.classList.toggle("active", btn.getAttribute("data-page") === pageName));
+      applyActivePageChrome(pageName);
+      if (pageName === "Monitoring") fetchMonitoringEvents(true);
       renderPage(true);
     }
 
-    function renderDashMiniRotator(okVal, warnVal, errVal, accentColor, labelVal) {
+    const DASH_ROTATOR_ICONS = {
+      total: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>`,
+      network: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M12 7.5v4.5M12 12l-5.5 4.8M12 12l5.5 4.8"/></svg>`,
+      compute: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>`,
+      storage: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v7c0 1.66 3.58 3 8 3s8-1.34 8-3v-7"/></svg>`,
+      lb: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="12" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M12 7.5v9M12 12H5v4.5M12 12h7v4.5"/></svg>`,
+      ipsec: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`,
+      fastconnect: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`,
+      cpe: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="13" width="20" height="7" rx="2"/><path d="M6 13V8M18 13V8"/><circle cx="6" cy="7" r="1"/><circle cx="18" cy="7" r="1"/><line x1="6" y1="16.5" x2="10" y2="16.5"/></svg>`,
+      snmp: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
+      firewall: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`
+    };
+
+    function renderDashMiniRotator(okVal, warnVal, errVal, accentColor, labelVal, iconKey) {
       const total = Math.max(0, (okVal || 0) + (warnVal || 0) + (errVal || 0));
       const r = 26, cx = 34, cy = 34, circ = 2 * Math.PI * r;
       let arcs = "";
@@ -3897,13 +4181,16 @@
           return el;
         }).join("");
       }
+      const centerHtml = iconKey && DASH_ROTATOR_ICONS[iconKey]
+        ? `<span style="position:absolute;display:flex;align-items:center;justify-content:center;color:${accentColor || "var(--text-primary)"};">${DASH_ROTATOR_ICONS[iconKey]}</span>`
+        : `<span style="position:absolute;font-size:15px;color:var(--text-primary);">${escapeHtml(String(labelVal ?? total))}</span>`;
       return `
         <div style="position:relative;width:68px;height:68px;flex-shrink:0;display:flex;align-items:center;justify-content:center;">
           <svg width="68" height="68" viewBox="0 0 68 68">
             <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--bg-subtle)" stroke-width="8" />
             ${arcs}
           </svg>
-          <span style="position:absolute;font-size:15px;color:var(--text-primary);">${escapeHtml(String(labelVal ?? total))}</span>
+          ${centerHtml}
         </div>
       `;
     }
@@ -3978,8 +4265,21 @@
       const nlbCount = (lbData.network_load_balancers || []).length;
       const lbsCount = albCount + nlbCount;
       const ipsecList = ccData.ipsec_connections || [];
-      const ipsecUp = ipsecList.filter(x => String(x.lifecycle_state || "").toUpperCase() === "AVAILABLE").length;
-      const ipsecDown = Math.max(0, ipsecList.length - ipsecUp);
+      let ipsecUp = 0, ipsecPartial = 0, ipsecDown = 0;
+      ipsecList.forEach(x => {
+        const lc = String(x.lifecycle_state || "").toUpperCase();
+        const tuns = x.tunnels || [];
+        const upT = tuns.filter(t => String(t.status || "").toUpperCase() === "UP").length;
+        if (lc !== "AVAILABLE") {
+          ipsecDown++;
+        } else if (tuns.length === 0 || upT === tuns.length) {
+          ipsecUp++;
+        } else if (upT > 0) {
+          ipsecPartial++;
+        } else {
+          ipsecDown++;
+        }
+      });
       const fcList = ccData.virtual_circuits || [];
       const fcUp = fcList.filter(x => String(x.lifecycle_state || "").toUpperCase() === "AVAILABLE").length;
       const cpeCount = (ccData.cpes || []).length;
@@ -3988,7 +4288,7 @@
         <div class="${stageClass} line-stack">
           <div class="fw-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(265px, 1fr));gap:12px;">
             <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;">
-              ${renderDashMiniRotator(total, 0, 0, "#0284c7", total)}
+              ${renderDashMiniRotator(total, 0, 0, "#0284c7", total, "total")}
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label" style="font-size:13.5px;">Total Live Resources</div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
@@ -3998,7 +4298,7 @@
               </div>
             </div>
             <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Networking')">
-              ${renderDashMiniRotator((networkData.vcns || []).length, 0, 0, "#0284c7", (networkData.vcns || []).length)}
+              ${renderDashMiniRotator((networkData.vcns || []).length, 0, 0, "#0284c7", (networkData.vcns || []).length, "network")}
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label" style="font-size:13.5px;">Networking (VCNs)</div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
@@ -4008,7 +4308,7 @@
               </div>
             </div>
             <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Instances')">
-              ${renderDashMiniRotator(instRun, 0, instDown, "#16a34a", insts.length)}
+              ${renderDashMiniRotator(instRun, 0, instDown, "#16a34a", insts.length, "compute")}
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label" style="font-size:13.5px;">Compute Instances</div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
@@ -4018,7 +4318,7 @@
               </div>
             </div>
             <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Storage')">
-              ${renderDashMiniRotator(stTotal, 0, 0, "#d97706", stTotal)}
+              ${renderDashMiniRotator(stTotal, 0, 0, "#d97706", stTotal, "storage")}
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label" style="font-size:13.5px;">Storage Resources</div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
@@ -4028,7 +4328,7 @@
               </div>
             </div>
             <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Load Balancing')">
-              ${renderDashMiniRotator(lbsCount, 0, 0, "#0d9488", lbsCount)}
+              ${renderDashMiniRotator(lbsCount, 0, 0, "#0d9488", lbsCount, "lb")}
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label" style="font-size:13.5px;">Load Balancers</div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
@@ -4038,17 +4338,21 @@
               </div>
             </div>
             <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Customer Connectivity')">
-              ${renderDashMiniRotator(ipsecUp, 0, ipsecDown, "#db2777", ipsecList.length)}
+              ${renderDashMiniRotator(ipsecUp, ipsecPartial, ipsecDown, "#16a34a", ipsecList.length, "ipsec")}
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label" style="font-size:13.5px;">IPSec Connections</div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
                   <span class="lb-kpi-value" style="font-size:21px;">${ipsecList.length}</span>
-                  <div style="display:flex;gap:4px;flex-wrap:wrap;"><span class="status-pill status-enabled">${ipsecUp} Up</span>${ipsecDown ? `<span class="status-pill status-error">${ipsecDown} Down</span>` : ""}</div>
+                  <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                    ${ipsecUp > 0 || ipsecList.length === 0 ? `<span class="status-pill status-enabled">${ipsecUp} Up</span>` : ""}
+                    ${ipsecPartial > 0 ? `<span class="status-pill status-warning">${ipsecPartial} Partially Up</span>` : ""}
+                    ${ipsecDown > 0 ? `<span class="status-pill status-error">${ipsecDown} Down</span>` : ""}
+                  </div>
                 </div>
               </div>
             </div>
             <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Customer Connectivity')">
-              ${renderDashMiniRotator(fcUp, 0, Math.max(0, fcList.length - fcUp), "#6366f1", fcList.length)}
+              ${renderDashMiniRotator(fcUp, 0, Math.max(0, fcList.length - fcUp), "#6366f1", fcList.length, "fastconnect")}
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label" style="font-size:13.5px;">FastConnect</div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
@@ -4058,7 +4362,7 @@
               </div>
             </div>
             <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Customer Connectivity')">
-              ${renderDashMiniRotator(cpeCount, 0, 0, "#8b5cf6", cpeCount)}
+              ${renderDashMiniRotator(cpeCount, 0, 0, "#8b5cf6", cpeCount, "cpe")}
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label" style="font-size:13.5px;">CPE Devices</div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
@@ -4068,7 +4372,7 @@
               </div>
             </div>
             <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('SNMP')">
-              ${renderDashMiniRotator(snmpLive, snmpWarn, snmpCrit, "#16a34a", snmpTgts.length)}
+              ${renderDashMiniRotator(snmpLive, snmpWarn, snmpCrit, "#16a34a", snmpTgts.length, "snmp")}
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label" style="font-size:13.5px;">SNMP Endpoints</div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
@@ -4078,7 +4382,7 @@
               </div>
             </div>
             <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Firewalls')">
-              ${renderDashMiniRotator(fwOnline, 0, fwCrit, "#16a34a", fws.length)}
+              ${renderDashMiniRotator(fwOnline, 0, fwCrit, "#ea580c", fws.length, "firewall")}
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label" style="font-size:13.5px;">Firewalls</div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
@@ -4362,6 +4666,226 @@
       `;
     }
 
+    let monData = { events: [], total_in_window: 0, counts: { total: 0, critical: 0, warning: 0, info: 0, by_category: {}, by_action: {} }, last_updated_iso: "-" };
+    let monCategory = sessionStorage.getItem("nmon_mon_cat") || "ALL";
+    let monAction = sessionStorage.getItem("nmon_mon_act") || "ALL";
+    let monWindowSec = Number(sessionStorage.getItem("nmon_mon_win")) || 2592000;
+    let monSearch = "";
+    let monLoading = false;
+
+    async function fetchMonitoringEvents(reRender = true) {
+      monLoading = true;
+      try {
+        const qs = new URLSearchParams({
+          category: monCategory,
+          action: monAction,
+          window_seconds: String(monWindowSec),
+          search: monSearch,
+          limit: "300"
+        });
+        const res = await fetch(`${API_BASE}/monitoring/events?${qs.toString()}`);
+        if (res.ok) monData = await res.json();
+      } catch (e) {}
+      monLoading = false;
+      if (reRender && currentPage === "Monitoring") renderPage(false);
+    }
+
+    function setMonitoringFilter(kind, val) {
+      if (kind === "cat") {
+        monCategory = val;
+        sessionStorage.setItem("nmon_mon_cat", val);
+      } else if (kind === "act") {
+        monAction = val;
+        sessionStorage.setItem("nmon_mon_act", val);
+      } else if (kind === "win") {
+        monWindowSec = Number(val) || 2592000;
+        sessionStorage.setItem("nmon_mon_win", String(monWindowSec));
+      }
+      fetchMonitoringEvents(true);
+    }
+
+    function monActionPill(action) {
+      const a = String(action || "MODIFIED").toUpperCase();
+      if (["DELETED", "TERMINATED", "STOPPED", "HUNG", "DOWN", "UNREACHABLE", "HIGH_CPU", "HIGH_MEM"].includes(a)) {
+        return `<span class="status-pill status-error">${escapeHtml(a)}</span>`;
+      }
+      if (["MODIFIED", "RESTARTED", "HIGH_SESSION"].includes(a)) {
+        return `<span class="status-pill status-warning">${escapeHtml(a)}</span>`;
+      }
+      return `<span class="status-pill status-enabled">${escapeHtml(a)}</span>`;
+    }
+
+    function toggleMonActionDropdown(ev) {
+      if (ev) ev.stopPropagation();
+      const el = document.getElementById("monActWrap");
+      if (el) el.classList.toggle("open");
+    }
+
+    document.addEventListener("click", () => {
+      const el = document.getElementById("monActWrap");
+      if (el) el.classList.remove("open");
+    });
+
+    setInterval(() => {
+      if (currentPage === "Monitoring") fetchMonitoringEvents(true);
+    }, 300000);
+
+    function renderMonitoringModule(container, stageClass) {
+      const c = monData.counts || {};
+      const evs = monData.events || [];
+      const cats = [
+        { id: "ALL", label: "All Resources", color: "#0284c7" },
+        { id: "OCI Network", label: "OCI Network", color: "#0284c7" },
+        { id: "OCI Compute", label: "OCI Compute", color: "#7c3aed" },
+        { id: "OCI Storage", label: "OCI Storage", color: "#d97706" },
+        { id: "OCI Load Balancer", label: "Load Balancers", color: "#0d9488" },
+        { id: "OCI Connectivity", label: "Connectivity", color: "#db2777" },
+        { id: "SNMP", label: "SNMP Monitor", color: "#16a34a" },
+        { id: "Firewall", label: "Firewalls", color: "#ea580c" }
+      ];
+      const actions = [
+        { id: "ALL", label: "All Actions", dot: "#0284c7" },
+        { id: "CREATED", label: "Created", dot: "#16a34a" },
+        { id: "RECREATED", label: "Recreated", dot: "#0ea5e9" },
+        { id: "MODIFIED", label: "Modified", dot: "#d97706" },
+        { id: "DELETED", label: "Deleted", dot: "#dc2626" },
+        { id: "TERMINATED", label: "Terminated", dot: "#dc2626" },
+        { id: "STARTED", label: "Started", dot: "#16a34a" },
+        { id: "STOPPED", label: "Stopped", dot: "#dc2626" },
+        { id: "RESTARTED", label: "Restarted", dot: "#d97706" },
+        { id: "HUNG", label: "Hung", dot: "#dc2626" },
+        { id: "HIGH_SESSION", label: "High Session", dot: "#d97706" },
+        { id: "HIGH_CPU", label: "High CPU", dot: "#dc2626" },
+        { id: "HIGH_MEM", label: "High Memory", dot: "#dc2626" },
+        { id: "DOWN", label: "Down / Unreachable", dot: "#dc2626" }
+      ];
+      const activeAct = actions.find(a => a.id === monAction) || actions[0];
+      const wins = [
+        { sec: 3600, label: "1h" },
+        { sec: 86400, label: "24h" },
+        { sec: 604800, label: "7d" },
+        { sec: 2592000, label: "30d" }
+      ];
+
+      const rowsHtml = evs.length === 0
+        ? `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:26px;">No resource changes or alerts recorded in this filter/window yet. Every real create, recreate, modify, delete, terminate, start, stop, restart, or hung event will appear here automatically from the local Monitoring DB.</td></tr>`
+        : evs.map(ev => `
+            <tr>
+              <td style="white-space:nowrap;color:var(--text-muted);font-size:13px;">${escapeHtml(ev.time_iso || "-")}</td>
+              <td><span class="color-pill pill-vcn">${escapeHtml(ev.category || "-")}</span></td>
+              <td><span class="color-pill pill-neutral">${escapeHtml(ev.resource_type || "-")}</span></td>
+              <td style="color:var(--text-primary);">${escapeHtml(ev.resource_name || ev.resource_id || "-")}</td>
+              <td>
+                ${monActionPill(ev.action)}
+                ${Number(ev.repeat_count || 1) > 1 ? `<span class="color-pill pill-neutral" style="margin-left:4px;font-size:11.5px;" title="Deduplicated repeat checks (${escapeAttr(ev.environment || "Production")} cooldown)">×${Number(ev.repeat_count)} · Last: ${escapeHtml((ev.last_seen_iso || "").split(" ").pop() || "")}</span>` : ""}
+              </td>
+              <td style="font-size:13.5px;">
+                <div style="color:var(--text-primary);">${escapeHtml(ev.summary || "-")}</div>
+                ${ev.details ? `<div style="color:var(--text-muted);font-size:12.5px;margin-top:2px;">${escapeHtml(ev.details)}</div>` : ""}
+              </td>
+            </tr>
+          `).join("");
+
+      container.innerHTML = `
+        <div class="${stageClass}" style="display:flex;flex-direction:column;gap:14px;">
+          <div class="fw-kpi-grid" style="grid-template-columns:repeat(4,minmax(0,1fr));">
+            <div class="fw-kpi-card" style="padding:14px 16px;">
+              <div>
+                <div class="lb-kpi-label">Total Events (Local DB)</div>
+                <div class="lb-kpi-value" style="font-size:22px;">${Number(c.total || 0)}</div>
+              </div>
+              <span class="color-pill pill-vcn">30d Saved</span>
+            </div>
+            <div class="fw-kpi-card" style="padding:14px 16px;">
+              <div>
+                <div class="lb-kpi-label">Critical / Hung / Stopped / Down</div>
+                <div class="lb-kpi-value" style="font-size:22px;color:#dc2626;">${Number(c.critical || 0)}</div>
+              </div>
+              <span class="status-pill status-error">Critical</span>
+            </div>
+            <div class="fw-kpi-card" style="padding:14px 16px;">
+              <div>
+                <div class="lb-kpi-label">Warnings / Deleted / Restarted</div>
+                <div class="lb-kpi-value" style="font-size:22px;color:#d97706;">${Number(c.warning || 0)}</div>
+              </div>
+              <span class="status-pill status-warning">Warning</span>
+            </div>
+            <div class="fw-kpi-card" style="padding:14px 16px;">
+              <div>
+                <div class="lb-kpi-label">Created / Modified / Started</div>
+                <div class="lb-kpi-value" style="font-size:22px;color:#16a34a;">${Number(c.info || 0)}</div>
+              </div>
+              <span class="status-pill status-enabled">Tracked</span>
+            </div>
+          </div>
+
+          <div class="fw-panel-card" style="padding:16px 18px;display:flex;flex-direction:column;gap:12px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+              <div class="mon-cat-bar">
+                ${cats.map(cat => {
+                  const cnt = cat.id === "ALL" ? Number(c.total || 0) : Number((c.by_category && c.by_category[cat.id]) || 0);
+                  return `
+                    <button type="button" class="mon-cat-tab ${monCategory === cat.id ? "active" : ""}" onclick="setMonitoringFilter('cat','${escapeAttr(cat.id)}')">
+                      <span class="mon-cat-dot" style="background:${cat.color};"></span>
+                      <span>${escapeHtml(cat.label)}</span>
+                      <span class="color-pill pill-neutral" style="font-size:11.5px;padding:1px 7px;">${cnt}</span>
+                    </button>
+                  `;
+                }).join("")}
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding-top:4px;border-top:1px solid var(--border-color);">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <span style="font-size:13.5px;color:var(--text-muted);">Event Action:</span>
+                <div class="mon-act-wrap" id="monActWrap">
+                  <button type="button" class="mon-act-btn" onclick="toggleMonActionDropdown(event)">
+                    <span style="display:inline-flex;align-items:center;gap:8px;">
+                      <span class="mon-cat-dot" style="background:${activeAct.dot};"></span>
+                      <span>${escapeHtml(activeAct.label)}</span>
+                    </span>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+                  </button>
+                  <div class="mon-act-menu" onclick="event.stopPropagation();">
+                    ${actions.map(act => `
+                      <button type="button" class="mon-act-item ${monAction === act.id ? "active" : ""}" onclick="setMonitoringFilter('act','${escapeAttr(act.id)}'); toggleMonActionDropdown();">
+                        <span class="mon-cat-dot" style="background:${act.dot};"></span>
+                        <span>${escapeHtml(act.label)}</span>
+                      </button>
+                    `).join("")}
+                  </div>
+                </div>
+                <input type="text" class="fw-input" style="min-width:260px;" placeholder="Search VCN, Subnet, NSG, Port, IP, detail..." value="${escapeAttr(monSearch)}" oninput="monSearch = this.value; fetchMonitoringEvents(true);" />
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <span class="sync-chip" style="white-space:nowrap;"><span class="dot-indicator" style="background:#10b981;"></span>Auto-Refresh: Every 5m · Local DB (${escapeHtml(monData.last_updated_iso || "-")} UTC)</span>
+                <div class="snmp-win-bar">
+                  ${wins.map(w => `<button type="button" class="snmp-win-btn ${monWindowSec === w.sec ? "active" : ""}" onclick="setMonitoringFilter('win', ${w.sec})">${w.label}</button>`).join("")}
+                </div>
+                <button type="button" class="btn-secondary" onclick="fetchMonitoringEvents(true)">${monLoading ? "Loading..." : "Refresh"}</button>
+              </div>
+            </div>
+
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>When (UTC)</th>
+                    <th>Category</th>
+                    <th>Resource Type</th>
+                    <th>Resource Name</th>
+                    <th>Action</th>
+                    <th>What Happened (Details)</th>
+                  </tr>
+                </thead>
+                <tbody>${rowsHtml}</tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
     function renderPage(animate = false) {
       const container = document.getElementById("mainContent");
       const stageClass = animate ? "animate-stage" : "";
@@ -4413,6 +4937,11 @@
 
       if (currentPage === "Reports") {
         renderReportsModule(container, stageClass);
+        return;
+      }
+
+      if (currentPage === "Monitoring") {
+        renderMonitoringModule(container, stageClass);
         return;
       }
 
@@ -9749,24 +10278,30 @@
       const gradId = `fwGrad_${fwChartCounter}`;
       let points = [];
       if (Array.isArray(timeSeries) && timeSeries.length > 0 && typeof timeSeries[0] === "object") {
-        points = timeSeries.map(p => ({
-          val: Number(p.value) || 0,
-          label: String(p.time_str || p.time_short || "")
-        }));
+        points = timeSeries.map(p => {
+          const fullStr = String(p.time_str || p.time_short || "");
+          const shortStr = String(p.time_short || (fullStr.includes(" ") ? fullStr.split(" ").pop() : fullStr) || "");
+          return {
+            val: Number(p.value) || 0,
+            label: shortStr,
+            fullLabel: fullStr || shortStr
+          };
+        });
       } else if (Array.isArray(fallbackHistory) && fallbackHistory.length > 0) {
         points = fallbackHistory.map((v, i) => ({
           val: Number(v) || 0,
-          label: `Sample #${i + 1}`
+          label: `Sample #${i + 1}`,
+          fullLabel: `Sample #${i + 1}`
         }));
       } else {
         const v = Number(currentVal) || 0;
         points = [
-          { val: v, label: "Now" },
-          { val: v, label: "Now" }
+          { val: v, label: "Now", fullLabel: "Now" },
+          { val: v, label: "Now", fullLabel: "Now" }
         ];
       }
       if (points.length === 1) {
-        points = [points[0], { val: points[0].val, label: points[0].label || "Now" }];
+        points = [points[0], { val: points[0].val, label: points[0].label || "Now", fullLabel: points[0].fullLabel || points[0].label || "Now" }];
       }
 
       const vals = points.map(p => p.val);
@@ -9810,7 +10345,8 @@
           svgX: Number(svgX.toFixed(1)),
           svgY: Number(svgY.toFixed(1)),
           val: Math.round(p.val * 10) / 10,
-          label: p.label || `Point ${idx + 1}`
+          label: p.label || `Point ${idx + 1}`,
+          fullLabel: p.fullLabel || p.label || `Point ${idx + 1}`
         };
       });
 
@@ -9938,9 +10474,11 @@
       const interpY = p0.yPct + (p1.yPct - p0.yPct) * frac;
       const interpVal = Math.round((Number(p0.val) + (Number(p1.val) - Number(p0.val)) * frac) * 10) / 10;
 
-      let timeLabel = p0.label || "-";
-      const t0 = p0.label ? Date.parse(String(p0.label).replace(" ", "T")) : NaN;
-      const t1 = p1.label ? Date.parse(String(p1.label).replace(" ", "T")) : NaN;
+      const raw0 = p0.fullLabel || p0.label || "";
+      const raw1 = p1.fullLabel || p1.label || "";
+      let timeLabel = raw0 || "-";
+      const t0 = raw0 ? Date.parse(String(raw0).replace(" ", "T")) : NaN;
+      const t1 = raw1 ? Date.parse(String(raw1).replace(" ", "T")) : NaN;
       if (!isNaN(t0) && !isNaN(t1) && p1 !== p0) {
         const dt = new Date(Math.round(t0 + (t1 - t0) * frac));
         const pad = n => String(n).padStart(2, "0");
@@ -11866,12 +12404,113 @@
       `;
     }
 
+    let snmpMetricsWindowSec = Number(sessionStorage.getItem("nmon_snmp_win")) || 86400;
+    const SNMP_WINDOW_OPTIONS = [
+      { sec: 300, label: "5m" },
+      { sec: 900, label: "15m" },
+      { sec: 3600, label: "1h" },
+      { sec: 21600, label: "6h" },
+      { sec: 86400, label: "24h" },
+      { sec: 604800, label: "7d" },
+      { sec: 1296000, label: "15d" },
+      { sec: 2592000, label: "30d" }
+    ];
+    let snmpDismissedAlerts = new Set();
+
+    function snmpWindowLabel(sec) {
+      const found = SNMP_WINDOW_OPTIONS.find(o => o.sec === Number(sec));
+      return found ? found.label : "24h";
+    }
+
     async function fetchSnmpData(reRender = true) {
       try {
-        const res = await fetch(`${API_BASE}/snmp/targets`);
+        const res = await fetch(`${API_BASE}/snmp/targets?window_seconds=${encodeURIComponent(snmpMetricsWindowSec)}`);
         if (res.ok) snmpData = await res.json();
       } catch (e) {}
       if (reRender && currentPage === "SNMP") renderSnmpBodyOnly(false);
+    }
+
+    async function setSnmpMetricsWindow(sec) {
+      snmpMetricsWindowSec = Number(sec) || 86400;
+      sessionStorage.setItem("nmon_snmp_win", String(snmpMetricsWindowSec));
+      await fetchSnmpData(true);
+    }
+
+    function dismissSnmpAlert(alertKey) {
+      snmpDismissedAlerts.add(alertKey);
+      renderSnmpBodyOnly(false);
+    }
+
+    function renderSnmpHdrStripHtml(t) {
+      const ports = t.port_checks || [];
+      const iconFor = st => {
+        const s = String(st || "").toUpperCase();
+        if (s === "STOPPED" || s === "DOWN") return `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`;
+        if (s === "RESTARTED") return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`;
+        if (s === "HUNG") return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><line x1="10" y1="9" x2="10" y2="15"/><line x1="14" y1="9" x2="14" y2="15"/></svg>`;
+        if (s === "REMOVED") return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><line x1="8" y1="12" x2="16" y2="12"/></svg>`;
+        return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg>`;
+      };
+      const seenSubjects = new Set();
+      const pills = [];
+      (t.active_alerts || []).slice(0, 3).forEach(a => {
+        const subj = String(a.subject || a.title || "");
+        const kind = String(a.event_type || a.kind || "ALERT").toUpperCase();
+        seenSubjects.add(subj.toLowerCase());
+        const cls = a.severity === "critical" ? "status-error" : "status-warning";
+        pills.push(`<span class="status-pill snmp-port-status-pill ${cls}" title="${escapeAttr(a.detail || a.message || "")}">${iconFor(kind)}<span>${escapeHtml(kind)}: ${escapeHtml(subj)}</span></span>`);
+      });
+      ports.filter(p => p.monitored).slice(0, 3).forEach(p => {
+        const pKey = `port ${p.port}`;
+        if (seenSubjects.has(pKey)) return;
+        const pSt = String(p.status || "UP");
+        const pUp = pSt.toUpperCase();
+        const cls = (pUp === "STOPPED" || pUp === "HUNG" || pUp === "DOWN" || pUp === "REMOVED")
+          ? "status-error"
+          : (pUp === "RESTARTED" ? "status-warning" : "status-enabled");
+        const lbl = (pUp === "UP" || pUp === "LISTENING") ? `Port ${p.port}: UP` : `${pSt}: Port ${p.port}`;
+        pills.push(`<span class="status-pill snmp-port-status-pill ${cls}" title="Monitored Port ${p.port} (${escapeAttr(pSt)})">${iconFor(pUp)}<span>${escapeHtml(lbl)}</span></span>`);
+      });
+      return pills.join("");
+    }
+
+    async function toggleSnmpPortMonitor(targetId, port, btnEl) {
+      const target = (snmpData.targets || []).find(x => x.id === targetId);
+      const pc = target && (target.port_checks || []).find(x => Number(x.port) === Number(port));
+      const prevState = pc ? !!pc.monitored : (btnEl ? btnEl.classList.contains("active") : false);
+      const nextState = !prevState;
+
+      if (pc) pc.monitored = nextState;
+      if (btnEl) {
+        btnEl.classList.toggle("active", nextState);
+        const lbl = btnEl.querySelector(".snmp-mon-lbl");
+        if (lbl) lbl.textContent = nextState ? "Monitoring" : "Monitor";
+      }
+      if (target) {
+        const strip = document.getElementById(`snmpHdrStrip_${targetId}`);
+        if (strip) strip.innerHTML = renderSnmpHdrStripHtml(target);
+      }
+
+      try {
+        const res = await fetch(`${API_BASE}/snmp/targets/${encodeURIComponent(targetId)}/ports/${encodeURIComponent(port)}/monitor`, { method: "POST" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        if (pc) pc.monitored = !!data.monitored;
+        if (target) target.monitored_ports = data.monitored_ports || target.monitored_ports;
+        showFwToast(data.monitored ? `Port ${port} monitoring enabled` : `Port ${port} monitoring disabled`);
+      } catch (e) {
+        if (pc) pc.monitored = prevState;
+        if (btnEl) {
+          btnEl.classList.toggle("active", prevState);
+          const lbl = btnEl.querySelector(".snmp-mon-lbl");
+          if (lbl) lbl.textContent = prevState ? "Monitoring" : "Monitor";
+        }
+        if (target) {
+          const strip = document.getElementById(`snmpHdrStrip_${targetId}`);
+          if (strip) strip.innerHTML = renderSnmpHdrStripHtml(target);
+        }
+        showFwToast("Failed to update port monitoring");
+      }
     }
 
     function setSnmpTopTab(tabId) {
@@ -12131,8 +12770,40 @@
           const primaryDisk = (t.disks || [])[0];
           const diskPct = primaryDisk ? primaryDisk.percent : 0;
           const stTot = t.tcp_state_totals || {};
+          const winLabel = snmpWindowLabel(snmpMetricsWindowSec);
+          const visibleAlerts = (t.active_alerts || []).filter(a => !snmpDismissedAlerts.has(`${t.id}:${a.key || a.kind || a.subject}`));
+          const alertPopupHtml = visibleAlerts.length > 0 ? `
+            <div style="margin-bottom:10px;padding:10px 14px;border-radius:10px;border:1px solid #f59e0b;background:rgba(245,158,11,0.08);display:flex;flex-direction:column;gap:6px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span class="status-pill status-critical">Instance Alert (${visibleAlerts.length})</span>
+                  <span style="font-size:14px;color:var(--text-primary);">${escapeHtml(t.name || t.host)} — Active Port / Resource Alerts</span>
+                </div>
+              </div>
+              ${visibleAlerts.map(a => `
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 10px;border-radius:8px;background:var(--bg-surface);border:1px solid var(--border-color);">
+                  <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                    <span class="status-pill ${a.severity === "critical" ? "status-critical" : "status-warning"}">${escapeHtml(a.event_type || a.kind || "ALERT")}</span>
+                    <span style="font-size:13.5px;color:var(--text-primary);">${escapeHtml(a.title || a.message || "")}${a.detail ? ` — <span style="color:var(--text-muted);">${escapeHtml(a.detail)}</span>` : ""}</span>
+                  </div>
+                  <button type="button" class="btn-outline" style="padding:2px 8px;font-size:12px;" onclick="dismissSnmpAlert('${escapeAttr(t.id)}:${escapeAttr(a.key || a.kind || a.subject)}')">Dismiss</button>
+                </div>
+              `).join("")}
+            </div>
+          ` : "";
+          const winPillsHtml = `
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+              <span style="font-size:13.5px;color:var(--text-muted);">Metrics History Window (Local SNMP DB · 30d Retention)</span>
+              <div class="snmp-win-bar">
+                ${SNMP_WINDOW_OPTIONS.map(o => `
+                  <button type="button" class="snmp-win-btn ${snmpMetricsWindowSec === o.sec ? "active" : ""}" onclick="setSnmpMetricsWindow(${o.sec})">${o.label}</button>
+                `).join("")}
+              </div>
+            </div>
+          `;
           panel = `
             ${t.error ? `<div class="alert-error"><span>SNMP Error: ${escapeHtml(t.error)}</span></div>` : ""}
+            ${alertPopupHtml}
             <div class="fw-gauge-grid" style="margin-bottom:10px;">
               ${renderFwDonutGaugeSvg("CPU Core Load", cpu, online, "%", `${t.cpu_cores || 1} Core(s)`, "", [
                 { label: "Total CPU", value: `${cpu}%`, color: cpuColor },
@@ -12152,10 +12823,11 @@
                 { label: "CloseWait / SynRcv", value: `${stTot.close_wait ?? 0} / ${stTot.syn_recv ?? 0}`, color: "#d97706" }
               ])}
             </div>
+            ${winPillsHtml}
             <div class="fw-chart-grid" style="margin-bottom:10px;">
-              ${renderFwSparkChartSvg("CPU Utilization Trend", "SNMP Poll History (24h Saved)", t.cpu_time_series, [], cpu, "%", "#0ea5e9", { inlineSub: true })}
-              ${renderFwSparkChartSvg("Memory Usage Trend", "Physical RAM History (24h Saved)", t.mem_time_series, [], mem, "%", "#8b5cf6", { inlineSub: true })}
-              ${renderFwSparkChartSvg("Active TCP Sessions Trend", "Concurrent ESTABLISHED (24h Saved)", t.session_time_series, [], sess, "", "#16a34a", { inlineSub: true })}
+              ${renderFwSparkChartSvg("CPU Utilization Trend", `SNMP Poll History (${winLabel} Saved)`, t.cpu_time_series, [], cpu, "%", "#0ea5e9", { inlineSub: true })}
+              ${renderFwSparkChartSvg("Memory Usage Trend", `Physical RAM History (${winLabel} Saved)`, t.mem_time_series, [], mem, "%", "#8b5cf6", { inlineSub: true })}
+              ${renderFwSparkChartSvg("Active TCP Sessions Trend", `Concurrent ESTABLISHED (${winLabel} Saved)`, t.session_time_series, [], sess, "", "#16a34a", { inlineSub: true })}
             </div>
             <div class="line-stack">
               ${renderSnmpCollapsibleModule(`${t.id}:identity`, "var(--comp-accent)", "pill-comp", "Host & SNMP Agent Identity", `SNMP${t.snmp_version || "v2c"} · ${t.host}:${t.port || 161}`, `
@@ -12230,7 +12902,7 @@
           `;
         } else if (activeSub === "ports") {
           const portRows = ports.length === 0
-            ? `<tr><td colspan="7" style="color:var(--text-muted);">No listening or required ports discovered.</td></tr>`
+            ? `<tr><td colspan="8" style="color:var(--text-muted);">No listening or required ports discovered.</td></tr>`
             : ports.map(p => `
                 <tr>
                   <td><span class="color-pill pill-subnet">${p.port}</span> ${escapeHtml(p.label && p.label !== ("Port " + p.port) ? p.label : "")}</td>
@@ -12240,6 +12912,12 @@
                   <td>${p.established ?? 0}</td>
                   <td>${p.close_wait ?? 0}</td>
                   <td>${p.syn_recv ?? 0}</td>
+                  <td>
+                    <button type="button" class="snmp-mon-toggle ${p.monitored ? "active" : ""}" onclick="toggleSnmpPortMonitor('${escapeAttr(t.id)}', ${p.port}, this)">
+                      <span class="snmp-mon-track"><span class="snmp-mon-knob"></span></span>
+                      <span class="snmp-mon-lbl">${p.monitored ? "Monitoring" : "Monitor"}</span>
+                    </button>
+                  </td>
                 </tr>
               `).join("");
           panel = `
@@ -12247,7 +12925,7 @@
               ${renderSnmpCollapsibleModule(`${t.id}:ports`, "var(--subnet-accent)", "pill-subnet", "Production Ports & Session Load (All Listening + Required Ports)", `${ports.length} Port(s)`, `
                 <div class="table-wrap">
                   <table>
-                    <thead><tr><th>Port</th><th>Protocol</th><th>Scope</th><th>Status</th><th>Active Established Sessions</th><th>Close-Wait Backlog</th><th>SYN-Recv</th></tr></thead>
+                    <thead><tr><th>Port</th><th>Protocol</th><th>Scope</th><th>Status</th><th>Active Established Sessions</th><th>Close-Wait Backlog</th><th>SYN-Recv</th><th>Monitor</th></tr></thead>
                     <tbody>${portRows}</tbody>
                   </table>
                 </div>
@@ -12306,7 +12984,7 @@
 
       return `
         <div class="vcn-group-card ${isOpen ? "expanded" : ""}">
-          <div class="vcn-group-header" style="cursor:pointer;" onclick="toggleSnmpCard('${escapeAttr(t.id)}')">
+          <div class="vcn-group-header snmp-endpoint-header" style="cursor:pointer;" onclick="toggleSnmpCard('${escapeAttr(t.id)}')">
             <div class="vcn-group-left">
               ${chevronSvg()}
               <span class="icon-badge icon-vcn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/></svg></span>
@@ -12315,7 +12993,7 @@
               <span class="color-pill pill-neutral">SNMP${escapeHtml(t.snmp_version || "v2c")}</span>
               ${t.host_restarted ? `<span class="status-pill status-warning">Restarted</span>` : ""}
             </div>
-            <div class="inst-center-metrics">
+            <div class="inst-center-metrics" style="width:230px;justify-content:flex-start;">
               <div class="fw-mini-meter">
                 <div class="fw-mini-meter-top"><span>CPU</span><span>${online ? `${cpu}%` : "-"}</span></div>
                 <div class="fw-mini-track"><div class="fw-mini-fill" style="width:${online ? Math.max(4, cpu) : 0}%;background:${cpuColor};"></div></div>
@@ -12325,6 +13003,7 @@
                 <div class="fw-mini-track"><div class="fw-mini-fill" style="width:${online ? Math.max(4, mem) : 0}%;background:${memColor};"></div></div>
               </div>
             </div>
+            <div class="snmp-hdr-mon-strip" id="snmpHdrStrip_${escapeAttr(t.id)}">${renderSnmpHdrStripHtml(t)}</div>
             <div class="vcn-group-right" onclick="event.stopPropagation();">
               <span class="color-pill pill-vcn">${escapeHtml(t.host)}:${t.port || 161}</span>
               <span class="color-pill pill-subnet">Sess: ${online ? sess : "-"}</span>
@@ -12683,7 +13362,13 @@
       try {
         await fetch(`${API_BASE}/snmp/targets/${encodeURIComponent(targetId)}/poll`, { method: "POST" });
         await fetchSnmpData(true);
-        showFwToast("Polled SNMP endpoint");
+        const target = (snmpData.targets || []).find(x => x.id === targetId);
+        const alerts = target && Array.isArray(target.active_alerts) ? target.active_alerts : [];
+        if (alerts.length > 0) {
+          showFwToast(`Alert on ${target.name || targetId}: ${alerts[0].title || alerts[0].message}`);
+        } else {
+          showFwToast("Polled SNMP endpoint");
+        }
       } finally {
         snmpPollingIds.delete(targetId);
         renderSnmpBodyOnly(false);

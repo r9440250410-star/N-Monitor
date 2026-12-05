@@ -76,6 +76,7 @@ from firewall_engine.router import (
 )
 from user_auth import user_router
 from snmp_engine import snmp_router, start_snmp_engine, stop_snmp_engine
+from monitoring_store import monitoring_router, record_oci_cache_diff
 
 SYNC_INTERVAL_MINUTES = 60
 SYNC_INTERVAL_SECONDS = SYNC_INTERVAL_MINUTES * 60
@@ -199,6 +200,7 @@ def load_network_cache() -> Dict[str, Any]:
 
 def save_network_cache(cache: Dict[str, Any]) -> None:
     _atomic_write_json(NETWORK_CACHE_FILE, cache)
+    record_oci_cache_diff("network", cache)
 
 
 def load_compute_cache() -> Dict[str, Any]:
@@ -216,6 +218,7 @@ def load_compute_cache() -> Dict[str, Any]:
 
 def save_compute_cache(cache: Dict[str, Any]) -> None:
     _atomic_write_json(COMPUTE_CACHE_FILE, cache)
+    record_oci_cache_diff("compute", cache)
 
 
 def load_storage_cache() -> Dict[str, Any]:
@@ -233,6 +236,7 @@ def load_storage_cache() -> Dict[str, Any]:
 
 def save_storage_cache(cache: Dict[str, Any]) -> None:
     _atomic_write_json(STORAGE_CACHE_FILE, cache)
+    record_oci_cache_diff("storage", cache)
 
 
 def sanitize_tenancy(item: dict) -> dict:
@@ -388,6 +392,7 @@ def load_lb_cache() -> Dict[str, Any]:
 
 def save_lb_cache(cache: Dict[str, Any]) -> None:
     _atomic_write_json(LB_CACHE_FILE, cache)
+    record_oci_cache_diff("lb", cache)
 
 
 def _compute_lb_summary(cache: Dict[str, Any]) -> Dict[str, int]:
@@ -428,6 +433,7 @@ def load_connectivity_cache() -> Dict[str, Any]:
 
 def save_connectivity_cache(cache: Dict[str, Any]) -> None:
     _atomic_write_json(CONNECTIVITY_CACHE_FILE, cache)
+    record_oci_cache_diff("connectivity", cache)
 
 
 def _compute_connectivity_summary(cache: Dict[str, Any]) -> Dict[str, int]:
@@ -876,6 +882,7 @@ app.include_router(fw_router)
 app.include_router(threat_router)
 app.include_router(user_router)
 app.include_router(snmp_router)
+app.include_router(monitoring_router)
 
 
 class TenancyValidatePayload(BaseModel):

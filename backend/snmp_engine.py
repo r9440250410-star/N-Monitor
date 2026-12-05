@@ -2,12 +2,14 @@ import asyncio
 from datetime import datetime, timezone
 import json
 import os
+import sqlite3
 import time
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
+from monitoring_store import record_monitoring_event
 from pysnmp.hlapi.v3arch.asyncio import (
     CommunityData,
     ContextData,
@@ -36,8 +38,96 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SNMP_TARGETS_FILE = os.path.join(BASE_DIR, "snmp_targets.json")
 SNMP_CONFIG_FILE = os.path.join(BASE_DIR, "snmp_config.json")
 SNMP_CACHE_FILE = os.path.join(BASE_DIR, "snmp_cache.json")
+SNMP_METRICS_DB = os.path.join(BASE_DIR, "snmp_metrics.db")
+RETENTION_30D_SECONDS = 30 * 86400
 
 snmp_router = APIRouter()
+
+
+def _init_snmp_metrics_db() -> None:
+    conn = sqlite3.connect(SNMP_METRICS_DB)
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS snmp_metrics (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                target_id TEXT NOT NULL,
+                ts INTEGER NOT NULL,
+                cpu_pct REAL NOT NULL,
+                mem_pct REAL NOT NULL,
+                sessions INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_snmp_metrics_target_ts ON snmp_metrics(target_id, ts)"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _record_snmp_metric(target_id: str, ts: int, cpu_pct: float, mem_pct: float, sessions: int) -> None:
+    try:
+        _init_snmp_metrics_db()
+        cutoff = int(ts) - RETENTION_30D_SECONDS
+        conn = sqlite3.connect(SNMP_METRICS_DB)
+        try:
+            conn.execute(
+                "INSERT INTO snmp_metrics (target_id, ts, cpu_pct, mem_pct, sessions) VALUES (?, ?, ?, ?, ?)",
+                (target_id, int(ts), float(cpu_pct), float(mem_pct), int(sessions)),
+            )
+            conn.execute("DELETE FROM snmp_metrics WHERE ts < ?", (cutoff,))
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        pass
+
+
+def _query_snmp_metrics(target_id: str, window_seconds: int = 86400) -> Dict[str, List[Dict[str, Any]]]:
+    win = max(300, min(RETENTION_30D_SECONDS, int(window_seconds or 86400)))
+    since_ts = int(time.time()) - win
+    _init_snmp_metrics_db()
+    conn = sqlite3.connect(SNMP_METRICS_DB)
+    try:
+        rows = conn.execute(
+            "SELECT ts, cpu_pct, mem_pct, sessions FROM snmp_metrics WHERE target_id = ? AND ts >= ? ORDER BY ts ASC",
+            (target_id, since_ts),
+        ).fetchall()
+        if len(rows) < 2:
+            prev_row = conn.execute(
+                "SELECT ts, cpu_pct, mem_pct, sessions FROM snmp_metrics WHERE target_id = ? AND ts < ? ORDER BY ts DESC LIMIT 1",
+                (target_id, since_ts),
+            ).fetchone()
+            if prev_row:
+                rows = [prev_row] + list(rows)
+    finally:
+        conn.close()
+
+    if len(rows) > 360:
+        step = len(rows) / 360.0
+        rows = [rows[int(i * step)] for i in range(360)]
+
+    cpu_s: List[Dict[str, Any]] = []
+    mem_s: List[Dict[str, Any]] = []
+    sess_s: List[Dict[str, Any]] = []
+    for ts_v, c_v, m_v, s_v in rows:
+        dt_obj = datetime.fromtimestamp(int(ts_v), tz=timezone.utc)
+        t_str = dt_obj.strftime("%Y-%m-%d %H:%M:%S")
+        t_short = dt_obj.strftime("%H:%M:%S")
+        cpu_s.append({"ts": int(ts_v), "value": round(float(c_v), 1), "time_str": t_str, "time_short": t_short})
+        mem_s.append({"ts": int(ts_v), "value": round(float(m_v), 1), "time_str": t_str, "time_short": t_short})
+        sess_s.append({"ts": int(ts_v), "value": float(s_v), "time_str": t_str, "time_short": t_short})
+
+    return {
+        "cpu_time_series": cpu_s,
+        "mem_time_series": mem_s,
+        "session_time_series": sess_s,
+    }
+
+
+_init_snmp_metrics_db()
 
 # Standard MIB OID Prefixes
 OID_SYS_DESCR = "1.3.6.1.2.1.1.1.0"
@@ -455,10 +545,12 @@ async def poll_single_snmp_target(
     target: Dict[str, Any],
     prev_entry: Optional[Dict[str, Any]] = None,
     global_cfg: Optional[Dict[str, Any]] = None,
+    is_probe: bool = False,
 ) -> Dict[str, Any]:
     gcfg = global_cfg or load_snmp_config()
     prev = prev_entry or {}
     t_id = target.get("id") or "test"
+    env_role = str(target.get("role") or "Production")
     host = (target.get("host") or "").strip()
     port = int(target.get("port") or 161)
     now_ts = int(time.time())
@@ -847,14 +939,21 @@ async def poll_single_snmp_target(
             tcp_curr_estab = state_totals["established"]
 
         hung_thresh = int(gcfg.get("hung_socket_threshold") or 25)
+        high_sess_thresh = max(50, hung_thresh * 4)
+        monitored_port_set = {int(x) for x in (target.get("monitored_ports") or []) if str(x).isdigit()}
+        prev_port_states: Dict[str, str] = prev.get("port_state_map") or {}
+        cur_port_states: Dict[str, str] = {}
+        active_alerts: List[Dict[str, Any]] = []
+
         req_port_set = set(req_ports)
-        all_ports = sorted(req_port_set | {lp for lp, inf in port_stats.items() if inf["listen"] > 0} | udp_listening)
+        all_ports = sorted(req_port_set | monitored_port_set | {lp for lp, inf in port_stats.items() if inf["listen"] > 0} | udp_listening)
         port_checks: List[Dict[str, Any]] = []
         for rp in all_ports:
             ps = port_stats.get(rp, {"listen": 0, "established": 0, "close_wait": 0, "syn_recv": 0})
             is_udp = rp in udp_listening
             is_listening = ps["listen"] > 0 or is_udp
             is_req = rp in req_port_set
+            is_mon = rp in monitored_port_set
             stalled_cnt = ps["close_wait"] + ps["syn_recv"]
             if not is_listening:
                 p_status = "Stopped"
@@ -862,11 +961,25 @@ async def poll_single_snmp_target(
                 p_status = "Hung"
             else:
                 p_status = "Listening"
+
+            cur_port_states[str(rp)] = p_status
+            old_pst = prev_port_states.get(str(rp), "")
+            if is_mon or is_req:
+                if old_pst == "Stopped" and p_status == "Listening":
+                    active_alerts.append({"severity": "info", "kind": "STARTED", "subject": f"Port {rp}", "message": f"Port {rp} started listening", "time_iso": now_iso})
+                elif old_pst == "Listening" and p_status == "Stopped":
+                    active_alerts.append({"severity": "critical", "kind": "STOPPED", "subject": f"Port {rp}", "message": f"Port {rp} stopped listening", "time_iso": now_iso})
+                if p_status == "Hung":
+                    active_alerts.append({"severity": "critical", "kind": "HUNG", "subject": f"Port {rp}", "message": f"Port {rp} hung ({stalled_cnt} stalled sockets)", "time_iso": now_iso})
+                elif is_mon and ps["established"] >= high_sess_thresh:
+                    active_alerts.append({"severity": "warning", "kind": "HIGH_SESSION", "subject": f"Port {rp}", "message": f"High sessions on Port {rp} ({ps['established']} ESTABLISHED)", "time_iso": now_iso})
+
             port_checks.append({
                 "port": rp,
                 "protocol": "UDP" if (is_udp and ps["listen"] == 0) else "TCP",
                 "status": p_status,
                 "required": is_req,
+                "monitored": is_mon,
                 "established": ps["established"],
                 "close_wait": ps["close_wait"],
                 "syn_recv": ps["syn_recv"],
@@ -945,6 +1058,22 @@ async def poll_single_snmp_target(
                 "subject": target_label,
                 "detail": detail,
             })
+            if not is_probe:
+                rtype = "SNMP Port" if "Port " in str(target_label) else ("SNMP Host" if target_label == sys_name else "SNMP Service")
+                sev = "critical" if ev_type in ("STOPPED", "HUNG", "UNREACHABLE", "HIGH_CPU", "HIGH_MEM", "DOWN") else ("warning" if ev_type in ("RESTARTED", "HIGH_SESSION") else "info")
+                record_monitoring_event(
+                    category="SNMP",
+                    resource_type=rtype,
+                    resource_id=f"{t_id}:{target_label}",
+                    resource_name=f"{target.get('name') or sys_name} · {target_label}",
+                    action=ev_type,
+                    severity=sev,
+                    summary=f"{target.get('name') or sys_name}: {target_label} {ev_type.lower()}",
+                    details=detail,
+                    source="snmp_poll",
+                    ts=now_ts,
+                    environment=env_role,
+                )
 
         last_reboot_ts = now_ts - int(uptime_ticks // 100) if uptime_ticks > 0 else 0
         last_reboot_iso = datetime.fromtimestamp(last_reboot_ts, timezone.utc).strftime("%Y-%m-%d %H:%M:%S") if last_reboot_ts > 0 else (prev.get("last_reboot_iso") or "-")
@@ -1077,7 +1206,8 @@ async def poll_single_snmp_target(
                 "ip_addresses": if_to_ips.get(str(idx), []),
             })
 
-        # Roll 24-hour metrics retention (86400 seconds)
+        # Persist to dedicated 30-day snmp_metrics.db and keep rolling 24h in cache
+        _record_snmp_metric(t_id, now_ts, cpu_pct, mem_pct, tcp_curr_estab)
         cutoff_24h = now_ts - 86400
         def _append_hist(lst: List[dict], val: float) -> List[dict]:
             out = [pt for pt in (lst or []) if (pt.get("ts") or now_ts) >= cutoff_24h]
@@ -1130,6 +1260,28 @@ async def poll_single_snmp_target(
         else:
             overall_status = "Healthy"
 
+        if cpu_pct >= cpu_warn:
+            sev = "critical" if cpu_pct >= cpu_crit else "warning"
+            active_alerts.append({"key": "high_cpu", "severity": sev, "event_type": "HIGH_CPU", "kind": "HIGH_CPU", "subject": "CPU Utilization", "title": f"High CPU ({cpu_pct}%)", "detail": f"Threshold {cpu_warn}%", "message": f"High CPU utilization ({cpu_pct}%)", "time_iso": now_iso})
+            _record_event("HIGH_CPU", sys_name, f"CPU utilization at {cpu_pct}%")
+        if mem_pct >= mem_warn:
+            sev = "critical" if mem_pct >= mem_crit else "warning"
+            active_alerts.append({"key": "high_mem", "severity": sev, "event_type": "HIGH_MEM", "kind": "HIGH_MEM", "subject": "Memory Utilization", "title": f"High Memory ({mem_pct}%)", "detail": f"Threshold {mem_warn}%", "message": f"High Memory utilization ({mem_pct}%)", "time_iso": now_iso})
+            _record_event("HIGH_MEM", sys_name, f"Memory utilization at {mem_pct}%")
+        for s in restarted_svcs:
+            active_alerts.append({"key": f"svc_restarted_{s['name']}", "severity": "warning", "event_type": "RESTARTED", "kind": "RESTARTED", "subject": s["name"], "title": f"Service '{s['name']}' Restarted", "detail": f"PIDs: {', '.join(map(str, s.get('pids') or []))}", "message": f"Service '{s['name']}' restarted", "time_iso": now_iso})
+        for s in stopped_svcs:
+            active_alerts.append({"key": f"svc_stopped_{s['name']}", "severity": "critical", "event_type": "STOPPED", "kind": "STOPPED", "subject": s["name"], "title": f"Service '{s['name']}' Stopped", "detail": "Not found in SNMP process table", "message": f"Service '{s['name']}' stopped", "time_iso": now_iso})
+        for s in hung_svcs:
+            active_alerts.append({"key": f"svc_hung_{s['name']}", "severity": "critical", "event_type": "HUNG", "kind": "HUNG", "subject": s["name"], "title": f"Service '{s['name']}' Hung", "detail": "notRunnable state detected", "message": f"Service '{s['name']}' hung", "time_iso": now_iso})
+        for al in active_alerts:
+            al.setdefault("key", f"{al.get('kind', 'alert')}_{al.get('subject', '')}".lower().replace(" ", "_"))
+            al.setdefault("event_type", al.get("kind", "ALERT"))
+            al.setdefault("title", al.get("message", al.get("subject", "Alert")))
+            al.setdefault("detail", al.get("time_iso", ""))
+            if al.get("kind") in ("STARTED", "STOPPED", "HUNG", "HIGH_SESSION"):
+                _record_event(al["kind"], al["subject"], al["message"])
+
         return {
             "id": t_id,
             "name": target.get("name") or sys_name,
@@ -1176,6 +1328,8 @@ async def poll_single_snmp_target(
             "session_time_series": sess_series,
             "service_pid_map": cur_svc_pids,
             "service_state_map": cur_svc_states,
+            "port_state_map": cur_port_states,
+            "active_alerts": active_alerts,
             "if_counters": cur_if_counters,
             "events": new_events[:60],
             "last_polled_ts": now_ts,
@@ -1192,6 +1346,20 @@ async def poll_single_snmp_target(
                 "subject": target.get("name") or host,
                 "detail": str(exc),
             })
+        if not is_probe:
+            record_monitoring_event(
+                category="SNMP",
+                resource_type="SNMP Host",
+                resource_id=t_id,
+                resource_name=target.get("name") or host,
+                action="DOWN",
+                severity="critical",
+                summary=f"SNMP Host '{target.get('name') or host}' unreachable",
+                details=str(exc),
+                source="snmp_poll",
+                ts=now_ts,
+                environment=env_role,
+            )
         return {
             "id": t_id,
             "name": target.get("name") or host,
@@ -1247,6 +1415,52 @@ snmp_live_cache: Dict[str, Any] = load_snmp_cache()
 _snmp_task: Optional[asyncio.Task] = None
 
 
+def _backfill_snmp_cache_into_db(cache_dict: Dict[str, Any]) -> None:
+    """Seed snmp_metrics.db with any historical samples already saved in snmp_cache.json."""
+    if not isinstance(cache_dict, dict) or not cache_dict:
+        return
+    try:
+        _init_snmp_metrics_db()
+        cutoff = int(time.time()) - RETENTION_30D_SECONDS
+        conn = sqlite3.connect(SNMP_METRICS_DB)
+        try:
+            for tid, entry in cache_dict.items():
+                if not isinstance(entry, dict):
+                    continue
+                cpu_pts = entry.get("cpu_time_series") or []
+                mem_map = {int(p.get("ts") or 0): float(p.get("value") or 0.0) for p in (entry.get("mem_time_series") or []) if p.get("ts")}
+                sess_map = {int(p.get("ts") or 0): int(float(p.get("value") or 0)) for p in (entry.get("session_time_series") or []) if p.get("ts")}
+                existing_ts = {
+                    r[0]
+                    for r in conn.execute("SELECT ts FROM snmp_metrics WHERE target_id = ?", (tid,)).fetchall()
+                }
+                to_insert = []
+                for p in cpu_pts:
+                    ts_v = int(p.get("ts") or 0)
+                    if ts_v >= cutoff and ts_v not in existing_ts:
+                        to_insert.append((
+                            tid,
+                            ts_v,
+                            float(p.get("value") or 0.0),
+                            float(mem_map.get(ts_v, 0.0)),
+                            int(sess_map.get(ts_v, 0)),
+                        ))
+                        existing_ts.add(ts_v)
+                if to_insert:
+                    conn.executemany(
+                        "INSERT INTO snmp_metrics (target_id, ts, cpu_pct, mem_pct, sessions) VALUES (?, ?, ?, ?, ?)",
+                        to_insert,
+                    )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        pass
+
+
+_backfill_snmp_cache_into_db(snmp_live_cache)
+
+
 async def poll_all_snmp_targets() -> Dict[str, Any]:
     targets = load_snmp_targets()
     gcfg = load_snmp_config()
@@ -1275,16 +1489,23 @@ async def poll_all_snmp_targets() -> Dict[str, Any]:
     return get_snmp_dashboard_payload()
 
 
-def get_snmp_dashboard_payload() -> Dict[str, Any]:
+def get_snmp_dashboard_payload(window_seconds: int = 86400) -> Dict[str, Any]:
     targets = load_snmp_targets()
     gcfg = load_snmp_config()
-    cutoff_24h = int(time.time()) - 86400
+    win = max(300, min(RETENTION_30D_SECONDS, int(window_seconds or 86400)))
     entries: List[Dict[str, Any]] = []
     for t in targets:
         live = dict(snmp_live_cache.get(t["id"]) or {})
-        for ts_key in ("cpu_time_series", "mem_time_series", "session_time_series"):
-            if isinstance(live.get(ts_key), list):
-                live[ts_key] = [pt for pt in live[ts_key] if int(pt.get("ts") or 0) >= cutoff_24h]
+        db_series = _query_snmp_metrics(t["id"], win)
+        if db_series["cpu_time_series"]:
+            live["cpu_time_series"] = db_series["cpu_time_series"]
+            live["mem_time_series"] = db_series["mem_time_series"]
+            live["session_time_series"] = db_series["session_time_series"]
+        else:
+            cutoff = int(time.time()) - win
+            for ts_key in ("cpu_time_series", "mem_time_series", "session_time_series"):
+                if isinstance(live.get(ts_key), list):
+                    live[ts_key] = [pt for pt in live[ts_key] if int(pt.get("ts") or 0) >= cutoff]
         svcs, ports = _effective_services_and_ports(t, gcfg)
         entry = {
             **live,
@@ -1300,6 +1521,7 @@ def get_snmp_dashboard_payload() -> Dict[str, Any]:
             "use_global_defaults": bool(t.get("use_global_defaults", True)),
             "required_services": t.get("required_services", []),
             "required_ports": t.get("required_ports", []),
+            "monitored_ports": t.get("monitored_ports", []),
             "effective_services": svcs,
             "effective_ports": ports,
             "enabled": bool(t.get("enabled", True)),
@@ -1392,13 +1614,42 @@ class SnmpGlobalConfigPayload(BaseModel):
 
 
 @snmp_router.get("/api/snmp/targets")
-def api_get_snmp_targets():
-    return get_snmp_dashboard_payload()
+def api_get_snmp_targets(window_seconds: int = 86400):
+    return get_snmp_dashboard_payload(window_seconds=window_seconds)
+
+
+@snmp_router.get("/api/snmp/targets/{target_id}/metrics")
+def api_get_snmp_target_metrics(target_id: str, window_seconds: int = 86400):
+    return {"target_id": target_id, "window_seconds": window_seconds, **_query_snmp_metrics(target_id, window_seconds)}
+
+
+@snmp_router.post("/api/snmp/targets/{target_id}/ports/{port}/monitor")
+def api_toggle_snmp_port_monitor(target_id: str, port: int):
+    targets = load_snmp_targets()
+    for i, t in enumerate(targets):
+        if t.get("id") == target_id:
+            mports = [int(x) for x in (t.get("monitored_ports") or []) if str(x).isdigit()]
+            if port in mports:
+                mports = [x for x in mports if x != port]
+                monitored = False
+            else:
+                mports.append(port)
+                monitored = True
+            t["monitored_ports"] = sorted(set(mports))
+            targets[i] = t
+            save_snmp_targets(targets)
+            if target_id in snmp_live_cache and isinstance(snmp_live_cache[target_id], dict):
+                for pc in (snmp_live_cache[target_id].get("port_checks") or []):
+                    if pc.get("port") == port:
+                        pc["monitored"] = monitored
+                save_snmp_cache(snmp_live_cache)
+            return {"target_id": target_id, "port": port, "monitored": monitored, "monitored_ports": t["monitored_ports"]}
+    raise HTTPException(status_code=404, detail="SNMP target not found.")
 
 
 @snmp_router.post("/api/snmp/test")
 async def api_test_snmp_target(payload: SnmpTargetPayload):
-    res = await poll_single_snmp_target(payload.model_dump(), prev_entry=None)
+    res = await poll_single_snmp_target(payload.model_dump(), prev_entry=None, is_probe=True)
     if res.get("status") == "Down":
         raise HTTPException(status_code=502, detail=res.get("error") or "SNMP endpoint unreachable")
     return res
