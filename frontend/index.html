@@ -6,18 +6,18 @@
   <title>N-Monitor</title>
   <style>
     :root {
-      --bg-page: #f2f5f9;
+      --bg-page: #f4f7fb;
       --bg-surface: #ffffff;
-      --bg-subtle: #e8eef5;
+      --bg-subtle: #edf2f7;
       --bg-card-tint: #f8fafc;
       --text-primary: #0f172a;
       --text-secondary: #1e293b;
-      --text-muted: #334155;
-      --border-color: #cbd5e1;
-      --accent: #c74634;
-      --accent-hover: #a83728;
-      --nav-active-bg: #fee2e2;
-      --nav-active-text: #991b1b;
+      --text-muted: #475569;
+      --border-color: #dbe3ee;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --nav-active-bg: rgba(37, 99, 235, 0.10);
+      --nav-active-text: #1d4ed8;
       --status-enabled-bg: #dcfce7;
       --status-enabled-text: #14532d;
       --status-disabled-bg: #e2e8f0;
@@ -43,21 +43,21 @@
       --gw-bg: #f0f9ff;
       --comp-accent: #4338ca;
       --comp-bg: #eef2ff;
-      --shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
-      --dropdown-shadow: 0 8px 20px rgba(15, 23, 42, 0.14);
+      --shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+      --dropdown-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
     }
 
     [data-theme="dark"] {
-      --bg-page: #090e17;
-      --bg-surface: #111827;
+      --bg-page: #070b14;
+      --bg-surface: #0f172a;
       --bg-subtle: #1e293b;
       --bg-card-tint: #162032;
       --text-primary: #f8fafc;
       --text-secondary: #e2e8f0;
       --text-muted: #94a3b8;
-      --border-color: #283548;
-      --accent: #f97316;
-      --accent-hover: #ea580c;
+      --border-color: #263449;
+      --accent: #38bdf8;
+      --accent-hover: #0ea5e9;
       --nav-active-bg: rgba(56, 189, 248, 0.14);
       --nav-active-text: #7dd3fc;
       --status-enabled-bg: rgba(16, 185, 129, 0.18);
@@ -249,19 +249,20 @@
       align-items: center;
       gap: 10px;
       padding: 9px 11px;
-      border-radius: 7px;
+      border-radius: 9px;
       border: none;
       background: transparent;
       color: var(--text-secondary);
       font-size: 15.5px;
       cursor: pointer;
       text-align: left;
-      transition: background-color 0.1s ease, color 0.1s ease;
+      transition: background-color 0.2s cubic-bezier(0.22, 1, 0.36, 1), color 0.2s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
     }
 
     .nav-item:hover {
       background-color: var(--bg-subtle);
       color: var(--text-primary);
+      transform: translateX(2px);
     }
 
     .nav-item.active {
@@ -3505,6 +3506,8 @@
         fetchSnmpData(true);
       } else if (page === "Monitoring") {
         fetchMonitoringEvents(true);
+      } else if (page === "Reports" && repTopTab === "costing") {
+        fetchCostingData(true);
       }
       renderPage(true);
     }
@@ -3839,12 +3842,14 @@
 
     function selectDashCategory(idx) {
       dashPinnedIdx = idx;
+      const item = dashRotatorItems[idx];
+      const hasSlice = !!(item && item.count > 0);
       const segGrp = document.getElementById("dashRotSegGroup");
-      if (segGrp) segGrp.style.display = "block";
+      if (segGrp) segGrp.style.display = hasSlice ? "block" : "none";
       const orbit = document.getElementById("dashRotatorOrbit");
-      if (orbit) orbit.style.display = "block";
-      document.querySelectorAll(".dash-rotator-seg").forEach((el, i) => {
-        el.style.display = i === idx ? "block" : "none";
+      if (orbit) orbit.style.display = hasSlice ? "block" : "none";
+      document.querySelectorAll(".dash-rotator-seg").forEach(el => {
+        el.style.display = Number(el.getAttribute("data-idx")) === idx ? "block" : "none";
       });
       dashRotatorHover(idx);
     }
@@ -3892,11 +3897,22 @@
       ].filter(Boolean);
       const stTotal = (stSum.block_storage || 0) + (stSum.file_storage || 0) + (stSum.object_storage || 0);
 
-      const lbs = (lbData.load_balancers || []).length + (lbData.network_load_balancers || []).length;
+      const albList = lbData.load_balancers || [];
+      const nlbList = lbData.network_load_balancers || [];
+      const lbs = albList.length + nlbList.length;
       const ipsecs = ccData.ipsec_connections || [];
+      let ipUp = 0, ipPartial = 0, ipDown = 0;
+      ipsecs.forEach(x => {
+        const lc = String(x.lifecycle_state || "").toUpperCase();
+        const tuns = x.tunnels || [];
+        const upT = tuns.filter(t => String(t.status || "").toUpperCase() === "UP").length;
+        if (lc !== "AVAILABLE") ipDown++;
+        else if (tuns.length === 0 || upT === tuns.length) ipUp++;
+        else if (upT > 0) ipPartial++;
+        else ipDown++;
+      });
       const vcs = ccData.virtual_circuits || [];
       const cpes = ccData.cpes || [];
-      const ccTotal = ipsecs.length + vcs.length + cpes.length;
 
       const snmpTargets = snmpData.targets || [];
       const snmpHealthy = snmpTargets.filter(t => t.status === "Healthy").length;
@@ -3905,6 +3921,8 @@
       const snmpSess = snmpTargets.reduce((acc, t) => acc + (Number(t.sessions_established) || 0), 0);
 
       const fws = (typeof fwDevices !== "undefined" ? fwDevices : []) || [];
+      const fwUp = fws.filter(f => ["online", "healthy"].includes(String(f.status || "").toLowerCase())).length;
+      const fwDown = Math.max(0, fws.length - fwUp);
 
       const raw = [
         {
@@ -3918,7 +3936,7 @@
         },
         {
           id: "Instances", label: "Compute Instances", page: "Instances", count: insts.length, color: "#7c3aed",
-          pill: "pill-rt", summary: `${instRun} Running · ${instStop} Stopped/Down · ${instWarn} Warning`,
+          pill: "pill-rt", summary: insts.length ? `${instRun} Running · ${instStop} Stopped/Down${instWarn ? ` · ${instWarn} Warning` : ""}` : "No compute instances",
           statusBadges: [
             { text: `${instRun} Running`, cls: "status-pill status-enabled" },
             { text: `${instStop} Down/Stopped`, cls: "status-pill status-error" },
@@ -3928,20 +3946,31 @@
         {
           id: "Storage", label: "Storage Resources", page: "Storage", count: stTotal, color: "#d97706",
           pill: "pill-sec", summary: stParts.join(" · ") || "No storage resources",
-          statusBadges: stParts.slice(0, 3).map(p => ({ text: p, cls: "color-pill pill-sec" }))
+          statusBadges: stParts.length ? stParts.slice(0, 3).map(p => ({ text: p, cls: "color-pill pill-sec" })) : [{ text: "0 Resources", cls: "color-pill pill-neutral" }]
         },
         {
           id: "Load Balancing", label: "Load Balancers", page: "Load Balancing", count: lbs, color: "#0d9488",
-          pill: "pill-subnet", summary: `${(lbData.load_balancers || []).length} LB · ${(lbData.network_load_balancers || []).length} NLB`,
-          statusBadges: [{ text: `${lbs} Active`, cls: "color-pill pill-subnet" }]
+          pill: "pill-subnet", summary: `${albList.length} ALB · ${nlbList.length} NLB`,
+          statusBadges: [{ text: `${albList.length} ALB`, cls: "color-pill pill-subnet" }, { text: `${nlbList.length} NLB`, cls: "color-pill pill-neutral" }]
         },
         {
-          id: "Customer Connectivity", label: "Customer Connectivity", page: "Customer Connectivity", count: ccTotal, color: "#db2777",
-          pill: "pill-nsg", summary: `${ipsecs.length} IPSec · ${vcs.length} FastConnect · ${cpes.length} CPE`,
+          id: "IPSec", label: "IPSec Connections", page: "Customer Connectivity", count: ipsecs.length, color: "#db2777",
+          pill: "pill-nsg", summary: ipsecs.length ? `${ipUp} Up · ${ipPartial} Partially Up · ${ipDown} Down` : "No IPSec connections",
           statusBadges: [
-            { text: `${ipsecs.length} IPSec`, cls: "color-pill pill-nsg" },
-            { text: `${cpes.length} CPE`, cls: "color-pill pill-neutral" }
+            ...(ipUp > 0 || ipsecs.length === 0 ? [{ text: `${ipUp} Up`, cls: "status-pill status-enabled" }] : []),
+            ...(ipPartial > 0 ? [{ text: `${ipPartial} Partially Up`, cls: "status-pill status-warning" }] : []),
+            ...(ipDown > 0 ? [{ text: `${ipDown} Down`, cls: "status-pill status-error" }] : [])
           ]
+        },
+        {
+          id: "FastConnect", label: "FastConnect", page: "Customer Connectivity", count: vcs.length, color: "#6366f1",
+          pill: "pill-comp", summary: `${vcs.length} Virtual Circuit(s)`,
+          statusBadges: [{ text: `${vcs.length} Circuit(s)`, cls: "color-pill pill-comp" }]
+        },
+        {
+          id: "CPE", label: "CPE Devices", page: "Customer Connectivity", count: cpes.length, color: "#8b5cf6",
+          pill: "pill-rt", summary: `${cpes.length} CPE Device(s)`,
+          statusBadges: [{ text: `${cpes.length} Configured`, cls: "color-pill pill-rt" }]
         },
         {
           id: "SNMP", label: "SNMP Monitor", page: "SNMP", count: snmpTargets.length, color: "#16a34a",
@@ -3954,11 +3983,14 @@
         },
         {
           id: "Firewalls", label: "Firewalls", page: "Firewalls", count: fws.length, color: "#ea580c",
-          pill: "pill-gw", summary: `${fws.length} Firewall(s) Onboarded`,
-          statusBadges: [{ text: `${fws.length} Onboarded`, cls: "color-pill pill-gw" }]
+          pill: "pill-gw", summary: fws.length ? `${fwUp} Live · ${fwDown} Down` : "No firewalls onboarded",
+          statusBadges: [
+            { text: `${fwUp} Live`, cls: "status-pill status-enabled" },
+            { text: `${fwDown} Down`, cls: "status-pill status-error" }
+          ]
         }
       ];
-      return raw.filter(r => r.count > 0);
+      return raw;
     }
 
     function renderDashDetailHtml(item) {
@@ -4084,6 +4116,61 @@
           { k: "Buckets", list: storageData.buckets || [] }
         ].filter(x => x.list.length > 0);
         bodyHtml = `<div class="line-kv-list">${stParts.map(p => `<div class="line-kv-row"><span class="line-kv-label">${escapeHtml(p.k)}</span><span class="line-kv-val">${p.list.length} item(s)</span></div>`).join("")}</div>`;
+      } else if (item.id === "Load Balancing") {
+        const albs = lbData.load_balancers || [];
+        const nlbs = lbData.network_load_balancers || [];
+        const allLbs = [
+          ...albs.map(l => ({ name: l.display_name, type: "ALB", ips: (l.ip_addresses || []).join(", "), state: l.lifecycle_state })),
+          ...nlbs.map(l => ({ name: l.display_name, type: "NLB", ips: (l.ip_addresses || []).join(", "), state: l.lifecycle_state }))
+        ];
+        bodyHtml = allLbs.length ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Load Balancer</th><th>Type</th><th>IP Addresses</th><th>State</th></tr></thead>
+            <tbody>${allLbs.map(l => `<tr><td>${escapeHtml(l.name || "-")}</td><td><span class="color-pill pill-subnet">${l.type}</span></td><td>${escapeHtml(l.ips || "-")}</td><td><span class="status-pill status-enabled">${escapeHtml(l.state || "-")}</span></td></tr>`).join("")}</tbody>
+          </table></div>
+        ` : `<div style="font-size:13px;color:var(--text-muted);">No load balancers configured.</div>`;
+      } else if (item.id === "IPSec") {
+        const ipsecs = ccData.ipsec_connections || [];
+        bodyHtml = ipsecs.length ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>IPSec Connection</th><th>CPE / DRG</th><th>Tunnels</th><th>Status</th></tr></thead>
+            <tbody>${ipsecs.map(x => {
+              const tuns = x.tunnels || [];
+              const upT = tuns.filter(t => String(t.status || "").toUpperCase() === "UP").length;
+              const lc = String(x.lifecycle_state || "").toUpperCase();
+              let stText = "DOWN", stCls = "status-error";
+              if (lc === "AVAILABLE") {
+                if (tuns.length === 0 || upT === tuns.length) { stText = "UP"; stCls = "status-enabled"; }
+                else if (upT > 0) { stText = `PARTIALLY UP (${upT}/${tuns.length})`; stCls = "status-warning"; }
+              }
+              return `<tr><td>${escapeHtml(x.display_name || "-")}</td><td>${escapeHtml(x.cpe_ip_address || x.drg_name || "-")}</td><td>${upT}/${tuns.length} UP</td><td><span class="status-pill ${stCls}">${escapeHtml(stText)}</span></td></tr>`;
+            }).join("")}</tbody>
+          </table></div>
+        ` : `<div style="font-size:13px;color:var(--text-muted);">No IPSec connections configured.</div>`;
+      } else if (item.id === "FastConnect") {
+        const vcs = ccData.virtual_circuits || [];
+        bodyHtml = vcs.length ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Virtual Circuit</th><th>Bandwidth</th><th>State</th></tr></thead>
+            <tbody>${vcs.map(x => `<tr><td>${escapeHtml(x.display_name || "-")}</td><td>${escapeHtml(x.bandwidth_shape_name || "-")}</td><td><span class="status-pill status-enabled">${escapeHtml(x.lifecycle_state || "-")}</span></td></tr>`).join("")}</tbody>
+          </table></div>
+        ` : `<div style="font-size:13px;color:var(--text-muted);">No FastConnect virtual circuits configured.</div>`;
+      } else if (item.id === "CPE") {
+        const cpes = ccData.cpes || [];
+        bodyHtml = cpes.length ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>CPE Name</th><th>IP Address</th><th>Vendor / Shape</th></tr></thead>
+            <tbody>${cpes.map(x => `<tr><td>${escapeHtml(x.display_name || "-")}</td><td>${escapeHtml(x.ip_address || "-")}</td><td>${escapeHtml(x.cpe_device_shape_name || "Configured")}</td></tr>`).join("")}</tbody>
+          </table></div>
+        ` : `<div style="font-size:13px;color:var(--text-muted);">No CPE devices configured.</div>`;
+      } else if (item.id === "Firewalls") {
+        const fws = (typeof fwDevices !== "undefined" ? fwDevices : []) || [];
+        bodyHtml = fws.length ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Firewall</th><th>Host / IP</th><th>Vendor</th><th>Status</th></tr></thead>
+            <tbody>${fws.map(f => `<tr><td>${escapeHtml(f.name || f.host || "-")}</td><td>${escapeHtml(f.host || "-")}</td><td>${escapeHtml(f.vendor || "FortiGate")}</td><td><span class="status-pill ${["online","healthy"].includes(String(f.status||"").toLowerCase()) ? "status-enabled" : "status-error"}">${escapeHtml(f.status || "-")}</span></td></tr>`).join("")}</tbody>
+          </table></div>
+        ` : `<div style="font-size:13px;color:var(--text-muted);">No firewalls onboarded yet.</div>`;
       } else {
         bodyHtml = `<div style="font-size:13px;color:var(--text-muted);">${escapeHtml(item.summary)}</div>`;
       }
@@ -4104,7 +4191,7 @@
       dashHoveredIdx = idx;
       const item = dashRotatorItems[idx];
       if (!item) return;
-      document.querySelectorAll(".dash-rotator-seg").forEach((el, i) => el.classList.toggle("active", i === idx));
+      document.querySelectorAll(".dash-rotator-seg").forEach(el => el.classList.toggle("active", Number(el.getAttribute("data-idx")) === idx));
       document.querySelectorAll(".dash-legend-row").forEach((el, i) => el.classList.toggle("active", i === idx));
       const orbit = document.getElementById("dashRotatorOrbit");
       if (orbit && item.midDeg !== undefined) {
@@ -4125,7 +4212,7 @@
 
     function dashRotatorLeave() {
       dashHoveredIdx = -1;
-      document.querySelectorAll(".dash-rotator-seg").forEach((el, i) => el.classList.toggle("active", i === dashPinnedIdx));
+      document.querySelectorAll(".dash-rotator-seg").forEach(el => el.classList.toggle("active", Number(el.getAttribute("data-idx")) === dashPinnedIdx));
       document.querySelectorAll(".dash-legend-row").forEach((el, i) => el.classList.toggle("active", i === dashPinnedIdx));
       if (dashPinnedIdx >= 0 && dashRotatorItems[dashPinnedIdx]) {
         dashRotatorHover(dashPinnedIdx);
@@ -4230,15 +4317,15 @@
         return { ...it, pct, dashLen, rotDeg, midDeg };
       });
 
-      const segsSvg = dashRotatorItems.map((it, idx) => `
+      const segsSvg = dashRotatorItems.map((it, idx) => it.count > 0 ? `
         <g transform="rotate(${it.rotDeg} ${cx} ${cy})">
-          <circle class="dash-rotator-seg ${idx === dashPinnedIdx ? "active" : ""}" cx="${cx}" cy="${cy}" r="${r}" fill="none"
+          <circle class="dash-rotator-seg ${idx === dashPinnedIdx ? "active" : ""}" data-idx="${idx}" cx="${cx}" cy="${cy}" r="${r}" fill="none"
             stroke="${it.color}" stroke-width="26"
             stroke-dasharray="${it.dashLen} ${circ}"
             onmouseenter="selectDashCategory(${idx})"
             onclick="selectDashCategory(${idx})" />
         </g>
-      `).join("");
+      ` : "").join("");
 
       const legendHtml = dashRotatorItems.map((it, idx) => `
         <div class="dash-legend-row ${idx === dashPinnedIdx ? "active" : ""}" onmouseenter="selectDashCategory(${idx})" onclick="selectDashCategory(${idx})">
@@ -4421,8 +4508,8 @@
                 <div style="font-size:15.5px;color:var(--text-primary);">Dynamic Resource Breakdown &amp; Live Inspector</div>
                 <span class="sync-chip"><span class="dot-indicator" style="background:#10b981;"></span>Live Dynamic View</span>
               </div>
-              <div style="display:grid;grid-template-columns:minmax(220px, 290px) 1fr;gap:12px;align-items:start;">
-                <div style="display:flex;flex-direction:column;gap:7px;">
+              <div style="display:flex;flex-direction:column;gap:12px;">
+                <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(215px, 1fr));gap:8px;">
                   ${legendHtml || `<div class="empty-state">No active resources found.</div>`}
                 </div>
                 <div id="dashRotDetailBox" class="fw-subcard" style="padding:12px 14px;overflow-x:auto;">
@@ -4629,22 +4716,350 @@
       return { cols, rows };
     }
 
-    function downloadLiveReportCsv() {
-      const { cols, rows } = buildSelectedReportDataset();
-      const allRows = [cols, ...rows];
-      const csv = allRows.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
+    let repTopTab = sessionStorage.getItem("nmon_rep_tab") || "manual";
+    let repSelectedComps = new Set(["ALL"]);
+    let costingData = { sync_info: {}, window: "daily", windows: {}, currency: "SGD", total_cost: 0, total_cost_inr: null, services: [], resources: [] };
+    let costingCustomData = null;
+    let costingWindow = sessionStorage.getItem("nmon_cost_win") || "daily";
+    let costingCustomStart = sessionStorage.getItem("nmon_cost_cs") || "";
+    let costingCustomEnd = sessionStorage.getItem("nmon_cost_ce") || "";
+    let costingServiceFilter = "ALL";
+    let costingSearch = "";
+    let costingSyncing = false;
+
+    function getActiveCostingSlice() {
+      if (costingWindow === "custom" && costingCustomData) return costingCustomData;
+      const wmap = costingData.windows || {};
+      if (wmap[costingWindow]) return { sync_info: costingData.sync_info || {}, window: costingWindow, ...wmap[costingWindow] };
+      return costingData;
+    }
+
+    function updateCostAnalysisDynamicOnly() {
+      const box = document.getElementById("costAnalysisDynamicBody");
+      if (!box || typeof window.__buildCostAnalysisDynamicHtml !== "function") return false;
+      box.innerHTML = window.__buildCostAnalysisDynamicHtml();
+      return true;
+    }
+
+    function fmtCostDual(sgdVal, inrVal, cur = "SGD") {
+      const s = Number(sgdVal || 0);
+      const fx = Number((costingData.sync_info || {}).fx_sgd_to_inr || 0);
+      const inr = inrVal != null ? Number(inrVal) : (fx > 0 ? s * fx : null);
+      const sTxt = `${cur} ${s.toFixed(s > 0 && s < 0.01 ? 4 : 2)}`;
+      if (inr != null && !isNaN(inr)) {
+        return `${sTxt} / ₹${inr.toFixed(2)}`;
+      }
+      return sTxt;
+    }
+
+    async function fetchCostingData(reRender = true) {
+      try {
+        const res = await fetch(`${API_BASE}/costing?window=${encodeURIComponent(costingWindow === "custom" ? "daily" : costingWindow)}`);
+        if (res.ok) costingData = await res.json();
+      } catch (e) {}
+      if (reRender && currentPage === "Reports" && repTopTab === "costing") {
+        if (!updateCostAnalysisDynamicOnly()) renderPage(false);
+      }
+    }
+
+    async function syncCostingNow() {
+      if (costingSyncing) return;
+      costingSyncing = true;
+      if (!updateCostAnalysisDynamicOnly()) renderPage(false);
+      try {
+        const res = await fetch(`${API_BASE}/costing/sync?window=${encodeURIComponent(costingWindow === "custom" ? "daily" : costingWindow)}`, { method: "POST" });
+        const d = await res.json().catch(() => ({}));
+        if (res.ok) {
+          costingData = d;
+          showFwToast("Synced OCI Cost Analysis data");
+        } else {
+          showFwToast(d.detail || "Costing sync limit reached (2 per hour)");
+        }
+      } catch (e) {
+        showFwToast("OCI Cost Analysis sync error");
+      } finally {
+        costingSyncing = false;
+        if (currentPage === "Reports" && repTopTab === "costing") {
+          if (!updateCostAnalysisDynamicOnly()) renderPage(false);
+        }
+      }
+    }
+
+    async function applyCustomCostingRange() {
+      if (!costingCustomStart || !costingCustomEnd) {
+        showFwToast("Select both Start and End Date/Time (IST)");
+        return;
+      }
+      costingSyncing = true;
+      if (!updateCostAnalysisDynamicOnly()) renderPage(false);
+      try {
+        const res = await fetch(`${API_BASE}/costing/custom?start_ist=${encodeURIComponent(costingCustomStart)}&end_ist=${encodeURIComponent(costingCustomEnd)}`);
+        if (res.ok) {
+          costingCustomData = await res.json();
+          showFwToast("Loaded custom IST range from OCI");
+        } else {
+          const err = await res.json().catch(() => ({}));
+          showFwToast(err.detail || "Custom range query failed");
+        }
+      } catch (e) {
+        showFwToast("Custom range query error");
+      } finally {
+        costingSyncing = false;
+        if (currentPage === "Reports" && repTopTab === "costing") {
+          if (!updateCostAnalysisDynamicOnly()) renderPage(false);
+        }
+      }
+    }
+
+    function setCostingWindow(win) {
+      costingWindow = win;
+      sessionStorage.setItem("nmon_cost_win", win);
+      if (win === "custom") {
+        if (!costingCustomStart || !costingCustomEnd) {
+          const nowIst = new Date(Date.now() + 5.5 * 3600000);
+          const pad = n => String(n).padStart(2, "0");
+          const fmt = d => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+          const prev = new Date(nowIst.getTime() - 24 * 3600000);
+          costingCustomStart = fmt(prev);
+          costingCustomEnd = fmt(nowIst);
+          sessionStorage.setItem("nmon_cost_cs", costingCustomStart);
+          sessionStorage.setItem("nmon_cost_ce", costingCustomEnd);
+        }
+      }
+      if (!updateCostAnalysisDynamicOnly()) renderPage(false);
+    }
+
+    function downloadCostingCsv() {
+      const slice = getActiveCostingSlice();
+      const cur = slice.currency || "SGD";
+      const fx = Number((costingData.sync_info || {}).fx_sgd_to_inr || 0);
+      const rows = (slice.resources || []).filter(r => {
+        if (costingServiceFilter !== "ALL" && r.service !== costingServiceFilter) return false;
+        const q = costingSearch.trim().toLowerCase();
+        if (!q) return true;
+        return `${r.tenancy_name || ""} ${r.service} ${r.resource_name} ${r.resource_id} ${r.compartment} ${r.sku_name}`.toLowerCase().includes(q);
+      });
+      const all = [
+        ["Tenancy", "Service", "Resource Name", "Resource OCID", "Compartment", "SKU / Meter", "Usage Qty", `Daily Rate (${cur})`, "Daily Rate (INR)", `Weekly Rate (${cur})`, "Weekly Rate (INR)", `Total Cost (${cur})`, "Total Cost (INR)"],
+        ...rows.map(r => [
+          r.tenancy_name || "-", r.service, r.resource_name, r.resource_id, r.compartment, r.sku_name, r.quantity,
+          r.daily_rate ?? r.cost, r.daily_rate_inr ?? (fx ? ((r.daily_rate ?? r.cost) * fx).toFixed(2) : ""),
+          r.weekly_rate ?? ((r.daily_rate ?? r.cost) * 7), r.weekly_rate_inr ?? (fx ? ((r.weekly_rate ?? 0) * fx).toFixed(2) : ""),
+          r.cost, r.cost_inr ?? (fx ? (r.cost * fx).toFixed(2) : "")
+        ])
+      ];
+      const csv = all.map(r => r.map(c => `"${String(c ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
       const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = `nmonitor-${repModule.toLowerCase()}-${repComponent.toLowerCase()}-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.download = `nmonitor-cost-analysis-${costingWindow}-${new Date().toISOString().slice(0, 10)}.csv`;
       a.click();
-      showFwToast("Downloaded CSV report");
+      showFwToast("Downloaded Cost Analysis CSV (SGD & INR)");
+    }
+
+    function setReportTopTab(tab) {
+      repTopTab = tab;
+      sessionStorage.setItem("nmon_rep_tab", tab);
+      if (tab === "costing") fetchCostingData(true);
+      renderPage(false);
+    }
+
+    function toggleReportCompCheckbox(compId) {
+      const cat = getReportCatalog()[repModule];
+      const allIds = (cat ? cat.components : []).filter(c => c.id !== "ALL").map(c => c.id);
+      if (compId === "ALL") {
+        if (repSelectedComps.has("ALL")) {
+          repSelectedComps.clear();
+        } else {
+          repSelectedComps = new Set(["ALL", ...allIds]);
+        }
+      } else {
+        repSelectedComps.delete("ALL");
+        if (repSelectedComps.has(compId)) repSelectedComps.delete(compId);
+        else repSelectedComps.add(compId);
+        if (allIds.length > 0 && allIds.every(id => repSelectedComps.has(id))) {
+          repSelectedComps.add("ALL");
+        }
+      }
+      renderPage(false);
+    }
+
+    function clearReportComps() {
+      repSelectedComps.clear();
+      repViewVisible = false;
+      renderPage(false);
+    }
+
+    function buildDetailedReportSections() {
+      const cat = getReportCatalog()[repModule];
+      const allIds = (cat ? cat.components : []).filter(c => c.id !== "ALL").map(c => c.id);
+      const activeIds = repSelectedComps.has("ALL") ? allIds : allIds.filter(id => repSelectedComps.has(id));
+      const vcnFilterFn = x => repVcnFilter === "ALL" || x.vcn_id === repVcnFilter || x.id === repVcnFilter;
+      const sections = [];
+
+      if (repModule === "Networking") {
+        const vcns = (networkData.vcns || []).filter(vcnFilterFn);
+        const subnets = (networkData.subnets || []).filter(vcnFilterFn);
+        const rts = (networkData.route_tables || []).filter(vcnFilterFn);
+        const sls = (networkData.security_lists || []).filter(vcnFilterFn);
+        const srules = (networkData.security_rules || []).filter(vcnFilterFn);
+        const nsgs = (networkData.nsgs || []).filter(vcnFilterFn);
+        const gws = (networkData.gateways || []).filter(vcnFilterFn);
+
+        if (activeIds.includes("vcns")) {
+          sections.push({
+            title: "VCNs",
+            cols: ["VCN Name", "CIDR Blocks", "DNS Label", "Domain Name", "Compartment", "Region", "State"],
+            rows: vcns.map(v => [v.display_name || "-", (v.cidr_blocks || [v.cidr_block]).filter(Boolean).join(", ") || "-", v.dns_label || "-", v.vcn_domain_name || "-", v.compartment_name || "-", v.region || "-", v.lifecycle_state || "-"])
+          });
+        }
+        if (activeIds.includes("subnets")) {
+          sections.push({
+            title: "Subnets",
+            cols: ["Subnet Name", "VCN", "CIDR Block", "Access", "Availability Domain", "State"],
+            rows: subnets.map(s => [s.display_name || "-", s.vcn_name || "-", s.cidr_block || "-", s.subnet_access || (s.prohibit_public_ip_on_vnic ? "Private" : "Public"), s.availability_domain || "Regional", s.lifecycle_state || "-"])
+          });
+        }
+        if (activeIds.includes("route_tables")) {
+          const rtRows = [];
+          rts.forEach(rt => {
+            const rr = rt.route_rules || [];
+            if (rr.length === 0) {
+              rtRows.push([rt.display_name || "-", rt.vcn_name || "-", "-", "-", "No route rules", rt.lifecycle_state || "-"]);
+            } else {
+              rr.forEach(r => rtRows.push([
+                rt.display_name || "-",
+                rt.vcn_name || "-",
+                r.destination || r.cidr_block || "-",
+                r.destination_type || "-",
+                r.network_entity_name || r.network_entity_id || "-",
+                r.description || rt.lifecycle_state || "-"
+              ]));
+            }
+          });
+          sections.push({
+            title: "Route Tables & Rules",
+            cols: ["Route Table", "VCN", "Destination", "Dest Type", "Target Gateway / Entity", "Description / State"],
+            rows: rtRows
+          });
+        }
+        if (activeIds.includes("security_lists") || activeIds.includes("security_rules")) {
+          const slRows = [];
+          const fmtRule = (slName, vcnName, dir, r) => {
+            const tcp = r.tcp_options || {};
+            const udp = r.udp_options || {};
+            const dst = tcp.destination_port_range || udp.destination_port_range || {};
+            const ports = r.port_range || r.ports || (dst.min ? (dst.max && dst.max !== dst.min ? `${dst.min}-${dst.max}` : String(dst.min)) : "All");
+            return [
+              slName,
+              vcnName,
+              dir,
+              r.protocol_name || r.protocol || "All",
+              r.source || r.destination || "-",
+              ports,
+              r.is_stateless ? "Stateless" : "Stateful",
+              r.description || "-"
+            ];
+          };
+          sls.forEach(sl => {
+            const ing = sl.ingress_rules || sl.ingress_security_rules || [];
+            const egr = sl.egress_rules || sl.egress_security_rules || [];
+            ing.forEach(r => slRows.push(fmtRule(sl.display_name || "-", sl.vcn_name || "-", "INGRESS", r)));
+            egr.forEach(r => slRows.push(fmtRule(sl.display_name || "-", sl.vcn_name || "-", "EGRESS", r)));
+            if (!ing.length && !egr.length) {
+              slRows.push([sl.display_name || "-", sl.vcn_name || "-", "-", "-", "No rules", "-", "-", "-"]);
+            }
+          });
+          if (slRows.length === 0 && srules.length > 0) {
+            srules.forEach(r => slRows.push([r.security_list_name || "-", r.vcn_name || "-", r.direction || "-", r.protocol_name || r.protocol || "All", r.source || r.destination || "-", r.port_range || "All", r.is_stateless ? "Stateless" : "Stateful", r.description || "-"]));
+          }
+          sections.push({
+            title: "Security Lists & Security Rules (Ingress + Egress)",
+            cols: ["Security List", "VCN", "Direction", "Protocol", "Source / Destination", "Ports", "Statefulness", "Description"],
+            rows: slRows
+          });
+        }
+        if (activeIds.includes("nsgs")) {
+          const nsgRows = [];
+          nsgs.forEach(n => {
+            const rules = n.rules || [];
+            const vnics = (n.attached_vnics || []).map(v => typeof v === "object" ? (v.instance_name || v.hostname_label || v.private_ip || v.display_name || "VNIC") : String(v)).join(", ") || "None";
+            if (rules.length === 0) {
+              nsgRows.push([n.display_name || "-", n.vcn_name || "-", "-", "-", "No rules", "-", vnics]);
+            } else {
+              rules.forEach(r => {
+                const tcp = r.tcp_options || {};
+                const udp = r.udp_options || {};
+                const dst = tcp.destination_port_range || udp.destination_port_range || {};
+                const ports = r.port_range || r.ports || (dst.min ? (dst.max && dst.max !== dst.min ? `${dst.min}-${dst.max}` : String(dst.min)) : "All");
+                nsgRows.push([
+                  n.display_name || "-",
+                  n.vcn_name || "-",
+                  r.direction || "-",
+                  r.protocol_name || r.protocol || "All",
+                  r.source || r.destination || "-",
+                  ports,
+                  vnics
+                ]);
+              });
+            }
+          });
+          sections.push({
+            title: "Network Security Groups (NSGs), Rules & Attached VNICs",
+            cols: ["NSG Name", "VCN", "Direction", "Protocol", "Source / Destination", "Ports", "Attached VNICs"],
+            rows: nsgRows
+          });
+        }
+        if (activeIds.includes("gateways")) {
+          sections.push({
+            title: "Gateways (IGW / NAT / SGW / DRG / LPG)",
+            cols: ["Gateway Name", "Type", "VCN", "Enabled / Traffic", "NAT IP / Services", "State"],
+            rows: gws.map(g => [
+              g.display_name || "-",
+              g.gateway_type || g.type || "-",
+              g.vcn_name || "-",
+              g.is_enabled === false ? "Disabled" : (g.block_traffic ? "Blocked" : "Enabled"),
+              g.nat_ip || ((g.services || []).map(s => s.service_name || s).join(", ")) || "-",
+              g.lifecycle_state || "-"
+            ])
+          });
+        }
+      } else {
+        const prevComp = repComponent;
+        activeIds.forEach(cid => {
+          repComponent = cid;
+          const ds = buildSelectedReportDataset();
+          const compObj = (cat ? cat.components : []).find(c => c.id === cid);
+          sections.push({ title: compObj ? compObj.label : cid, cols: ds.cols, rows: ds.rows });
+        });
+        repComponent = prevComp;
+      }
+      return sections;
+    }
+
+    function downloadLiveReportCsv() {
+      const sections = buildDetailedReportSections();
+      const lines = [];
+      sections.forEach(sec => {
+        lines.push(`"${String(sec.title).replace(/"/g, '""')}"`);
+        lines.push(sec.cols.map(c => `"${String(c).replace(/"/g, '""')}"`).join(","));
+        sec.rows.forEach(r => lines.push(r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(",")));
+        lines.push("");
+      });
+      const csv = lines.join("\n");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `nmonitor-manual-${repModule.toLowerCase()}-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      showFwToast("Downloaded manual report CSV (from local UI data)");
     }
 
     function selectReportModule(modKey) {
       repModule = modKey;
       repComponent = "ALL";
       repVcnFilter = "ALL";
+      repSelectedComps = new Set(["ALL"]);
       repViewVisible = false;
       sessionStorage.setItem("nmon_rep_mod", modKey);
       sessionStorage.setItem("nmon_rep_comp", "ALL");
@@ -4658,10 +5073,294 @@
     }
 
     function renderReportsModule(container, stageClass) {
+      const catalog = getReportCatalog();
+      const modKeys = Object.keys(catalog);
+      const curCat = catalog[repModule] || catalog.Networking;
+      const comps = curCat.components || [];
+      const vcns = networkData.vcns || [];
+
+      const topTabs = `
+        <div class="inner-tabs" style="margin-bottom:12px;">
+          <button type="button" class="inner-tab ${repTopTab === "manual" ? "active" : ""}" onclick="setReportTopTab('manual')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+            Manual Reports
+          </button>
+          <button type="button" class="inner-tab ${repTopTab === "scheduled" ? "active" : ""}" onclick="setReportTopTab('scheduled')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            Scheduled Reports
+          </button>
+          <button type="button" class="inner-tab ${repTopTab === "costing" ? "active" : ""}" onclick="setReportTopTab('costing')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+            Cost Analysis
+          </button>
+        </div>
+      `;
+
+      const buildCostAnalysisKpisAndTableHtml = () => {
+        const slice = getActiveCostingSlice();
+        const si = costingData.sync_info || slice.sync_info || {};
+        const cur = slice.currency || "SGD";
+        const fx = Number(si.fx_sgd_to_inr || 0);
+        const svcs = slice.services || [];
+        const allRes = slice.resources || [];
+        const q = costingSearch.trim().toLowerCase();
+        const filteredRes = allRes.filter(r => {
+          if (costingServiceFilter !== "ALL" && r.service !== costingServiceFilter) return false;
+          if (!q) return true;
+          return `${r.tenancy_name || ""} ${r.service} ${r.resource_name} ${r.resource_id} ${r.compartment} ${r.sku_name}`.toLowerCase().includes(q);
+        });
+        const filteredCost = filteredRes.reduce((acc, r) => acc + (Number(r.cost) || 0), 0);
+        const filteredInr = filteredRes.reduce((acc, r) => acc + (Number(r.cost_inr) || (fx > 0 ? (Number(r.cost) || 0) * fx : 0)), 0);
+        const topSvc = svcs[0];
+        const svcPalette = ["#0284c7", "#7c3aed", "#d97706", "#0d9488", "#db2777", "#16a34a", "#6366f1", "#ea580c"];
+        const winTitle = costingWindow === "daily" ? "Per Day" : (costingWindow === "weekly" ? "Weekly (7d)" : (costingWindow === "mtd" ? "Month-to-Date" : (costingWindow === "custom" ? "Custom IST Range" : "Last 30 Days")));
+        const cred = si.credits || {};
+        const tenancies = si.tenancies || [];
+        const tenancyTxt = tenancies.map(t => `${t.name} (${t.home_region})`).join(", ") || "Configured OCI Tenancy";
+        const remSync = si.manual_sync_remaining ?? 2;
+
+        return `
+          ${si.last_error ? `<div class="alert-error"><span>OCI Usage API Notice: ${escapeHtml(si.last_error)}</span></div>` : ""}
+          <div class="fw-kpi-grid" style="grid-template-columns:repeat(4,minmax(0,1fr));">
+            <div class="fw-kpi-card" style="padding:14px 16px;">
+              <div>
+                <div class="lb-kpi-label">Total Cost (${winTitle})</div>
+                <div class="lb-kpi-value" style="font-size:18px;">${escapeHtml(fmtCostDual(slice.total_cost, slice.total_cost_inr, cur))}</div>
+              </div>
+              <span class="color-pill pill-vcn">${escapeHtml(slice.time_start || "-")} → ${escapeHtml(slice.time_end || "-")}</span>
+            </div>
+            <div class="fw-kpi-card" style="padding:14px 16px;">
+              <div>
+                <div class="lb-kpi-label">Daily Avg / Weekly Est.</div>
+                <div class="lb-kpi-value" style="font-size:15.5px;">${escapeHtml(fmtCostDual(slice.daily_avg_cost, slice.daily_avg_inr, cur))}/day</div>
+              </div>
+              <span class="color-pill pill-rt">Wk: ${escapeHtml(fmtCostDual(slice.weekly_est_cost, slice.weekly_est_inr, cur))}</span>
+            </div>
+            <div class="fw-kpi-card" style="padding:14px 16px;">
+              <div>
+                <div class="lb-kpi-label">Credits (Total / Used / Free)</div>
+                <div class="lb-kpi-value" style="font-size:14.5px;">${escapeHtml(fmtCostDual(cred.total || 0, cred.total_inr, cred.currency || cur))}</div>
+                <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">Used: ${escapeHtml(fmtCostDual(cred.used || 0, cred.used_inr, cred.currency || cur))} · Free: ${escapeHtml(fmtCostDual(cred.free || 0, cred.free_inr, cred.currency || cur))}</div>
+              </div>
+              <span class="color-pill pill-neutral" style="font-size:11px;">${escapeHtml(cred.note || "PAYG")}</span>
+            </div>
+            <div class="fw-kpi-card" style="padding:14px 16px;">
+              <div>
+                <div class="lb-kpi-label">Tenancy · 6h Sync (IST)</div>
+                <div class="lb-kpi-value" style="font-size:14.5px;">${escapeHtml(tenancyTxt)}</div>
+                <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">Last: ${escapeHtml(si.last_sync_at || "Pending")}</div>
+              </div>
+              <span class="status-pill status-enabled">${fx > 0 ? `1 ${cur} = ₹${fx.toFixed(2)} INR` : "FX Pending"}</span>
+            </div>
+          </div>
+
+          <div class="fw-panel-card" style="padding:16px 18px;display:flex;flex-direction:column;gap:12px;">
+            <div class="mon-cat-bar">
+              <button type="button" class="mon-cat-tab ${costingServiceFilter === "ALL" ? "active" : ""}" onclick="costingServiceFilter='ALL'; updateCostAnalysisDynamicOnly();">
+                <span class="mon-cat-dot" style="background:#0284c7;"></span>
+                <span>All Services</span>
+                <span class="color-pill pill-neutral" style="font-size:11.5px;">${escapeHtml(fmtCostDual(slice.total_cost, slice.total_cost_inr, cur))}</span>
+              </button>
+              ${svcs.map((s, idx) => `
+                <button type="button" class="mon-cat-tab ${costingServiceFilter === s.service ? "active" : ""}" onclick="costingServiceFilter='${escapeAttr(s.service)}'; updateCostAnalysisDynamicOnly();">
+                  <span class="mon-cat-dot" style="background:${svcPalette[idx % svcPalette.length]};"></span>
+                  <span>${escapeHtml(s.service)}</span>
+                  <span class="color-pill pill-neutral" style="font-size:11.5px;">${escapeHtml(fmtCostDual(s.cost, s.cost_inr, cur))}</span>
+                </button>
+              `).join("")}
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding-top:6px;border-top:1px solid var(--border-color);">
+              <span class="color-pill pill-vcn">Showing ${filteredRes.length} Row(s) · ${escapeHtml(cur)} ${filteredCost.toFixed(2)}${fx > 0 ? ` / ₹${filteredInr.toFixed(2)}` : ""} · Top: ${escapeHtml(topSvc ? topSvc.service : "-")}</span>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div class="snmp-win-bar">
+                  <button type="button" class="snmp-win-btn ${costingWindow === "daily" ? "active" : ""}" onclick="setCostingWindow('daily')">Per Day</button>
+                  <button type="button" class="snmp-win-btn ${costingWindow === "weekly" ? "active" : ""}" onclick="setCostingWindow('weekly')">Weekly</button>
+                  <button type="button" class="snmp-win-btn ${costingWindow === "mtd" ? "active" : ""}" onclick="setCostingWindow('mtd')">Month-to-Date</button>
+                  <button type="button" class="snmp-win-btn ${costingWindow === "30d" ? "active" : ""}" onclick="setCostingWindow('30d')">30d</button>
+                  <button type="button" class="snmp-win-btn ${costingWindow === "custom" ? "active" : ""}" onclick="setCostingWindow('custom')">Custom Date &amp; Time</button>
+                </div>
+                <button type="button" class="btn-secondary" ${costingSyncing ? "disabled" : ""} title="Syncs OCI Cost Analysis only" onclick="syncCostingNow()">${costingSyncing ? "Syncing OCI..." : "Sync OCI Costing"}</button>
+                <button type="button" class="btn-primary" onclick="downloadCostingCsv()">Download CSV</button>
+              </div>
+            </div>
+
+            ${costingWindow === "custom" ? `
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:10px;background:var(--bg-subtle);border:1px solid var(--border-color);">
+                <span style="font-size:13px;color:var(--text-muted);">Start (IST):</span>
+                <input type="datetime-local" class="fw-input" style="width:auto;" value="${escapeAttr(costingCustomStart)}" onchange="costingCustomStart=this.value; sessionStorage.setItem('nmon_cost_cs', this.value);" />
+                <span style="font-size:13px;color:var(--text-muted);">End (IST):</span>
+                <input type="datetime-local" class="fw-input" style="width:auto;" value="${escapeAttr(costingCustomEnd)}" onchange="costingCustomEnd=this.value; sessionStorage.setItem('nmon_cost_ce', this.value);" />
+                <button type="button" class="btn-primary" ${costingSyncing ? "disabled" : ""} onclick="applyCustomCostingRange()">${costingSyncing ? "Querying OCI..." : "Apply Custom Range"}</button>
+              </div>
+            ` : ""}
+
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Tenancy</th>
+                    <th>Service</th>
+                    <th>Resource Name</th>
+                    <th>Resource OCID / ID</th>
+                    <th>SKU / Meter</th>
+                    <th>Per-Day Rate (SGD / INR)</th>
+                    <th>Weekly Rate (SGD / INR)</th>
+                    <th>Total Cost (SGD / INR)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${filteredRes.length === 0 ? `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:24px;">${allRes.length === 0 ? "No OCI costing rows cached yet. Click 'Sync OCI Costing' above to fetch real data." : "No costing rows match the current filter."}</td></tr>` : filteredRes.map(r => `
+                    <tr>
+                      <td><span class="color-pill pill-neutral">${escapeHtml(r.tenancy_name || "-")}</span></td>
+                      <td><span class="color-pill pill-vcn">${escapeHtml(r.service || "-")}</span></td>
+                      <td style="color:var(--text-primary);">${escapeHtml(r.resource_name || "-")}</td>
+                      <td>
+                        <div style="display:flex;align-items:center;gap:6px;max-width:250px;">
+                          <span style="color:var(--text-muted);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" title="${escapeAttr(r.resource_id || "")}">${escapeHtml(r.resource_id || "-")}</span>
+                          ${r.resource_id && r.resource_id !== "-" ? `<button type="button" class="btn-outline" style="padding:2px 5px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;" title="Copy OCID / ID" onclick="event.stopPropagation(); navigator.clipboard.writeText('${escapeAttr(r.resource_id)}'); showFwToast('Copied OCID');"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>` : ""}
+                        </div>
+                      </td>
+                      <td>${escapeHtml(r.sku_name || "-")}</td>
+                      <td style="white-space:nowrap;">${escapeHtml(fmtCostDual(r.daily_rate ?? r.cost, r.daily_rate_inr, r.currency || cur))}</td>
+                      <td style="white-space:nowrap;">${escapeHtml(fmtCostDual(r.weekly_rate ?? ((r.daily_rate ?? r.cost) * 7), r.weekly_rate_inr, r.currency || cur))}</td>
+                      <td style="color:var(--text-primary);white-space:nowrap;">${escapeHtml(fmtCostDual(r.cost, r.cost_inr, r.currency || cur))}</td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      };
+
+      window.__buildCostAnalysisDynamicHtml = buildCostAnalysisKpisAndTableHtml;
+
+      if (repTopTab === "costing") {
+        container.innerHTML = `
+          <div class="${stageClass}" style="display:flex;flex-direction:column;gap:14px;">
+            ${topTabs}
+            <div class="fw-panel-card" style="padding:12px 16px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+              <input type="text" id="costAnalysisSearchInput" class="fw-input" style="min-width:320px;flex:1;max-width:560px;" placeholder="Filter by Tenancy, Service, Resource Name, or exact OCID..." value="${escapeAttr(costingSearch)}" oninput="costingSearch = this.value; updateCostAnalysisDynamicOnly();" />
+              <span class="sync-chip"><span class="dot-indicator" style="background:#10b981;"></span>Cost Analysis · Instant Local Switching · 6h OCI Auto-Sync</span>
+            </div>
+            <div id="costAnalysisDynamicBody" style="display:flex;flex-direction:column;gap:14px;">
+              ${buildCostAnalysisKpisAndTableHtml()}
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      if (repTopTab === "scheduled") {
+        container.innerHTML = `
+          <div class="${stageClass}">
+            ${topTabs}
+            <div class="coming-soon-box">
+              <h3>Scheduled Reports — Coming Soon</h3>
+              <p>Automated daily, weekly, and monthly infrastructure email reports will appear here in an upcoming release.</p>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      const sections = repViewVisible ? buildDetailedReportSections() : [];
+      const totalRows = sections.reduce((acc, s) => acc + s.rows.length, 0);
+
       container.innerHTML = `
-        <div class="coming-soon-box ${stageClass}">
-          <h3>Reports — Coming Soon</h3>
-          <p>This module will display scheduled and on-demand infrastructure reports once enabled.</p>
+        <div class="${stageClass}" style="display:flex;flex-direction:column;gap:14px;">
+          ${topTabs}
+          <div class="fw-panel-card" style="padding:16px 18px;display:flex;flex-direction:column;gap:14px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+              <div>
+                <div style="font-size:15.5px;color:var(--text-primary);">Manual Infrastructure Report Builder</div>
+                <div style="font-size:13px;color:var(--text-muted);">Generates directly from already-loaded local UI data — zero OCI API calls.</div>
+              </div>
+              <span class="sync-chip"><span class="dot-indicator" style="background:#10b981;"></span>Local UI Cache · Instant Export</span>
+            </div>
+
+            <div>
+              <div style="font-size:13px;color:var(--text-muted);margin-bottom:6px;">1. Select Service</div>
+              <div class="mon-cat-bar">
+                ${modKeys.map(k => `
+                  <button type="button" class="mon-cat-tab ${repModule === k ? "active" : ""}" onclick="selectReportModule('${escapeAttr(k)}')">
+                    <span class="mon-cat-dot" style="background:${catalog[k].color};"></span>
+                    <span>${escapeHtml(catalog[k].label)}</span>
+                  </button>
+                `).join("")}
+              </div>
+            </div>
+
+            ${repModule === "Networking" ? `
+              <div>
+                <div style="font-size:13px;color:var(--text-muted);margin-bottom:6px;">2. Select VCN</div>
+                <div class="mon-cat-bar">
+                  <button type="button" class="mon-cat-tab ${repVcnFilter === "ALL" ? "active" : ""}" onclick="repVcnFilter='ALL'; renderPage(false);">All VCNs (${vcns.length})</button>
+                  ${vcns.map(v => `
+                    <button type="button" class="mon-cat-tab ${repVcnFilter === v.id ? "active" : ""}" onclick="repVcnFilter='${escapeAttr(v.id)}'; renderPage(false);">
+                      <span>${escapeHtml(v.display_name || v.id)}</span>
+                      <span class="color-pill pill-vcn" style="font-size:11.5px;">${escapeHtml((v.cidr_blocks || [v.cidr_block]).filter(Boolean).join(", ") || "-")}</span>
+                    </button>
+                  `).join("")}
+                </div>
+              </div>
+            ` : ""}
+
+            <div>
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+                <span style="font-size:13px;color:var(--text-muted);">${repModule === "Networking" ? "3." : "2."} Select Components to Include</span>
+                <div style="display:flex;gap:6px;">
+                  <button type="button" class="btn-secondary" style="padding:3px 10px;font-size:12.5px;" onclick="if (!repSelectedComps.has('ALL')) toggleReportCompCheckbox('ALL');">Select All</button>
+                  <button type="button" class="btn-secondary" style="padding:3px 10px;font-size:12.5px;" onclick="clearReportComps();">Clear</button>
+                </div>
+              </div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(215px, 1fr));gap:8px;">
+                ${comps.map(c => {
+                  const checked = repSelectedComps.has("ALL") || repSelectedComps.has(c.id);
+                  return `
+                    <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-radius:10px;border:1px solid ${checked ? "rgba(37,99,235,0.45)" : "var(--border-color)"};background:${checked ? "rgba(37,99,235,0.06)" : "var(--bg-surface)"};cursor:pointer;font-size:13.5px;">
+                      <span style="display:inline-flex;align-items:center;gap:8px;color:var(--text-primary);">
+                        <input type="checkbox" ${checked ? "checked" : ""} onchange="toggleReportCompCheckbox('${escapeAttr(c.id)}')" />
+                        <span>${escapeHtml(c.label)}</span>
+                      </span>
+                      <span class="color-pill pill-neutral" style="font-size:11.5px;">${c.count}</span>
+                    </label>
+                  `;
+                }).join("")}
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:flex-end;gap:10px;padding-top:6px;border-top:1px solid var(--border-color);flex-wrap:wrap;">
+              <button type="button" class="btn-secondary" ${repSelectedComps.size === 0 ? "disabled" : ""} onclick="repViewVisible = true; renderPage(false);">View Report</button>
+              <button type="button" class="btn-primary" ${repSelectedComps.size === 0 ? "disabled" : ""} onclick="downloadLiveReportCsv();">Download Report (CSV)</button>
+            </div>
+          </div>
+
+          ${repViewVisible ? `
+            <div class="fw-panel-card" style="padding:16px 18px;display:flex;flex-direction:column;gap:14px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+                <div style="font-size:15.5px;color:var(--text-primary);">${escapeHtml(curCat.label)} — Generated Report (${sections.length} Section(s) · ${totalRows} Row(s))</div>
+                <button type="button" class="btn-secondary" onclick="downloadLiveReportCsv();">Download CSV</button>
+              </div>
+              ${sections.length === 0 ? `<div class="empty-state">Select at least one component checkbox above and click View Report.</div>` : sections.map(sec => `
+                <div class="fw-subcard" style="padding:12px 14px;display:flex;flex-direction:column;gap:8px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;">
+                    <span style="font-size:14.5px;color:var(--vcn-accent);">${escapeHtml(sec.title)}</span>
+                    <span class="color-pill pill-vcn">${sec.rows.length} Row(s)</span>
+                  </div>
+                  <div class="table-wrap">
+                    <table>
+                      <thead><tr>${sec.cols.map(col => `<th>${escapeHtml(col)}</th>`).join("")}</tr></thead>
+                      <tbody>
+                        ${sec.rows.length === 0 ? `<tr><td colspan="${sec.cols.length}" style="color:var(--text-muted);">No items in this component.</td></tr>` : sec.rows.map(r => `<tr>${r.map(cell => `<td>${escapeHtml(String(cell ?? "-"))}</td>`).join("")}</tr>`).join("")}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+          ` : ""}
         </div>
       `;
     }
@@ -4713,6 +5412,14 @@
         return `<span class="status-pill status-warning">${escapeHtml(a)}</span>`;
       }
       return `<span class="status-pill status-enabled">${escapeHtml(a)}</span>`;
+    }
+
+    let monExpandedIds = new Set();
+
+    function toggleMonEventExpand(evId) {
+      if (monExpandedIds.has(evId)) monExpandedIds.delete(evId);
+      else monExpandedIds.add(evId);
+      if (currentPage === "Monitoring") renderPage(false);
     }
 
     function toggleMonActionDropdown(ev) {
@@ -4767,11 +5474,38 @@
         { sec: 2592000, label: "30d" }
       ];
 
+      const formatMonDetailsHtml = (detStr) => {
+        if (!detStr) return "";
+        const cleanTok = s => s.replace(/ocid1\.[a-z0-9._-]+\.([a-z0-9]{6,})/gi, (_, tail) => `...${tail.slice(-6)}`);
+        const parts = String(detStr).split(/\s*;\s*/).filter(Boolean);
+        const shown = parts.slice(0, 3).map(part => {
+          const t = cleanTok(part.trim());
+          if (t.startsWith("+ ")) {
+            return `<div style="display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:6px;background:rgba(16,185,129,0.10);color:#059669;font-size:12.5px;margin:2px 4px 2px 0;">${escapeHtml(t)}</div>`;
+          }
+          if (t.startsWith("- ")) {
+            return `<div style="display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:6px;background:rgba(239,68,68,0.10);color:#dc2626;font-size:12.5px;margin:2px 4px 2px 0;">${escapeHtml(t)}</div>`;
+          }
+          return `<div style="display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:6px;background:var(--bg-subtle);color:var(--text-secondary);font-size:12.5px;margin:2px 4px 2px 0;">${escapeHtml(t)}</div>`;
+        });
+        if (parts.length > 3) {
+          shown.push(`<div style="display:inline-flex;align-items:center;padding:2px 8px;border-radius:6px;background:var(--bg-subtle);color:var(--text-muted);font-size:12px;margin:2px 0;">+${parts.length - 3} more (click row)</div>`);
+        }
+        return shown.join("");
+      };
+
       const rowsHtml = evs.length === 0
         ? `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:26px;">No resource changes or alerts recorded in this filter/window yet. Every real create, recreate, modify, delete, terminate, start, stop, restart, or hung event will appear here automatically from the local Monitoring DB.</td></tr>`
-        : evs.map(ev => `
-            <tr>
-              <td style="white-space:nowrap;color:var(--text-muted);font-size:13px;">${escapeHtml(ev.time_iso || "-")}</td>
+        : evs.map(ev => {
+            const evKey = String(ev.id || `${ev.ts}:${ev.resource_id}`);
+            const isExp = monExpandedIds.has(evKey);
+            const detailTokens = String(ev.details || "").split(/\s*;\s*|\s*,\s*(?=[a-z_]+=)/i).filter(Boolean);
+            return `
+            <tr style="cursor:pointer;" onclick="toggleMonEventExpand('${escapeAttr(evKey)}')">
+              <td style="white-space:nowrap;color:var(--text-muted);font-size:13px;">
+                <span style="display:inline-block;width:14px;color:var(--text-muted);">${isExp ? "▼" : "▶"}</span>
+                ${escapeHtml(ev.time_iso || "-")}
+              </td>
               <td><span class="color-pill pill-vcn">${escapeHtml(ev.category || "-")}</span></td>
               <td><span class="color-pill pill-neutral">${escapeHtml(ev.resource_type || "-")}</span></td>
               <td style="color:var(--text-primary);">${escapeHtml(ev.resource_name || ev.resource_id || "-")}</td>
@@ -4781,10 +5515,28 @@
               </td>
               <td style="font-size:13.5px;">
                 <div style="color:var(--text-primary);">${escapeHtml(ev.summary || "-")}</div>
-                ${ev.details ? `<div style="color:var(--text-muted);font-size:12.5px;margin-top:2px;">${escapeHtml(ev.details)}</div>` : ""}
+                ${ev.details ? `<div style="margin-top:4px;display:flex;flex-wrap:wrap;">${formatMonDetailsHtml(ev.details)}</div>` : ""}
               </td>
             </tr>
-          `).join("");
+            ${isExp ? `
+            <tr>
+              <td colspan="6" style="background:var(--bg-subtle);padding:12px 16px;">
+                <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:10px;margin-bottom:8px;font-size:13px;">
+                  <div><span style="color:var(--text-muted);">Resource ID / OCID:</span> <span style="color:var(--text-primary);word-break:break-all;">${escapeHtml(ev.resource_id || "-")}</span></div>
+                  <div><span style="color:var(--text-muted);">Environment:</span> <span class="color-pill pill-neutral">${escapeHtml(ev.environment || "Production")}</span></div>
+                  <div><span style="color:var(--text-muted);">Collector Source:</span> <span class="color-pill pill-vcn">${escapeHtml(ev.source || "-")}</span></div>
+                  <div><span style="color:var(--text-muted);">First Seen:</span> <span style="color:var(--text-primary);">${escapeHtml(ev.time_iso || "-")} UTC</span></div>
+                  <div><span style="color:var(--text-muted);">Last Seen:</span> <span style="color:var(--text-primary);">${escapeHtml(ev.last_seen_iso || ev.time_iso || "-")} UTC (×${Number(ev.repeat_count || 1)})</span></div>
+                </div>
+                <div style="font-size:13px;color:var(--text-muted);margin-bottom:4px;">Detailed Change Breakdown:</div>
+                <div style="display:flex;flex-direction:column;gap:4px;">
+                  ${detailTokens.length ? detailTokens.map(tok => `<div style="padding:5px 10px;border-radius:7px;background:var(--bg-surface);border:1px solid var(--border-color);font-size:13px;color:var(--text-primary);">${escapeHtml(tok)}</div>`).join("") : `<div style="font-size:13px;color:var(--text-muted);">No additional field details recorded.</div>`}
+                </div>
+              </td>
+            </tr>
+            ` : ""}
+          `;
+          }).join("");
 
       container.innerHTML = `
         <div class="${stageClass}" style="display:flex;flex-direction:column;gap:14px;">

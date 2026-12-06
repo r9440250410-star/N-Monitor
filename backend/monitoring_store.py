@@ -172,6 +172,38 @@ def record_monitoring_event(
         pass
 
 
+def _fmt_sec_rule(r: Dict[str, Any], direction: str = "") -> str:
+    d = direction or str(r.get("direction") or "").upper()
+    proto = str(r.get("protocol_name") or r.get("protocol") or "All Protocols")
+    peer = str(r.get("source") or r.get("destination") or r.get("cidr_block") or "").strip()
+    if peer in ("-", "None", "null"):
+        peer = ""
+    ports = str(r.get("port_range") or r.get("ports") or "").strip()
+    if ports in ("-", "None", "null", "All"):
+        ports = ""
+    if not ports:
+        tcp = r.get("tcp_options") or {}
+        udp = r.get("udp_options") or {}
+        dst = (tcp.get("destination_port_range") or udp.get("destination_port_range") or {})
+        if isinstance(dst, dict) and dst.get("min"):
+            ports = f"{dst.get('min')}-{dst.get('max')}" if dst.get("max") and dst.get("max") != dst.get("min") else str(dst.get("min"))
+    parts = [p for p in (d, proto, peer) if p]
+    if ports:
+        parts.append(f"(ports {ports})")
+    return " ".join(parts)
+
+
+def _fmt_vnic(v: Any) -> str:
+    if not isinstance(v, dict):
+        return str(v)
+    label = str(v.get("instance_name") or v.get("hostname_label") or v.get("display_name") or "").strip()
+    if not label or label.startswith("ocid1.vnic."):
+        vid = str(v.get("vnic_id") or v.get("id") or "")
+        label = f"VNIC ...{vid[-6:]}" if len(vid) > 6 else (vid or "VNIC")
+    ip = str(v.get("private_ip") or "").strip()
+    return f"{label} ({ip})" if ip and ip != "-" else label
+
+
 def _extract_snapshot(item: Dict[str, Any], resource_type: str) -> Dict[str, Any]:
     """Extract stable comparable fields for an OCI resource."""
     name = str(item.get("display_name") or item.get("name") or item.get("id") or "-")
@@ -192,20 +224,28 @@ def _extract_snapshot(item: Dict[str, Any], resource_type: str) -> Dict[str, Any
         snap["route_table_id"] = str(item.get("route_table_id") or "")
     elif resource_type == "Route Table":
         snap["vcn"] = str(item.get("vcn_name") or "")
-        snap["rules_count"] = len(item.get("route_rules") or [])
-        snap["rules_hash"] = json.dumps(item.get("route_rules") or [], sort_keys=True)
+        rr = item.get("route_rules") or []
+        snap["rules_count"] = len(rr)
+        snap["route_items"] = sorted(
+            f"{r.get('destination') or r.get('cidr_block') or '-'} -> {r.get('network_entity_name') or r.get('network_entity_id') or '-'}"
+            for r in rr if isinstance(r, dict)
+        )
     elif resource_type == "Security List":
         snap["vcn"] = str(item.get("vcn_name") or "")
         ing = item.get("ingress_rules") or item.get("ingress_security_rules") or []
         egr = item.get("egress_rules") or item.get("egress_security_rules") or []
         snap["ingress_count"] = len(ing)
         snap["egress_count"] = len(egr)
-        snap["rules_hash"] = json.dumps({"in": ing, "out": egr}, sort_keys=True)
+        snap["ingress_items"] = sorted(_fmt_sec_rule(r, "INGRESS") for r in ing if isinstance(r, dict))
+        snap["egress_items"] = sorted(_fmt_sec_rule(r, "EGRESS") for r in egr if isinstance(r, dict))
     elif resource_type == "NSG":
         snap["vcn"] = str(item.get("vcn_name") or "")
-        snap["rules_count"] = len(item.get("rules") or [])
-        snap["vnics_count"] = len(item.get("attached_vnics") or [])
-        snap["rules_hash"] = json.dumps(item.get("rules") or [], sort_keys=True)
+        rules = item.get("rules") or []
+        vnics = item.get("attached_vnics") or []
+        snap["rules_count"] = len(rules)
+        snap["vnics_count"] = len(vnics)
+        snap["rules_items"] = sorted(_fmt_sec_rule(r) for r in rules if isinstance(r, dict))
+        snap["vnics_items"] = sorted(_fmt_vnic(v) for v in vnics)
     elif resource_type == "Gateway":
         snap["vcn"] = str(item.get("vcn_name") or "")
         snap["gateway_type"] = str(item.get("gateway_type") or item.get("type") or "")
@@ -236,6 +276,15 @@ def _extract_snapshot(item: Dict[str, Any], resource_type: str) -> Dict[str, Any
     return snap
 
 
+_ITEM_LABELS = {
+    "rules_items": "Rule",
+    "vnics_items": "VNIC",
+    "ingress_items": "Ingress Rule",
+    "egress_items": "Egress Rule",
+    "route_items": "Route",
+}
+
+
 def _describe_diff(old_snap: Dict[str, Any], new_snap: Dict[str, Any]) -> Tuple[str, str]:
     """Return (action, human_readable_details) for two snapshots."""
     changes: List[str] = []
@@ -246,11 +295,20 @@ def _describe_diff(old_snap: Dict[str, Any], new_snap: Dict[str, Any]) -> Tuple[
         action = "TERMINATED"
     for key in sorted(set(old_snap.keys()) | set(new_snap.keys())):
         if key == "rules_hash":
-            if old_snap.get("rules_hash") != new_snap.get("rules_hash") and "rules_count" not in [c.split(":")[0] for c in changes]:
-                changes.append("rules updated")
             continue
         ov = old_snap.get(key)
         nv = new_snap.get(key)
+        if key in _ITEM_LABELS and (isinstance(ov, list) or isinstance(nv, list)):
+            if key not in old_snap:
+                continue  # Ignore newly added snapshot schema keys on first upgrade pass
+            old_set = set(ov or [])
+            new_set = set(nv or [])
+            lbl = _ITEM_LABELS[key]
+            for added in sorted(new_set - old_set)[:5]:
+                changes.append(f"+ Added {lbl}: {added}")
+            for removed in sorted(old_set - new_set)[:5]:
+                changes.append(f"- Removed {lbl}: {removed}")
+            continue
         if ov != nv:
             changes.append(f"{key}: {ov} -> {nv}")
     return action, "; ".join(changes) if changes else "Configuration updated"

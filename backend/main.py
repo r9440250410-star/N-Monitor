@@ -77,6 +77,7 @@ from firewall_engine.router import (
 from user_auth import user_router
 from snmp_engine import snmp_router, start_snmp_engine, stop_snmp_engine
 from monitoring_store import monitoring_router, record_oci_cache_diff
+from costing_engine import costing_router, start_costing_scheduler, stop_costing_scheduler
 
 SYNC_INTERVAL_MINUTES = 60
 SYNC_INTERVAL_SECONDS = SYNC_INTERVAL_MINUTES * 60
@@ -856,9 +857,11 @@ async def lifespan(_app: FastAPI):
     ipsec_status_task = asyncio.create_task(periodic_ipsec_status_loop())
     await start_firewall_engine()
     await start_snmp_engine()
+    start_costing_scheduler()
     try:
         yield
     finally:
+        await stop_costing_scheduler()
         await stop_snmp_engine()
         await stop_firewall_engine()
         for bg in (task, inst_metrics_task, ipsec_status_task):
@@ -883,6 +886,7 @@ app.include_router(threat_router)
 app.include_router(user_router)
 app.include_router(snmp_router)
 app.include_router(monitoring_router)
+app.include_router(costing_router)
 
 
 class TenancyValidatePayload(BaseModel):
