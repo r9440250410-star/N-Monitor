@@ -1,9 +1,12 @@
 # Secrets, credentials, and environment config
 backend/tenancies.json
+backend/aws_accounts.json
 backend/users.json
 backend/sessions.json
 backend/firewall_engine/firewalls.json
 backend/firewall_engine/email_config.json
+backend/notifications_config.json
+backend/notifications_log.json
 backend/firewall_engine/vendor_config.json
 backend/firewall_engine/backup_config.json
 *.pem

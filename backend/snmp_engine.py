@@ -1708,12 +1708,27 @@ async def api_update_snmp_target(target_id: str, payload: SnmpTargetPayload):
 @snmp_router.delete("/api/snmp/targets/{target_id}")
 def api_delete_snmp_target(target_id: str):
     targets = load_snmp_targets()
+    removed = next((t for t in targets if t.get("id") == target_id), None)
     new_targets = [t for t in targets if t.get("id") != target_id]
     if len(new_targets) == len(targets):
         raise HTTPException(status_code=404, detail="SNMP target not found.")
     save_snmp_targets(new_targets)
     snmp_live_cache.pop(target_id, None)
     save_snmp_cache(snmp_live_cache)
+    if removed:
+        r_name = str(removed.get("name") or removed.get("host") or target_id)
+        record_monitoring_event(
+            category="SNMP",
+            resource_type="SNMP Host",
+            resource_id=target_id,
+            resource_name=r_name,
+            action="REMOVED",
+            severity="warning",
+            summary=f"SNMP Host '{r_name}' removed from N-Monitor",
+            details=f"Host {removed.get('host', '-')}:{removed.get('port', 161)} deleted from SNMP monitoring",
+            source="snmp_target_delete",
+            environment=str(removed.get("role") or "Production"),
+        )
     return {"deleted": True, "id": target_id}
 
 

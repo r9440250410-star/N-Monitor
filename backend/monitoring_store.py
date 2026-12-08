@@ -105,6 +105,7 @@ def record_monitoring_event(
     source: str = "system",
     ts: Optional[int] = None,
     environment: str = "Production",
+    meta: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Persist a real monitoring event with Prod (15m) / Non-Prod (60m) alert deduplication."""
     try:
@@ -166,6 +167,24 @@ def record_monitoring_event(
             )
             conn.execute("DELETE FROM monitoring_events WHERE ts < ?", (cutoff,))
             conn.commit()
+            try:
+                from notifications_engine import dispatch_monitoring_events_email
+                ev_payload = {
+                    "category": str(category),
+                    "resource_type": str(resource_type),
+                    "resource_id": str(resource_id),
+                    "resource_name": str(resource_name),
+                    "action": act_u,
+                    "severity": str(severity).lower(),
+                    "summary": str(summary),
+                    "details": str(details),
+                    "source": str(source),
+                }
+                if isinstance(meta, dict):
+                    ev_payload.update({k: v for k, v in meta.items() if v is not None})
+                dispatch_monitoring_events_email([ev_payload])
+            except Exception:
+                pass
         finally:
             conn.close()
     except Exception:
@@ -375,17 +394,138 @@ _OCI_DOMAIN_MAP: Dict[str, Tuple[str, List[Tuple[str, str]]]] = {
 }
 
 
-def record_oci_cache_diff(domain: str, cache: Dict[str, Any]) -> None:
-    """Compare incoming OCI cache against resource_baseline and log any changes."""
-    spec = _OCI_DOMAIN_MAP.get(domain)
-    if not spec or not isinstance(cache, dict):
+_AWS_DOMAIN_MAP: Dict[str, Tuple[str, List[Tuple[str, str]]]] = {
+    "vpc": (
+        "AWS VPC",
+        [
+            ("vpcs", "VPC"),
+            ("subnets", "Subnet"),
+            ("route_tables", "Route Table"),
+            ("security_groups", "Security Group"),
+            ("network_acls", "Network ACL"),
+            ("gateways", "Gateway"),
+            ("endpoints", "VPC Endpoint"),
+        ],
+    ),
+    "compute": (
+        "AWS Compute",
+        [
+            ("instances", "EC2 Instance"),
+            ("dedicated_hosts", "Dedicated Host"),
+            ("launch_templates", "Launch Template"),
+            ("auto_scaling_groups", "Auto Scaling Group"),
+            ("placement_groups", "Placement Group"),
+            ("capacity_reservations", "Capacity Reservation"),
+            ("amis", "AMI"),
+        ],
+    ),
+}
+
+
+def _extract_aws_snapshot(item: Dict[str, Any], resource_type: str) -> Dict[str, Any]:
+    """Extract stable comparable fields for an AWS resource."""
+    name = str(item.get("display_name") or item.get("id") or "-")
+    state = str(item.get("state") or item.get("status") or "available")
+    snap: Dict[str, Any] = {
+        "name": name,
+        "state": state,
+        "region": str(item.get("region") or ""),
+        "account_id": str(item.get("account_id") or ""),
+    }
+    if resource_type == "VPC":
+        snap["cidr"] = ",".join(item.get("cidr_blocks") or ([item.get("cidr_block")] if item.get("cidr_block") else []))
+        snap["is_default"] = bool(item.get("is_default", False))
+    elif resource_type == "Subnet":
+        snap["cidr"] = str(item.get("cidr_block") or "")
+        snap["vpc"] = str(item.get("vpc_name") or item.get("vpc_id") or "")
+        snap["access"] = str(item.get("subnet_access") or "")
+        snap["route_table"] = str(item.get("route_table_id") or "")
+    elif resource_type == "Route Table":
+        snap["vpc"] = str(item.get("vpc_name") or item.get("vpc_id") or "")
+        routes = item.get("routes") or []
+        snap["rules_count"] = len(routes)
+        snap["route_items"] = sorted(
+            f"{r.get('destination', '-')} -> {r.get('target', '-')} ({r.get('state', '-')})"
+            for r in routes if isinstance(r, dict)
+        )
+    elif resource_type == "Security Group":
+        snap["vpc"] = str(item.get("vpc_name") or item.get("vpc_id") or "")
+        ing = item.get("inbound_rules") or []
+        egr = item.get("outbound_rules") or []
+        snap["ingress_items"] = sorted(
+            f"{r.get('protocol', '-')} {r.get('port_range', '-')} {r.get('target', '-')}"
+            for r in ing if isinstance(r, dict)
+        )
+        snap["egress_items"] = sorted(
+            f"{r.get('protocol', '-')} {r.get('port_range', '-')} {r.get('target', '-')}"
+            for r in egr if isinstance(r, dict)
+        )
+    elif resource_type == "Network ACL":
+        snap["vpc"] = str(item.get("vpc_name") or item.get("vpc_id") or "")
+        ing = item.get("inbound_rules") or []
+        egr = item.get("outbound_rules") or []
+        snap["ingress_items"] = sorted(
+            f"#{r.get('rule_number')} {r.get('rule_action')} {r.get('protocol')} {r.get('port_range')} {r.get('cidr')}"
+            for r in ing if isinstance(r, dict)
+        )
+        snap["egress_items"] = sorted(
+            f"#{r.get('rule_number')} {r.get('rule_action')} {r.get('protocol')} {r.get('port_range')} {r.get('cidr')}"
+            for r in egr if isinstance(r, dict)
+        )
+    elif resource_type == "Gateway":
+        snap["vpc"] = str(item.get("vpc_name") or item.get("vpc_id") or "")
+        snap["gateway_type"] = str(item.get("gateway_type") or "")
+        snap["details"] = str(item.get("details") or "")
+    elif resource_type == "VPC Endpoint":
+        snap["vpc"] = str(item.get("vpc_name") or item.get("vpc_id") or "")
+        snap["service_name"] = str(item.get("service_name") or "")
+        snap["endpoint_type"] = str(item.get("endpoint_type") or "")
+    elif resource_type == "EC2 Instance":
+        snap["instance_type"] = str(item.get("instance_type") or "")
+        snap["private_ip"] = str(item.get("private_ip") or "")
+        snap["public_ip"] = str(item.get("public_ip") or "")
+        snap["vpc_id"] = str(item.get("vpc_id") or "")
+    elif resource_type == "Auto Scaling Group":
+        snap["desired_capacity"] = item.get("desired_capacity")
+        snap["min_size"] = item.get("min_size")
+        snap["max_size"] = item.get("max_size")
+    return snap
+
+
+def _aws_account_label_map() -> Dict[str, str]:
+    """Read configured AWS account_id -> account_label/display_name mapping."""
+    out: Dict[str, str] = {}
+    cfg_path = os.path.join(BASE_DIR, "aws_accounts.json")
+    try:
+        if os.path.exists(cfg_path):
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                accs = json.load(f) or []
+            for a in accs:
+                aid = str(a.get("account_id") or "").strip()
+                lbl = str(a.get("account_label") or a.get("display_name") or "").strip()
+                if aid and lbl:
+                    out[aid] = lbl
+    except Exception:
+        pass
+    return out
+
+
+def _record_domain_cache_diff(
+    category: str,
+    collections: List[Tuple[str, str]],
+    cache: Dict[str, Any],
+    extractor_fn: Any,
+    source_tag: str,
+) -> None:
+    """Compare incoming cloud cache against resource_baseline, persist events, and notify."""
+    if not isinstance(cache, dict):
         return
-    category, collections = spec
     try:
         _init_monitoring_db()
         now_ts = int(time.time())
         now_iso = _utc_iso(now_ts)
         conn = sqlite3.connect(MONITORING_DB)
+        dispatched: List[Dict[str, Any]] = []
         try:
             existing_rows = conn.execute(
                 """
@@ -409,6 +549,8 @@ def record_oci_cache_diff(domain: str, cache: Dict[str, Any]) -> None:
 
             seen_keys = set()
             events_to_insert: List[Tuple[Any, ...]] = []
+            event_meta_list: List[Dict[str, Any]] = []
+            aws_acct_labels = _aws_account_label_map()
 
             for list_key, rtype in collections:
                 items = cache.get(list_key) or []
@@ -417,14 +559,41 @@ def record_oci_cache_diff(domain: str, cache: Dict[str, Any]) -> None:
                 for item in items:
                     if not isinstance(item, dict):
                         continue
-                    rid = str(item.get("id") or item.get("name") or item.get("display_name") or "")
-                    if not rid:
+                    raw_rid = str(item.get("id") or item.get("name") or item.get("display_name") or "")
+                    if not raw_rid:
                         continue
-                    rname = str(item.get("display_name") or item.get("name") or rid)
-                    snap = _extract_snapshot(item, rtype)
+                    rid = raw_rid
+                    if item.get("account_id") and item.get("region") and not raw_rid.startswith("ocid1."):
+                        rid = f"{item['account_id']}:{item['region']}:{raw_rid}"
+                    rname = str(item.get("display_name") or item.get("name") or raw_rid)
+                    snap = extractor_fn(item, rtype)
                     fp = json.dumps(snap, sort_keys=True)
                     key = (rtype, rid)
                     seen_keys.add(key)
+
+                    acct_id = str(item.get("account_id") or "").strip()
+                    acct_name = str(
+                        item.get("account_label")
+                        or item.get("account_name")
+                        or item.get("tenancy_name")
+                        or (aws_acct_labels.get(acct_id) if acct_id else "")
+                        or (f"AWS-{acct_id}" if acct_id else "")
+                    ).strip()
+                    reg_val = str(item.get("region") or snap.get("region") or "").strip()
+                    scope_val = str(
+                        item.get("vpc_name")
+                        or item.get("vcn_name")
+                        or item.get("compartment_name")
+                        or item.get("vpc_id")
+                        or ""
+                    ).strip()
+                    ev_meta = {
+                        "raw_resource_id": raw_rid,
+                        "account_id": acct_id,
+                        "account_name": acct_name,
+                        "region": reg_val,
+                        "scope": scope_val,
+                    }
 
                     prev = baseline_by_key.get(key)
                     if prev is None:
@@ -435,23 +604,26 @@ def record_oci_cache_diff(domain: str, cache: Dict[str, Any]) -> None:
                             details = ", ".join(f"{k}={v}" for k, v in snap.items() if k not in ("rules_hash",) and v not in ("", None))
                             events_to_insert.append((
                                 now_ts, now_iso, category, rtype, rid, rname,
-                                action, "info", summary, details, "oci_sync",
+                                action, "info", summary, details, source_tag,
                             ))
+                            event_meta_list.append(ev_meta)
                     else:
                         if prev["status"] == "DELETED":
                             summary = f"{rtype} '{rname}' recreated"
                             events_to_insert.append((
                                 now_ts, now_iso, category, rtype, rid, rname,
-                                "RECREATED", "info", summary, f"state={snap.get('state')}", "oci_sync",
+                                "RECREATED", "info", summary, f"state={snap.get('state')}", source_tag,
                             ))
+                            event_meta_list.append(ev_meta)
                         elif prev["fp"] != fp:
                             action, details = _describe_diff(prev["snap"], snap)
                             sev = "warning" if action == "TERMINATED" else "info"
                             summary = f"{rtype} '{rname}' {action.lower()}"
                             events_to_insert.append((
                                 now_ts, now_iso, category, rtype, rid, rname,
-                                action, sev, summary, details, "oci_sync",
+                                action, sev, summary, details, source_tag,
                             ))
+                            event_meta_list.append(ev_meta)
 
                     conn.execute(
                         """
@@ -472,13 +644,30 @@ def record_oci_cache_diff(domain: str, cache: Dict[str, Any]) -> None:
                 for (rtype, rid), prev in baseline_by_key.items():
                     if (rtype, rid) not in seen_keys and prev["status"] == "ACTIVE":
                         rname = prev["name"]
+                        psnap = prev.get("snap") or {}
+                        p_acct_id = str(psnap.get("account_id") or "").strip()
+                        p_reg = str(psnap.get("region") or "").strip()
+                        raw_del_id = rid
+                        parts = rid.split(":", 2)
+                        if len(parts) == 3 and parts[0].isdigit() and len(parts[0]) == 12:
+                            p_acct_id = p_acct_id or parts[0]
+                            p_reg = p_reg or parts[1]
+                            raw_del_id = parts[2]
+                        p_acct_name = (aws_acct_labels.get(p_acct_id) if p_acct_id else "") or (f"AWS-{p_acct_id}" if p_acct_id else str(psnap.get("compartment") or ""))
                         events_to_insert.append((
                             now_ts, now_iso, category, rtype, rid, rname,
                             "DELETED", "warning",
                             f"{rtype} '{rname}' deleted or removed",
-                            f"Previous state: {prev['snap'].get('state', '-')}",
-                            "oci_sync",
+                            f"Previous state: {psnap.get('state', '-')}",
+                            source_tag,
                         ))
+                        event_meta_list.append({
+                            "raw_resource_id": raw_del_id,
+                            "account_id": p_acct_id,
+                            "account_name": p_acct_name,
+                            "region": p_reg,
+                            "scope": str(psnap.get("vpc") or psnap.get("vcn") or psnap.get("compartment") or ""),
+                        })
                         conn.execute(
                             """
                             UPDATE resource_baseline SET status='DELETED', updated_ts=?
@@ -496,11 +685,111 @@ def record_oci_cache_diff(domain: str, cache: Dict[str, Any]) -> None:
                     """,
                     events_to_insert,
                 )
+                for idx, row in enumerate(events_to_insert):
+                    ev_dict = {
+                        "category": row[2],
+                        "resource_type": row[3],
+                        "resource_id": row[4],
+                        "resource_name": row[5],
+                        "action": row[6],
+                        "severity": row[7],
+                        "summary": row[8],
+                        "details": row[9],
+                        "source": row[10],
+                    }
+                    if idx < len(event_meta_list):
+                        ev_dict.update(event_meta_list[idx])
+                    dispatched.append(ev_dict)
             conn.commit()
         finally:
             conn.close()
+
+        if dispatched:
+            try:
+                from notifications_engine import dispatch_monitoring_events_email
+                dispatch_monitoring_events_email(dispatched)
+            except Exception:
+                pass
     except Exception:
         pass
+
+
+def record_oci_cache_diff(domain: str, cache: Dict[str, Any]) -> None:
+    """Compare incoming OCI cache against resource_baseline and log any changes."""
+    spec = _OCI_DOMAIN_MAP.get(domain)
+    if not spec:
+        return
+    category, collections = spec
+    _record_domain_cache_diff(category, collections, cache, _extract_snapshot, "oci_sync")
+
+
+def record_aws_cache_diff(domain: str, cache: Dict[str, Any]) -> None:
+    """Compare incoming AWS cache against resource_baseline and log any changes."""
+    spec = _AWS_DOMAIN_MAP.get(domain)
+    if not spec:
+        return
+    category, collections = spec
+    _record_domain_cache_diff(category, collections, cache, _extract_aws_snapshot, "aws_sync")
+
+
+def check_cloud_instance_thresholds(provider: str, instances: List[Dict[str, Any]]) -> None:
+    """Check OCI/AWS instance CPU & Memory metrics against notification thresholds."""
+    if not instances:
+        return
+    try:
+        from notifications_engine import get_effective_thresholds
+        cpu_thresh, mem_thresh = get_effective_thresholds()
+    except Exception:
+        cpu_thresh = 85.0
+        mem_thresh = 85.0
+
+    cat = "AWS Compute" if provider.upper() == "AWS" else "OCI Compute"
+    rtype = "EC2 Instance" if provider.upper() == "AWS" else "Instance"
+    src = "aws_cloudwatch" if provider.upper() == "AWS" else "oci_monitoring"
+
+    for inst in instances:
+        state_u = str(inst.get("state") or inst.get("lifecycle_state") or "").upper()
+        if state_u != "RUNNING":
+            continue
+        iid = str(inst.get("instance_id") or inst.get("id") or "")
+        iname = str(inst.get("display_name") or iid)
+        acct_id = str(inst.get("account_id") or "")
+        acct_name = str(inst.get("account_label") or inst.get("tenancy_name") or (f"AWS-{acct_id}" if acct_id else ""))
+        inst_meta = {
+            "raw_resource_id": iid,
+            "account_id": acct_id,
+            "account_name": acct_name,
+            "region": str(inst.get("region") or ""),
+            "scope": str(inst.get("vpc_name") or inst.get("compartment_name") or inst.get("vpc_id") or ""),
+        }
+        cpu = inst.get("cpu_percent")
+        mem = inst.get("memory_percent")
+        if cpu is not None and float(cpu) >= cpu_thresh:
+            record_monitoring_event(
+                category=cat,
+                resource_type=rtype,
+                resource_id=iid,
+                resource_name=iname,
+                action="HIGH_CPU",
+                severity="critical",
+                summary=f"{iname} CPU at {cpu}% (threshold {cpu_thresh}%)",
+                details=f"Region: {inst.get('region', '-')} | CPUUtilization: {cpu}%",
+                source=src,
+                meta=inst_meta,
+            )
+        if mem is not None and float(mem) >= mem_thresh:
+            record_monitoring_event(
+                category=cat,
+                resource_type=rtype,
+                resource_id=iid,
+                resource_name=iname,
+                action="HIGH_MEM",
+                severity="critical",
+                summary=f"{iname} Memory at {mem}% (threshold {mem_thresh}%)",
+                details=f"Region: {inst.get('region', '-')} | MemoryUtilization: {mem}%",
+                source=src,
+                meta=inst_meta,
+            )
 
 
 _init_monitoring_db()

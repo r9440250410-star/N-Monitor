@@ -401,22 +401,216 @@
     .cloud-card {
       background-color: var(--bg-surface);
       border: 1px solid var(--border-color);
-      border-radius: 9px;
+      border-radius: 11px;
       padding: 12px 15px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
       min-height: 92px;
       box-shadow: var(--shadow);
+      transition: transform 0.75s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.85s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.8s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.7s ease;
     }
 
     .cloud-card.clickable {
       cursor: pointer;
-      border: 1px solid var(--accent);
     }
 
     .cloud-card.clickable:hover {
+      transform: translateY(-2px);
       background-color: var(--bg-card-tint);
+    }
+
+    .cloud-neon-logo {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 52px;
+      height: 44px;
+      border-radius: 12px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-color);
+      flex-shrink: 0;
+      transition: transform 0.8s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.85s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.8s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.8s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .cloud-neon-logo svg {
+      transition: filter 0.85s cubic-bezier(0.22, 1, 0.36, 1), transform 0.8s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .cloud-card.clickable:hover .cloud-neon-logo svg,
+    .cloud-card.cloud-selected-oci .cloud-neon-logo svg,
+    .cloud-card.cloud-selected-aws .cloud-neon-logo svg,
+    .notif-cloud-logo-btn:hover .cloud-neon-logo svg,
+    .notif-cloud-logo-btn.active .cloud-neon-logo svg {
+      transform: scale(1.04);
+    }
+
+    /* Brand Neon Glows — OCI (subtle 50% softness, gradual hover bloom) */
+    .cloud-tile-oci .cloud-neon-logo {
+      box-shadow: none;
+      border-color: rgba(239, 68, 68, 0.22);
+    }
+    .cloud-tile-oci .cloud-neon-logo svg {
+      filter: drop-shadow(0 0 2px rgba(239, 68, 68, 0.16));
+    }
+    .cloud-card.cloud-selected-oci,
+    .notif-cloud-logo-btn.cloud-tile-oci.active {
+      border-color: rgba(239, 68, 68, 0.58) !important;
+      box-shadow: 0 0 7px rgba(239, 68, 68, 0.15), 0 0 14px rgba(199, 70, 52, 0.08);
+    }
+    .cloud-tile-oci:hover,
+    .notif-cloud-logo-btn.cloud-tile-oci:hover {
+      border-color: rgba(239, 68, 68, 0.72) !important;
+      box-shadow: 0 0 9px rgba(239, 68, 68, 0.22), 0 0 18px rgba(199, 70, 52, 0.11);
+    }
+    .cloud-tile-oci:hover .cloud-neon-logo,
+    .cloud-card.cloud-selected-oci .cloud-neon-logo,
+    .notif-cloud-logo-btn.cloud-tile-oci.active .cloud-neon-logo {
+      background: rgba(239, 68, 68, 0.07);
+      border-color: rgba(239, 68, 68, 0.65);
+      box-shadow: 0 0 8px rgba(239, 68, 68, 0.26), 0 0 16px rgba(199, 70, 52, 0.14);
+    }
+    .cloud-tile-oci:hover .cloud-neon-logo svg,
+    .cloud-card.cloud-selected-oci .cloud-neon-logo svg,
+    .notif-cloud-logo-btn.cloud-tile-oci.active .cloud-neon-logo svg {
+      filter: drop-shadow(0 0 4px rgba(239, 68, 68, 0.34));
+    }
+
+    /* Brand Neon Glows — AWS */
+    .cloud-tile-aws .cloud-neon-logo {
+      box-shadow: none;
+      border-color: rgba(255, 153, 0, 0.24);
+    }
+    .cloud-tile-aws .cloud-neon-logo svg {
+      filter: drop-shadow(0 0 2px rgba(255, 153, 0, 0.16));
+    }
+    .cloud-card.cloud-selected-aws,
+    .notif-cloud-logo-btn.cloud-tile-aws.active {
+      border-color: rgba(255, 153, 0, 0.62) !important;
+      box-shadow: 0 0 7px rgba(255, 153, 0, 0.16), 0 0 14px rgba(255, 153, 0, 0.08);
+    }
+    .cloud-tile-aws:hover,
+    .notif-cloud-logo-btn.cloud-tile-aws:hover {
+      border-color: rgba(255, 153, 0, 0.78) !important;
+      box-shadow: 0 0 9px rgba(255, 153, 0, 0.24), 0 0 18px rgba(255, 153, 0, 0.12);
+    }
+    .cloud-tile-aws:hover .cloud-neon-logo,
+    .cloud-card.cloud-selected-aws .cloud-neon-logo,
+    .notif-cloud-logo-btn.cloud-tile-aws.active .cloud-neon-logo {
+      background: rgba(255, 153, 0, 0.07);
+      border-color: rgba(255, 153, 0, 0.68);
+      box-shadow: 0 0 8px rgba(255, 153, 0, 0.28), 0 0 16px rgba(255, 153, 0, 0.15);
+    }
+    .cloud-tile-aws:hover .cloud-neon-logo svg,
+    .cloud-card.cloud-selected-aws .cloud-neon-logo svg,
+    .notif-cloud-logo-btn.cloud-tile-aws.active .cloud-neon-logo svg {
+      filter: drop-shadow(0 0 4px rgba(255, 153, 0, 0.34));
+    }
+
+    /* Brand Neon Glows — Azure */
+    .cloud-tile-azure .cloud-neon-logo {
+      box-shadow: none;
+      border-color: rgba(14, 165, 233, 0.20);
+    }
+    .cloud-tile-azure .cloud-neon-logo svg {
+      filter: drop-shadow(0 0 2px rgba(56, 189, 248, 0.15));
+    }
+    .cloud-card.cloud-selected-azure,
+    .notif-cloud-logo-btn.cloud-tile-azure.active {
+      border-color: rgba(14, 165, 233, 0.58) !important;
+      box-shadow: 0 0 7px rgba(14, 165, 233, 0.15), 0 0 14px rgba(0, 120, 212, 0.08);
+    }
+    .cloud-tile-azure:hover,
+    .notif-cloud-logo-btn.cloud-tile-azure:hover {
+      border-color: rgba(14, 165, 233, 0.72) !important;
+      box-shadow: 0 0 9px rgba(14, 165, 233, 0.22), 0 0 18px rgba(0, 120, 212, 0.11);
+    }
+    .cloud-tile-azure:hover .cloud-neon-logo,
+    .notif-cloud-logo-btn.cloud-tile-azure.active .cloud-neon-logo {
+      background: rgba(14, 165, 233, 0.07);
+      border-color: rgba(56, 189, 248, 0.65);
+      box-shadow: 0 0 8px rgba(14, 165, 233, 0.26), 0 0 16px rgba(56, 189, 248, 0.13);
+    }
+    .cloud-tile-azure:hover .cloud-neon-logo svg,
+    .notif-cloud-logo-btn.cloud-tile-azure.active .cloud-neon-logo svg {
+      filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.30));
+    }
+
+    /* Brand Neon Glows — GCP */
+    .cloud-tile-gcp .cloud-neon-logo {
+      box-shadow: none;
+      border-color: rgba(66, 133, 244, 0.20);
+    }
+    .cloud-tile-gcp .cloud-neon-logo svg {
+      filter: drop-shadow(0 0 2px rgba(66, 133, 244, 0.14));
+    }
+    .cloud-card.cloud-selected-gcp,
+    .notif-cloud-logo-btn.cloud-tile-gcp.active {
+      border-color: rgba(66, 133, 244, 0.58) !important;
+      box-shadow: 0 0 7px rgba(66, 133, 244, 0.15), 0 0 14px rgba(52, 168, 83, 0.08);
+    }
+    .cloud-tile-gcp:hover,
+    .notif-cloud-logo-btn.cloud-tile-gcp:hover {
+      border-color: rgba(66, 133, 244, 0.72) !important;
+      box-shadow: 0 0 9px rgba(66, 133, 244, 0.22), 0 0 18px rgba(52, 168, 83, 0.11);
+    }
+    .cloud-tile-gcp:hover .cloud-neon-logo,
+    .notif-cloud-logo-btn.cloud-tile-gcp.active .cloud-neon-logo {
+      background: rgba(66, 133, 244, 0.07);
+      border-color: rgba(66, 133, 244, 0.65);
+      box-shadow: 0 0 8px rgba(66, 133, 244, 0.26), 0 0 16px rgba(52, 168, 83, 0.13);
+    }
+    .cloud-tile-gcp:hover .cloud-neon-logo svg,
+    .notif-cloud-logo-btn.cloud-tile-gcp.active .cloud-neon-logo svg {
+      filter: drop-shadow(0 0 4px rgba(66, 133, 244, 0.30));
+    }
+
+    /* Clickable 4-Cloud Neon Logo Dock (Notifications Modal & Selectors) */
+    .notif-cloud-logo-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    @media (max-width: 780px) {
+      .notif-cloud-logo-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    .notif-cloud-logo-btn {
+      appearance: none;
+      background: var(--bg-surface);
+      border: 1.5px solid var(--border-color);
+      border-radius: 14px;
+      padding: 18px 12px 14px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      cursor: pointer;
+      color: var(--text-primary);
+      text-align: center;
+      transition: transform 0.75s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.85s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.8s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.7s ease;
+    }
+
+    .notif-cloud-logo-btn:hover {
+      transform: translateY(-3px);
+      background: var(--bg-card-tint);
+    }
+
+    .notif-cloud-logo-btn .cloud-neon-logo {
+      width: 78px;
+      height: 62px;
+      border-radius: 16px;
+    }
+
+    .notif-cloud-title {
+      font-size: 14.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      line-height: 1.2;
     }
 
     .cloud-card-top {
@@ -2901,6 +3095,10 @@
         <div class="page-heading" id="pageTitle">Dashboard</div>
       </div>
       <div style="display:flex;align-items:center;gap:10px;">
+        <div class="theme-toggle" role="group" aria-label="Cloud Context Switcher" title="Switch active cloud context">
+          <button type="button" class="theme-btn active" id="cloudPillOci" onclick="selectCloudProvider('OCI', false)">OCI</button>
+          <button type="button" class="theme-btn" id="cloudPillAws" onclick="selectCloudProvider('AWS', false)">AWS</button>
+        </div>
         <div id="topbarUserBadge" style="display:flex;align-items:center;gap:6px;"></div>
         <div class="theme-toggle" role="group" aria-label="Theme Switcher">
           <button class="theme-btn active" id="btnLight" onclick="setTheme('light')">White</button>
@@ -2911,58 +3109,64 @@
 
     <!-- 4 Cloud Boxes Row -->
     <section class="cloud-grid">
-      <div class="cloud-card clickable" id="oracleCloudCard" onclick="handleOracleCardClick()" title="Click to add Oracle Cloud tenancy auth">
+      <div class="cloud-card clickable cloud-tile-oci cloud-selected-oci" id="oracleCloudCard" onclick="handleOracleCardClick()" title="Click to switch to Oracle Cloud or configure tenancy auth">
         <div class="cloud-card-top">
           <div class="cloud-logo-wrap">
-            <svg width="46" height="26" viewBox="0 0 64 36" fill="none" aria-label="Oracle logo">
-              <rect x="3" y="4" width="58" height="28" rx="14" stroke="#C74634" stroke-width="5.5"/>
-            </svg>
+            <span class="cloud-neon-logo">
+              <svg width="38" height="22" viewBox="0 0 64 36" fill="none" aria-label="Oracle logo">
+                <rect x="3" y="4" width="58" height="28" rx="14" stroke="#ef4444" stroke-width="5.5"/>
+              </svg>
+            </span>
             <span class="cloud-name">Oracle Cloud</span>
           </div>
         </div>
         <div class="cloud-sub">
           <span id="oracleCountText">Click to configure auth</span>
-          <span class="badge-active">Active</span>
+          <span class="badge-active" id="oracleActiveBadge">Selected</span>
         </div>
       </div>
 
-      <div class="cloud-card">
+      <div class="cloud-card clickable cloud-tile-aws" id="awsCloudCard" onclick="handleAwsCardClick()" title="Click to switch to AWS or configure AWS account auth">
         <div class="cloud-card-top">
           <div class="cloud-logo-wrap">
-            <svg width="58" height="36" viewBox="0 0 256 150" fill="none" aria-label="AWS logo">
-              <!-- Official AWS lowercase wordmark paths ('a', 'w', 's') -->
-              <path fill="var(--aws-wordmark)" fill-rule="evenodd" d="M72.392 55.438c0 3.137.34 5.68.933 7.545a45.4 45.4 0 0 0 2.712 6.103c.424.678.593 1.356.593 1.95 0 .847-.508 1.695-1.61 2.543l-5.34 3.56c-.763.509-1.526.763-2.205.763-.847 0-1.695-.424-2.543-1.187a26 26 0 0 1-3.051-3.984c-.848-1.44-1.696-3.052-2.628-5.001q-9.919 11.697-24.922 11.698c-7.12 0-12.8-2.035-16.954-6.103-4.153-4.07-6.272-9.495-6.272-16.276 0-7.205 2.543-13.054 7.714-17.462 5.17-4.408 12.037-6.612 20.768-6.612 2.882 0 5.849.254 8.985.678 3.137.424 6.358 1.102 9.749 1.865V29.33c0-6.443-1.357-10.935-3.985-13.563-2.712-2.628-7.29-3.9-13.817-3.9-2.967 0-6.018.34-9.155 1.103s-6.188 1.695-9.155 2.882c-1.356.593-2.373.932-2.967 1.102s-1.017.254-1.356.254c-1.187 0-1.78-.848-1.78-2.628v-4.154c0-1.356.17-2.373.593-2.966.424-.594 1.187-1.187 2.374-1.78q4.45-2.29 10.68-3.815C33.908.763 38.316.255 42.978.255c10.088 0 17.463 2.288 22.21 6.866 4.662 4.577 7.036 11.528 7.036 20.853v27.464zM37.976 68.323c2.798 0 5.68-.508 8.731-1.526 3.052-1.017 5.765-2.882 8.053-5.425 1.357-1.61 2.374-3.39 2.882-5.425.509-2.034.848-4.493.848-7.375v-3.56a71 71 0 0 0-7.799-1.441 64 64 0 0 0-7.968-.509c-5.68 0-9.833 1.102-12.63 3.391s-4.154 5.51-4.154 9.748c0 3.984 1.017 6.951 3.136 8.986 2.035 2.119 5.002 3.136 8.901 3.136m68.069 9.155c-1.526 0-2.543-.254-3.221-.848-.678-.508-1.272-1.695-1.78-3.305L81.124 7.799c-.51-1.696-.764-2.798-.764-3.391 0-1.356.678-2.12 2.035-2.12h6.104c1.187 0 1.95.423 2.289 1.271l14.498 55.035 13.99-55.035c.34-.848 1.103-1.271 2.289-1.271h5.341c1.187 0 1.95.423 2.289 1.271l14.075 55.035 14.497-55.035c.34-.848 1.103-1.271 2.29-1.271h6.103c1.356 0 2.035.764 2.035 2.12 0 .508-.255 1.61-.764 3.305l-19.499 65.374c-.509 1.61-1.103 2.712-1.78 3.305-.678.594-1.696.848-3.222.848h-6.273c-1.187 0-1.95-.424-2.289-1.272l-14.328-54.191-14.329 54.191c-.339.848-1.102 1.272-2.288 1.272zm94.551.848c-6.105 0-11.192-1.441-15.261-4.323-4.07-2.967-6.952-7.123-8.647-12.463-.424-1.272-.254-2.12.508-2.543l5.086-2.374c.848-.424 1.696-.339 2.543.255 2.374 1.526 4.952 2.713 7.739 3.561 2.787.848 5.626 1.272 8.518 1.272 4.324 0 7.714-.764 10.173-2.289 2.459-1.526 3.689-3.73 3.689-6.612 0-2.12-1.018-3.816-3.052-5.086-2.035-1.272-5.17-2.374-9.404-3.306l-6.103-1.356c-6.104-1.356-10.596-3.56-13.477-6.612-2.882-3.052-4.323-7.037-4.323-11.954 0-5.172 2.035-9.404 6.103-12.7 4.07-3.306 9.58-4.951 16.531-4.951 5.257 0 10.003 1.186 14.238 3.56 4.235 2.374 7.29 5.68 9.155 9.92.424.932.34 1.78-.254 2.542l-4.494 3.052c-.678.509-1.441.593-2.288.254a23.9 23.9 0 0 0-6.784-2.882c-2.374-.509-4.833-.764-7.376-.764-3.732 0-6.7.678-8.902 2.035-2.204 1.357-3.305 3.222-3.305 5.596 0 1.78 1.017 3.222 3.051 4.324 2.035 1.103 4.919 2.035 8.647 2.798l6.103 1.272c6.529 1.356 11.277 3.56 14.244 6.612s4.45 6.952 4.45 11.784c0 5.426-2.12 9.782-6.359 13.072s-10.131 4.935-17.635 4.935z"/>
-              <!-- Official AWS Orange Smile & Arrowhead -->
-              <path fill="#FF9900" d="M225.4 109.7c-26.6 19.6-65.2 30.1-98.4 30.1-46.5 0-88.4-17.2-120.1-45.8-2.5-2.2-.3-5.3 2.7-3.6 34.2 19.9 76.5 31.9 120.2 31.9 29.5 0 61.9-6.1 91.8-18.8 4.5-1.9 8.2 2.9 3.8 6.2z"/>
-              <path fill="#FF9900" d="M236.5 97c-3.4-4.3-22.4-2.1-31-1-2.6.3-3-2-.7-3.6 15.1-10.7 40-7.6 42.9-4 2.9 3.6-.8 28.9-15.1 40.9-2.2 1.8-4.3.9-3.3-1.6 3.2-8 10.6-26.3 7.2-30.7z"/>
-            </svg>
+            <span class="cloud-neon-logo">
+              <svg width="42" height="26" viewBox="0 0 256 150" fill="none" aria-label="AWS logo">
+                <!-- Official AWS lowercase wordmark paths ('a', 'w', 's') -->
+                <path fill="var(--aws-wordmark)" fill-rule="evenodd" d="M72.392 55.438c0 3.137.34 5.68.933 7.545a45.4 45.4 0 0 0 2.712 6.103c.424.678.593 1.356.593 1.95 0 .847-.508 1.695-1.61 2.543l-5.34 3.56c-.763.509-1.526.763-2.205.763-.847 0-1.695-.424-2.543-1.187a26 26 0 0 1-3.051-3.984c-.848-1.44-1.696-3.052-2.628-5.001q-9.919 11.697-24.922 11.698c-7.12 0-12.8-2.035-16.954-6.103-4.153-4.07-6.272-9.495-6.272-16.276 0-7.205 2.543-13.054 7.714-17.462 5.17-4.408 12.037-6.612 20.768-6.612 2.882 0 5.849.254 8.985.678 3.137.424 6.358 1.102 9.749 1.865V29.33c0-6.443-1.357-10.935-3.985-13.563-2.712-2.628-7.29-3.9-13.817-3.9-2.967 0-6.018.34-9.155 1.103s-6.188 1.695-9.155 2.882c-1.356.593-2.373.932-2.967 1.102s-1.017.254-1.356.254c-1.187 0-1.78-.848-1.78-2.628v-4.154c0-1.356.17-2.373.593-2.966.424-.594 1.187-1.187 2.374-1.78q4.45-2.29 10.68-3.815C33.908.763 38.316.255 42.978.255c10.088 0 17.463 2.288 22.21 6.866 4.662 4.577 7.036 11.528 7.036 20.853v27.464zM37.976 68.323c2.798 0 5.68-.508 8.731-1.526 3.052-1.017 5.765-2.882 8.053-5.425 1.357-1.61 2.374-3.39 2.882-5.425.509-2.034.848-4.493.848-7.375v-3.56a71 71 0 0 0-7.799-1.441 64 64 0 0 0-7.968-.509c-5.68 0-9.833 1.102-12.63 3.391s-4.154 5.51-4.154 9.748c0 3.984 1.017 6.951 3.136 8.986 2.035 2.119 5.002 3.136 8.901 3.136m68.069 9.155c-1.526 0-2.543-.254-3.221-.848-.678-.508-1.272-1.695-1.78-3.305L81.124 7.799c-.51-1.696-.764-2.798-.764-3.391 0-1.356.678-2.12 2.035-2.12h6.104c1.187 0 1.95.423 2.289 1.271l14.498 55.035 13.99-55.035c.34-.848 1.103-1.271 2.289-1.271h5.341c1.187 0 1.95.423 2.289 1.271l14.075 55.035 14.497-55.035c.34-.848 1.103-1.271 2.29-1.271h6.103c1.356 0 2.035.764 2.035 2.12 0 .508-.255 1.61-.764 3.305l-19.499 65.374c-.509 1.61-1.103 2.712-1.78 3.305-.678.594-1.696.848-3.222.848h-6.273c-1.187 0-1.95-.424-2.289-1.272l-14.328-54.191-14.329 54.191c-.339.848-1.102 1.272-2.288 1.272zm94.551.848c-6.105 0-11.192-1.441-15.261-4.323-4.07-2.967-6.952-7.123-8.647-12.463-.424-1.272-.254-2.12.508-2.543l5.086-2.374c.848-.424 1.696-.339 2.543.255 2.374 1.526 4.952 2.713 7.739 3.561 2.787.848 5.626 1.272 8.518 1.272 4.324 0 7.714-.764 10.173-2.289 2.459-1.526 3.689-3.73 3.689-6.612 0-2.12-1.018-3.816-3.052-5.086-2.035-1.272-5.17-2.374-9.404-3.306l-6.103-1.356c-6.104-1.356-10.596-3.56-13.477-6.612-2.882-3.052-4.323-7.037-4.323-11.954 0-5.172 2.035-9.404 6.103-12.7 4.07-3.306 9.58-4.951 16.531-4.951 5.257 0 10.003 1.186 14.238 3.56 4.235 2.374 7.29 5.68 9.155 9.92.424.932.34 1.78-.254 2.542l-4.494 3.052c-.678.509-1.441.593-2.288.254a23.9 23.9 0 0 0-6.784-2.882c-2.374-.509-4.833-.764-7.376-.764-3.732 0-6.7.678-8.902 2.035-2.204 1.357-3.305 3.222-3.305 5.596 0 1.78 1.017 3.222 3.051 4.324 2.035 1.103 4.919 2.035 8.647 2.798l6.103 1.272c6.529 1.356 11.277 3.56 14.244 6.612s4.45 6.952 4.45 11.784c0 5.426-2.12 9.782-6.359 13.072s-10.131 4.935-17.635 4.935z"/>
+                <!-- Official AWS Orange Smile & Arrowhead -->
+                <path fill="#FF9900" d="M225.4 109.7c-26.6 19.6-65.2 30.1-98.4 30.1-46.5 0-88.4-17.2-120.1-45.8-2.5-2.2-.3-5.3 2.7-3.6 34.2 19.9 76.5 31.9 120.2 31.9 29.5 0 61.9-6.1 91.8-18.8 4.5-1.9 8.2 2.9 3.8 6.2z"/>
+                <path fill="#FF9900" d="M236.5 97c-3.4-4.3-22.4-2.1-31-1-2.6.3-3-2-.7-3.6 15.1-10.7 40-7.6 42.9-4 2.9 3.6-.8 28.9-15.1 40.9-2.2 1.8-4.3.9-3.3-1.6 3.2-8 10.6-26.3 7.2-30.7z"/>
+              </svg>
+            </span>
             <span class="cloud-name">AWS</span>
           </div>
         </div>
         <div class="cloud-sub">
-          <span>Amazon Web Services</span>
-          <span class="badge-soon">Coming Soon</span>
+          <span id="awsCountText">Click to configure auth</span>
+          <span class="badge-active" id="awsActiveBadge">Active</span>
         </div>
       </div>
 
-      <div class="cloud-card">
+      <div class="cloud-card clickable cloud-tile-azure" id="azureCloudCard" onclick="handleComingSoonCloudClick('Azure', 'Microsoft Azure')" title="Microsoft Azure integration — Coming Soon">
         <div class="cloud-card-top">
           <div class="cloud-logo-wrap">
-            <svg width="32" height="30" viewBox="0 0 96 96" fill="none" aria-label="Azure logo">
-              <defs>
-                <linearGradient id="azGradA" x1="42" y1="8" x2="14" y2="88" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#114A8B"/>
-                  <stop offset="100%" stop-color="#0078D4"/>
-                </linearGradient>
-                <linearGradient id="azGradB" x1="56" y1="8" x2="72" y2="88" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#3CCBF4"/>
-                  <stop offset="100%" stop-color="#2892DF"/>
-                </linearGradient>
-              </defs>
-              <path d="M33.3 8.5h25.4L32.4 86.2c-.6 1.7-2.2 2.8-4 2.8H8.6c-2.4 0-4.1-2.3-3.3-4.6L29.3 11.3c.6-1.7 2.2-2.8 4-2.8z" fill="url(#azGradA)"/>
-              <path d="M71.2 61.5H31.8c-1.8 0-2.7 2.2-1.4 3.4l25.5 23.8c.8.8 1.9 1.2 3 1.2h22.5l-10.2-28.4z" fill="#0078D4"/>
-              <path d="M66.7 11.3c-.6-1.7-2.2-2.8-4-2.8H33.6c1.8 0 3.4 1.1 4 2.8l24 73.1c.8 2.3-.9 4.6-3.3 4.6h29.1c2.4 0 4.1-2.3 3.3-4.6L66.7 11.3z" fill="url(#azGradB)"/>
-            </svg>
+            <span class="cloud-neon-logo">
+              <svg width="28" height="26" viewBox="0 0 96 96" fill="none" aria-label="Azure logo">
+                <defs>
+                  <linearGradient id="azGradA" x1="42" y1="8" x2="14" y2="88" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#114A8B"/>
+                    <stop offset="100%" stop-color="#0078D4"/>
+                  </linearGradient>
+                  <linearGradient id="azGradB" x1="56" y1="8" x2="72" y2="88" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#3CCBF4"/>
+                    <stop offset="100%" stop-color="#2892DF"/>
+                  </linearGradient>
+                </defs>
+                <path d="M33.3 8.5h25.4L32.4 86.2c-.6 1.7-2.2 2.8-4 2.8H8.6c-2.4 0-4.1-2.3-3.3-4.6L29.3 11.3c.6-1.7 2.2-2.8 4-2.8z" fill="url(#azGradA)"/>
+                <path d="M71.2 61.5H31.8c-1.8 0-2.7 2.2-1.4 3.4l25.5 23.8c.8.8 1.9 1.2 3 1.2h22.5l-10.2-28.4z" fill="#0078D4"/>
+                <path d="M66.7 11.3c-.6-1.7-2.2-2.8-4-2.8H33.6c1.8 0 3.4 1.1 4 2.8l24 73.1c.8 2.3-.9 4.6-3.3 4.6h29.1c2.4 0 4.1-2.3 3.3-4.6L66.7 11.3z" fill="url(#azGradB)"/>
+              </svg>
+            </span>
             <span class="cloud-name">Azure</span>
           </div>
         </div>
@@ -2972,15 +3176,17 @@
         </div>
       </div>
 
-      <div class="cloud-card">
+      <div class="cloud-card clickable cloud-tile-gcp" id="gcpCloudCard" onclick="handleComingSoonCloudClick('GCP', 'Google Cloud (GCP)')" title="Google Cloud (GCP) integration — Coming Soon">
         <div class="cloud-card-top">
           <div class="cloud-logo-wrap">
-            <svg width="34" height="28" viewBox="0 0 48 40" fill="none" aria-label="GCP logo">
-              <path d="M30 14 A10 10 0 0 0 13 18" stroke="#EA4335" stroke-width="3.8" fill="none" stroke-linecap="round"/>
-              <path d="M30 14 A8 8 0 0 1 33 34" stroke="#4285F4" stroke-width="3.8" fill="none" stroke-linecap="round"/>
-              <path d="M15 34 L33 34" stroke="#34A853" stroke-width="3.8" fill="none" stroke-linecap="round"/>
-              <path d="M13 18 A8 8 0 0 0 15 34" stroke="#FBBC05" stroke-width="3.8" fill="none" stroke-linecap="round"/>
-            </svg>
+            <span class="cloud-neon-logo">
+              <svg width="30" height="24" viewBox="0 0 48 40" fill="none" aria-label="GCP logo">
+                <path d="M30 14 A10 10 0 0 0 13 18" stroke="#EA4335" stroke-width="3.8" fill="none" stroke-linecap="round"/>
+                <path d="M30 14 A8 8 0 0 1 33 34" stroke="#4285F4" stroke-width="3.8" fill="none" stroke-linecap="round"/>
+                <path d="M15 34 L33 34" stroke="#34A853" stroke-width="3.8" fill="none" stroke-linecap="round"/>
+                <path d="M13 18 A8 8 0 0 0 15 34" stroke="#FBBC05" stroke-width="3.8" fill="none" stroke-linecap="round"/>
+              </svg>
+            </span>
             <span class="cloud-name">GCP</span>
           </div>
         </div>
@@ -3047,6 +3253,105 @@
           <button type="button" class="btn-primary" id="saveBtn" onclick="saveOciCredentialsStep()" style="display:none;">Save</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- AWS Account Auth Modal -->
+  <div class="modal-backdrop" id="awsModal">
+    <div class="modal-card" style="max-width:520px;overflow:visible;">
+      <div class="modal-header">
+        <div class="modal-title">
+          <span class="color-pill" style="background:rgba(255,153,0,0.18);color:#d97706;">AWS</span>
+          <span id="awsModalTitleText">AWS Account Authentication</span>
+        </div>
+      </div>
+
+      <div id="awsModalErrorBox" class="alert-error" style="display:none;"></div>
+      <div id="awsModalSuccessBox" class="alert-success" style="display:none;"></div>
+
+      <form id="awsForm" onsubmit="return false;">
+        <input type="hidden" id="awsEditId" value="" />
+        <input type="hidden" id="awsRegion" value="us-east-1" />
+        <div class="form-grid">
+          <div class="form-group full">
+            <label for="awsAccessKeyId">AWS Access Key ID *</label>
+            <input type="text" id="awsAccessKeyId" placeholder="AKIA..." autocomplete="off" oninput="invalidateAwsCheck()" />
+          </div>
+          <div class="form-group full">
+            <label for="awsSecretAccessKey">AWS Secret Access Key *</label>
+            <input type="password" id="awsSecretAccessKey" autocomplete="off" oninput="invalidateAwsCheck()" />
+            <span class="field-hint" id="awsSecretHint" style="display:none;"></span>
+          </div>
+          <div class="form-group full">
+            <label>Primary Region *</label>
+            <div id="awsRegionPickerWrap"></div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn-secondary" onclick="closeAwsModal()">Cancel</button>
+          <button type="button" class="btn-secondary" id="awsValidateBtn" onclick="validateAwsCredentialsStep()">Validate</button>
+          <button type="button" class="btn-primary" id="awsSaveBtn" onclick="saveAwsCredentialsStep()" style="display:none;">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Gmail Notification Sender Auth Modal -->
+  <div class="modal-backdrop" id="notifSenderModal">
+    <div class="modal-card" style="max-width:520px;">
+      <div class="modal-header">
+        <div class="modal-title">
+          <span class="color-pill" style="background:rgba(234,67,53,0.14);color:#ea4335;">Gmail</span>
+          <span>Gmail Sender Authentication</span>
+        </div>
+        <button type="button" class="btn-secondary" onclick="closeNotifSenderModal()">Close</button>
+      </div>
+
+      <div id="notifSenderErr" class="alert-error" style="display:none;"></div>
+      <div id="notifSenderOk" class="alert-success" style="display:none;"></div>
+
+      <form onsubmit="return false;">
+        <input type="hidden" id="notifSenderSecMode" value="STARTTLS" />
+        <div class="form-grid">
+          <div class="form-group full">
+            <label for="notifSenderEmail">Gmail / Google Workspace Email *</label>
+            <input type="email" id="notifSenderEmail" placeholder="alerts@gmail.com" autocomplete="off" oninput="invalidateNotifSenderCheck()" />
+          </div>
+          <div class="form-group full">
+            <label for="notifSenderPass">16-Character Google App Password *</label>
+            <input type="password" id="notifSenderPass" placeholder="xxxx xxxx xxxx xxxx" autocomplete="off" oninput="invalidateNotifSenderCheck()" />
+            <span class="field-hint">Requires 2-Step Verification and a Google App Password (myaccount.google.com/apppasswords).</span>
+          </div>
+          <div class="form-group">
+            <label for="notifSenderDisplay">Sender Display Name</label>
+            <input type="text" id="notifSenderDisplay" value="N-Monitor Alerts" autocomplete="off" />
+          </div>
+          <div class="form-group">
+            <label>Transport Security</label>
+            <div class="snmp-win-bar" style="height:36px;align-items:center;">
+              <button type="button" class="snmp-win-btn active" id="notifSecTlsBtn" onclick="setNotifSenderSecurity('STARTTLS')">STARTTLS :587</button>
+              <button type="button" class="snmp-win-btn" id="notifSecSslBtn" onclick="setNotifSenderSecurity('SSL')">SSL :465</button>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn-secondary" onclick="closeNotifSenderModal()">Cancel</button>
+          <button type="button" class="btn-secondary" id="notifSenderValidateBtn" onclick="validateNotifSenderStep()">Authenticate</button>
+          <button type="button" class="btn-primary" id="notifSenderSaveBtn" onclick="saveNotifSenderStep()" style="display:none;">Save Sender</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Per-Email Notification Rule Modal -->
+  <div class="modal-backdrop" id="notifSubModal">
+    <div class="modal-card" style="max-width:1300px;width:93vw;max-height:92vh;overflow-y:auto;">
+      <div class="modal-header">
+        <div class="modal-title" id="notifSubModalTitle">Add Notification Email &amp; Alert Rules</div>
+        <button type="button" class="btn-secondary" onclick="closeNotifSubModal()">Close</button>
+      </div>
+      <div id="notifSubModalBody"></div>
     </div>
   </div>
 
@@ -3148,6 +3453,8 @@
 
   <div class="fw-toast" id="fwToast"></div>
 
+  <script src="/aws-ui.js"></script>
+  <script src="/notifications-ui.js"></script>
   <script>
     const API_BASE = window.location.protocol === "file:"
       ? "http://127.0.0.1:8000/api"
@@ -3519,10 +3826,31 @@
     });
 
     function handleOracleCardClick() {
-      if (currentPage !== "Settings") {
-        switchPage("Settings");
+      selectCloudProvider("OCI", true);
+    }
+
+    function handleComingSoonCloudClick(code, label) {
+      let banner = document.getElementById("cloudSoonToast");
+      if (!banner) {
+        banner = document.createElement("div");
+        banner.id = "cloudSoonToast";
+        banner.style.cssText = "position:fixed;bottom:22px;right:22px;z-index:2500;background:var(--bg-surface);border:1.5px solid var(--accent);border-radius:11px;padding:12px 16px;box-shadow:0 8px 28px rgba(0,0,0,0.22);display:flex;align-items:center;gap:12px;max-width:380px;";
+        document.body.appendChild(banner);
       }
-      openOciModal();
+      const accent = code === "Azure" ? "#0ea5e9" : "#4285F4";
+      banner.style.borderColor = accent;
+      banner.style.boxShadow = `0 0 18px ${code === "Azure" ? "rgba(14,165,233,0.35)" : "rgba(66,133,244,0.35)"}, 0 8px 24px rgba(0,0,0,0.22)`;
+      banner.innerHTML = `
+        <span style="width:10px;height:10px;border-radius:50%;background:${accent};box-shadow:0 0 10px ${accent};flex-shrink:0;"></span>
+        <div style="font-size:13.5px;color:var(--text-primary);line-height:1.35;">
+          <strong>${escapeHtml(label)}</strong> — Coming Soon. Use <strong>Oracle Cloud</strong> or <strong>AWS</strong> above.
+        </div>
+      `;
+      banner.style.display = "flex";
+      clearTimeout(window._cloudSoonToastTimer);
+      window._cloudSoonToastTimer = setTimeout(() => {
+        if (banner) banner.style.display = "none";
+      }, 3200);
     }
 
     function updateOracleCardSummary() {
@@ -5648,12 +5976,35 @@
       }
 
       if (currentPage === "Networking") {
+        if (typeof activeCloudProvider !== "undefined" && activeCloudProvider === "AWS") {
+          renderAwsNetworking(container, stageClass);
+          return;
+        }
         renderNetworking(container, stageClass);
         return;
       }
 
       if (currentPage === "Instances") {
+        if (typeof activeCloudProvider !== "undefined" && activeCloudProvider === "AWS") {
+          renderAwsComputeModule(container, stageClass);
+          return;
+        }
         renderInstancesModule(container, stageClass);
+        return;
+      }
+
+      if (typeof activeCloudProvider !== "undefined" && activeCloudProvider === "AWS" && ["Storage", "Load Balancing", "Customer Connectivity"].includes(currentPage)) {
+        container.innerHTML = `
+          <div class="coming-soon-box ${stageClass}">
+            <h3>AWS ${escapeHtml(currentPage)} — Not Enabled Yet</h3>
+            <p>Amazon VPC &amp; Networking and Amazon EC2 Compute are active for AWS. Open <strong>Networking</strong> or <strong>Instances</strong> to inspect live AWS resources, or switch the cloud context back to <strong>OCI</strong>.</p>
+            <div style="display:flex;gap:8px;justify-content:center;margin-top:12px;flex-wrap:wrap;">
+              <button type="button" class="btn-primary" onclick="switchPage('Networking')">Open AWS VPC</button>
+              <button type="button" class="btn-primary" onclick="switchPage('Instances')">Open AWS EC2 Compute</button>
+              <button type="button" class="btn-secondary" onclick="selectCloudProvider('OCI', false)">Switch to OCI</button>
+            </div>
+          </div>
+        `;
         return;
       }
 
@@ -5683,6 +6034,10 @@
       }
 
       if (currentPage === "Dashboard") {
+        if (typeof activeCloudProvider !== "undefined" && activeCloudProvider === "AWS") {
+          renderAwsDashboard(container, stageClass);
+          return;
+        }
         renderDashboard(container, stageClass);
         return;
       }
@@ -5717,6 +6072,8 @@
       sessionStorage.setItem("nmon_settings_tab", tabId);
       if (tabId === "users") {
         fetchUsersList(true);
+      } else if (tabId === "notifications" && typeof fetchNotificationsConfig === "function") {
+        fetchNotificationsConfig(true);
       } else {
         renderPage(false);
       }
@@ -6055,12 +6412,20 @@
     }
 
     function renderSettings(container, stageClass) {
+      const subCount = (typeof notifConfig !== "undefined" && Array.isArray(notifConfig.subscriptions)) ? notifConfig.subscriptions.length : 0;
+      const notifBadge = `<span class="tab-count">${subCount}</span>`;
       const settingsTabsHtml = `
         <div class="net-tabs" style="margin-bottom:12px;">
-          <button type="button" class="net-tab ${activeSettingsTab === "cloud" ? "active" : ""}" onclick="setSettingsTab('cloud')">Cloud Tenancies <span class="tab-count">${ociTenancies.length}</span></button>
+          <button type="button" class="net-tab ${activeSettingsTab === "cloud" ? "active" : ""}" onclick="setSettingsTab('cloud')">Cloud Accounts <span class="tab-count">${ociTenancies.length + (typeof awsAccounts !== "undefined" ? awsAccounts.length : 0)}</span></button>
           <button type="button" class="net-tab ${activeSettingsTab === "users" ? "active" : ""}" onclick="setSettingsTab('users')">User Management <span class="tab-count">${portalUsers.length}</span></button>
+          <button type="button" class="net-tab ${activeSettingsTab === "notifications" ? "active" : ""}" onclick="setSettingsTab('notifications')">Notifications ${notifBadge}</button>
         </div>
       `;
+
+      if (activeSettingsTab === "notifications" && typeof renderNotificationsSettingsTab === "function") {
+        container.innerHTML = renderNotificationsSettingsTab(settingsTabsHtml, stageClass);
+        return;
+      }
 
       if (activeSettingsTab === "users") {
         const uRows = portalUsers.length === 0
@@ -6208,6 +6573,7 @@
             <button type="button" class="btn-primary" onclick="openOciModal()">+ Add Oracle Tenancy</button>
           </div>
           ${listHtml}
+          ${typeof renderAwsSettingsSection === "function" ? renderAwsSettingsSection() : ""}
         </div>
       `;
     }
@@ -10842,36 +11208,6 @@
         if (fwStatusFilter === "AdminDown" && !(fw.admin_down_interfaces?.length > 0)) return false;
         if (!q) return true;
         const txt = [fw.name, fw.hostname, fw.host, fw.public_ip, fw.serial, fw.location, fw.firmware, fw.vendor].join(" ").toLowerCase();
-        return txt.includes(q);
-      });
-    }
-
-    function toggleFwExpand(fwId) {
-      if (fwExpandedIds.has(fwId)) fwExpandedIds.delete(fwId);
-      else fwExpandedIds.add(fwId);
-      renderFwTabBody(false);
-    }
-
-    function expandAllFw() {
-      getFilteredFirewalls().forEach(f => fwExpandedIds.add(f.id));
-      renderFwTabBody(false);
-    }
-
-    function collapseAllFw() {
-      fwExpandedIds.clear();
-      renderFwTabBody(false);
-    }
-
-    function renderFwFleetTab(animate) {
-      const animClass = animate ? "animate-stage" : "";
-      const vStats = fwSummary.vendors || {};
-
-      const vendorCardsHtml = ["fortinet", "paloalto", "checkpoint"].map(vk => {
-        const info = {
-          fortinet: { name: "Fortinet FortiGate", api: "FortiOS REST API" },
-          paloalto: { name: "Palo Alto Networks", api: "PAN-OS XML API" },
-          checkpoint: { name: "Check Point Quantum", api: "Gaia Web API" }
-        }[vk];
         const st = vStats[vk] || { total: 0, healthy: 0, critical: 0, down: 0 };
         const enabled = !!fwVendorEnabled[vk];
         const selected = fwVendorFilter === vk;
@@ -14208,22 +14544,28 @@
       }
     }
 
-    // Load local cached data once on page open (never triggers OCI Cloud API)
+    // Load local cached data once on page open (never triggers OCI/AWS Cloud API)
     updateTopbarUserBadge();
+    if (typeof updateCloudProviderChrome === "function") updateCloudProviderChrome();
     renderPage(false);
-    Promise.allSettled([fetchAuthSession(), fetchUsersList(false), fetchSnmpData(false), fetchTenancies(false), fetchNetworkData(false), fetchComputeData(false), fetchStorageData(false), fetchLbData(false), fetchCcData(false)]).then(() => {
+    Promise.allSettled([fetchAuthSession(), fetchUsersList(false), fetchSnmpData(false), fetchTenancies(false), fetchNetworkData(false), fetchComputeData(false), fetchStorageData(false), fetchLbData(false), fetchCcData(false), fetchAwsAccounts(false), fetchAwsVpcData(false), fetchAwsComputeData(false), fetchNotificationsConfig(false)]).then(() => {
       updateTopbarUserBadge();
+      if (typeof updateCloudProviderChrome === "function") updateCloudProviderChrome();
       renderPage(false);
     });
 
-    // Background local-cache refresh every 60s (reads compute_cache.json / connectivity_cache.json; never triggers OCI API directly from browser)
+    // Background local-cache refresh every 60s (reads compute_cache.json / aws_compute_cache.json; never triggers Cloud API directly from browser)
     setInterval(() => {
       if (currentPage === "Dashboard") {
-        Promise.allSettled([fetchSnmpData(false), fetchNetworkData(false), fetchComputeData(false), fetchStorageData(false), fetchLbData(false), fetchCcData(false)]).then(() => {
+        Promise.allSettled([fetchSnmpData(false), fetchNetworkData(false), fetchComputeData(false), fetchStorageData(false), fetchLbData(false), fetchCcData(false), fetchAwsVpcData(false), fetchAwsComputeData(false)]).then(() => {
           if (currentPage === "Dashboard") renderPage(false);
         });
       } else if (currentPage === "Instances") {
-        fetchComputeData(true);
+        if (typeof activeCloudProvider !== "undefined" && activeCloudProvider === "AWS") {
+          fetchAwsComputeData(true);
+        } else {
+          fetchComputeData(true);
+        }
       } else if (currentPage === "Customer Connectivity") {
         fetchCcData(true);
       }

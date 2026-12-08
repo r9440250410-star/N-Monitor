@@ -76,8 +76,10 @@ from firewall_engine.router import (
 )
 from user_auth import user_router
 from snmp_engine import snmp_router, start_snmp_engine, stop_snmp_engine
-from monitoring_store import monitoring_router, record_oci_cache_diff
+from monitoring_store import check_cloud_instance_thresholds, monitoring_router, record_oci_cache_diff
 from costing_engine import costing_router, start_costing_scheduler, stop_costing_scheduler
+from aws_router import aws_router, start_aws_sync, stop_aws_sync
+from notifications_engine import notifications_router
 
 SYNC_INTERVAL_MINUTES = 60
 SYNC_INTERVAL_SECONDS = SYNC_INTERVAL_MINUTES * 60
@@ -639,6 +641,7 @@ def _sync_compute_blocking() -> Dict[str, Any]:
         "tenancy_results": tenancy_results,
     }
     save_compute_cache(comp_cache)
+    check_cloud_instance_thresholds("OCI", comp_cache.get("instances", []))
     return comp_cache
 
 
@@ -823,6 +826,7 @@ def _refresh_instance_metrics_blocking() -> None:
                 inst["lifecycle_state"] = met["lifecycle_state"]
             inst["metrics_updated_at"] = met.get("metrics_updated_at")
     save_compute_cache(comp_cache)
+    check_cloud_instance_thresholds("OCI", insts)
 
 
 async def periodic_instance_metrics_loop() -> None:
@@ -858,9 +862,11 @@ async def lifespan(_app: FastAPI):
     await start_firewall_engine()
     await start_snmp_engine()
     start_costing_scheduler()
+    await start_aws_sync()
     try:
         yield
     finally:
+        await stop_aws_sync()
         await stop_costing_scheduler()
         await stop_snmp_engine()
         await stop_firewall_engine()
@@ -887,6 +893,8 @@ app.include_router(user_router)
 app.include_router(snmp_router)
 app.include_router(monitoring_router)
 app.include_router(costing_router)
+app.include_router(aws_router)
+app.include_router(notifications_router)
 
 
 class TenancyValidatePayload(BaseModel):
