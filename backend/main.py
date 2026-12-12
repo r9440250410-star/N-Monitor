@@ -76,7 +76,13 @@ from firewall_engine.router import (
 )
 from user_auth import user_router
 from snmp_engine import snmp_router, start_snmp_engine, stop_snmp_engine
-from monitoring_store import check_cloud_instance_thresholds, monitoring_router, record_oci_cache_diff
+from monitoring_store import (
+    check_cloud_instance_thresholds,
+    monitoring_router,
+    oci_sync_notification_batch,
+    purge_cloud_baseline,
+    record_oci_cache_diff,
+)
 from costing_engine import costing_router, start_costing_scheduler, stop_costing_scheduler
 from aws_router import aws_router, start_aws_sync, stop_aws_sync
 from notifications_engine import notifications_router
@@ -646,84 +652,88 @@ def _sync_compute_blocking() -> Dict[str, Any]:
 
 
 def _sync_all_tenancies_blocking() -> Dict[str, Any]:
-    tenancies = load_tenancies()
-    enabled_tenancies = [t for t in tenancies if t.get("enabled", True)]
+    with oci_sync_notification_batch():
+        tenancies = load_tenancies()
+        enabled_tenancies = [t for t in tenancies if t.get("enabled", True)]
 
-    cache = empty_network_cache()
-    now_dt = datetime.now(timezone.utc)
-    next_dt = now_dt + timedelta(minutes=SYNC_INTERVAL_MINUTES)
+        cache = empty_network_cache()
+        now_dt = datetime.now(timezone.utc)
+        next_dt = now_dt + timedelta(minutes=SYNC_INTERVAL_MINUTES)
 
-    if not enabled_tenancies:
-        cache["sync_info"]["last_sync_at"] = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-        cache["sync_info"]["next_sync_at"] = next_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        if not enabled_tenancies:
+            cache["sync_info"]["last_sync_at"] = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            cache["sync_info"]["next_sync_at"] = next_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            save_network_cache(cache)
+            _sync_compute_blocking()
+            _sync_storage_blocking()
+            _sync_lb_blocking()
+            _sync_connectivity_blocking()
+            return cache
+
+        errors: List[str] = []
+        tenancy_results: List[dict] = []
+        updated_tenancies = list(tenancies)
+
+        for idx, tenancy in enumerate(updated_tenancies):
+            if not tenancy.get("enabled", True):
+                continue
+            try:
+                res = sync_tenancy_networking(tenancy)
+                cache["vcns"].extend(res["vcns"])
+                cache["subnets"].extend(res["subnets"])
+                cache["route_tables"].extend(res["route_tables"])
+                cache["security_lists"].extend(res["security_lists"])
+                cache["nsgs"].extend(res["nsgs"])
+                cache["gateways"].extend(res["gateways"])
+
+                tenancy["auth_status"] = "Authenticated"
+                tenancy["auth_message"] = (
+                    f"Synced {len(res['vcns'])} VCN(s) across {len(res['regions'])} region(s)"
+                )
+                tenancy["last_synced_at"] = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+                updated_tenancies[idx] = tenancy
+
+                tenancy_results.append({
+                    "tenancy_id": tenancy["id"],
+                    "tenancy_name": tenancy["tenancy_name"],
+                    "status": "ok",
+                    "regions": res["regions"],
+                    "vcns": len(res["vcns"]),
+                    "subnets": len(res["subnets"]),
+                    "message": tenancy["auth_message"],
+                })
+            except Exception as exc:
+                err_msg = str(exc)
+                errors.append(f"{tenancy['tenancy_name']}: {err_msg}")
+                tenancy["auth_status"] = "Sync Error"
+                tenancy["auth_message"] = err_msg
+                updated_tenancies[idx] = tenancy
+
+                tenancy_results.append({
+                    "tenancy_id": tenancy["id"],
+                    "tenancy_name": tenancy["tenancy_name"],
+                    "status": "error",
+                    "regions": [],
+                    "vcns": 0,
+                    "subnets": 0,
+                    "message": err_msg,
+                })
+
+        save_tenancies(updated_tenancies)
+        cache["sync_info"] = {
+            "last_sync_at": now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "next_sync_at": next_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "sync_interval_minutes": SYNC_INTERVAL_MINUTES,
+            "is_syncing": False,
+            "last_error": " | ".join(errors),
+            "tenancy_results": tenancy_results,
+        }
         save_network_cache(cache)
         _sync_compute_blocking()
+        _sync_storage_blocking()
+        _sync_lb_blocking()
+        _sync_connectivity_blocking()
         return cache
-
-    errors: List[str] = []
-    tenancy_results: List[dict] = []
-    updated_tenancies = list(tenancies)
-
-    for idx, tenancy in enumerate(updated_tenancies):
-        if not tenancy.get("enabled", True):
-            continue
-        try:
-            res = sync_tenancy_networking(tenancy)
-            cache["vcns"].extend(res["vcns"])
-            cache["subnets"].extend(res["subnets"])
-            cache["route_tables"].extend(res["route_tables"])
-            cache["security_lists"].extend(res["security_lists"])
-            cache["nsgs"].extend(res["nsgs"])
-            cache["gateways"].extend(res["gateways"])
-
-            tenancy["auth_status"] = "Authenticated"
-            tenancy["auth_message"] = (
-                f"Synced {len(res['vcns'])} VCN(s) across {len(res['regions'])} region(s)"
-            )
-            tenancy["last_synced_at"] = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-            updated_tenancies[idx] = tenancy
-
-            tenancy_results.append({
-                "tenancy_id": tenancy["id"],
-                "tenancy_name": tenancy["tenancy_name"],
-                "status": "ok",
-                "regions": res["regions"],
-                "vcns": len(res["vcns"]),
-                "subnets": len(res["subnets"]),
-                "message": tenancy["auth_message"],
-            })
-        except Exception as exc:
-            err_msg = str(exc)
-            errors.append(f"{tenancy['tenancy_name']}: {err_msg}")
-            tenancy["auth_status"] = "Sync Error"
-            tenancy["auth_message"] = err_msg
-            updated_tenancies[idx] = tenancy
-
-            tenancy_results.append({
-                "tenancy_id": tenancy["id"],
-                "tenancy_name": tenancy["tenancy_name"],
-                "status": "error",
-                "regions": [],
-                "vcns": 0,
-                "subnets": 0,
-                "message": err_msg,
-            })
-
-    save_tenancies(updated_tenancies)
-    cache["sync_info"] = {
-        "last_sync_at": now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "next_sync_at": next_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "sync_interval_minutes": SYNC_INTERVAL_MINUTES,
-        "is_syncing": False,
-        "last_error": " | ".join(errors),
-        "tenancy_results": tenancy_results,
-    }
-    save_network_cache(cache)
-    _sync_compute_blocking()
-    _sync_storage_blocking()
-    _sync_lb_blocking()
-    _sync_connectivity_blocking()
-    return cache
 
 
 async def run_sync_locked() -> Dict[str, Any]:
@@ -940,6 +950,19 @@ def serve_ui():
     raise HTTPException(status_code=404, detail="Frontend index.html not found.")
 
 
+@app.get("/n-monitor-logo.jpg")
+def serve_logo():
+    """Serve the N-Monitor brand logo image."""
+    logo_path = os.path.join(os.path.dirname(FRONTEND_INDEX), "n-monitor-logo.jpg")
+    if os.path.exists(logo_path):
+        return FileResponse(
+            logo_path,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+    raise HTTPException(status_code=404, detail="Logo not found.")
+
+
 @app.get("/api/health")
 def health_check():
     return {"status": "ok", "sync_interval_minutes": SYNC_INTERVAL_MINUTES}
@@ -1134,10 +1157,18 @@ async def toggle_oci_tenancy(item_id: str):
 @app.delete("/api/tenancies/oci/{item_id}")
 async def delete_oci_tenancy(item_id: str):
     items = load_tenancies()
+    removed = next((i for i in items if i["id"] == item_id), None)
     new_items = [i for i in items if i["id"] != item_id]
     if len(new_items) == len(items):
         raise HTTPException(status_code=404, detail="Tenancy configuration not found.")
     save_tenancies(new_items)
+    if removed:
+        purge_cloud_baseline(
+            "OCI",
+            tenancy_id=str(removed.get("id") or ""),
+            tenancy_name=str(removed.get("tenancy_name") or ""),
+            clear_all=(len(new_items) == 0),
+        )
     await run_sync_locked()
     return {"deleted": True, "id": item_id}
 

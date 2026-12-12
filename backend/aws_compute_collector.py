@@ -47,7 +47,8 @@ def _fetch_cloudwatch_ec2_metrics(
         return {}
 
     end_time = datetime.now(timezone.utc)
-    start_time = end_time - timedelta(minutes=20)
+    start_time_1m = end_time - timedelta(minutes=15)
+    start_time_5m = end_time - timedelta(minutes=20)
     metric_specs = [
         ("CPUUtilization", "Average", "cpu_percent"),
         ("NetworkIn", "Sum", "network_in_bytes"),
@@ -57,14 +58,12 @@ def _fetch_cloudwatch_ec2_metrics(
         ("StatusCheckFailed", "Maximum", "status_check_failed"),
     ]
 
-    # CloudWatch get_metric_data supports max 500 queries per call; 6 metrics/instance -> batch by 80 instances
-    for batch_start in range(0, len(instance_ids), 80):
-        batch = instance_ids[batch_start: batch_start + 80]
+    def _run_cw_batch(batch_ids: List[str], period_sec: int, st_time: datetime) -> None:
         queries: List[Dict[str, Any]] = []
         qmap: Dict[str, tuple] = {}
-        for idx, iid in enumerate(batch):
+        for idx, iid in enumerate(batch_ids):
             for m_name, stat, field_key in metric_specs:
-                qid = f"q_{idx}_{field_key}"
+                qid = f"q_{period_sec}_{idx}_{field_key}"
                 qmap[qid] = (iid, field_key)
                 queries.append({
                     "Id": qid,
@@ -74,14 +73,79 @@ def _fetch_cloudwatch_ec2_metrics(
                             "MetricName": m_name,
                             "Dimensions": [{"Name": "InstanceId", "Value": iid}],
                         },
-                        "Period": 300,
+                        "Period": period_sec,
                         "Stat": stat,
                     },
                     "ReturnData": True,
                 })
+        resp = cw.get_metric_data(
+            MetricDataQueries=queries,
+            StartTime=st_time,
+            EndTime=end_time,
+            ScanBy="TimestampDescending",
+        )
+        now_iso = utc_now_iso()
+        for res in resp.get("MetricDataResults", []) or []:
+            qid = res.get("Id", "")
+            if qid not in qmap:
+                continue
+            iid, field_key = qmap[qid]
+            vals = res.get("Values") or []
+            if not vals:
+                continue
+            entry = metrics_by_id.setdefault(iid, {"metrics_updated_at": now_iso})
+            if field_key not in entry:
+                val = float(vals[0])
+                entry[field_key] = round(val, 2) if field_key == "cpu_percent" else round(val, 0)
+
+    # Query 1-minute granularity first (for Detailed Monitoring), then fall back to 5-minute (Basic Monitoring)
+    for batch_start in range(0, len(instance_ids), 80):
+        batch = instance_ids[batch_start: batch_start + 80]
         try:
+            _run_cw_batch(batch, 60, start_time_1m)
+            missing_cpu = [iid for iid in batch if "cpu_percent" not in metrics_by_id.get(iid, {})]
+            if missing_cpu:
+                _run_cw_batch(missing_cpu, 300, start_time_5m)
+        except ClientError as exc:
+            code = (exc.response.get("Error") or {}).get("Code", "")
+            if code in ("UnauthorizedOperation", "AccessDenied", "AccessDeniedException"):
+                return metrics_by_id
+        except Exception:
+            pass
+    start_time = start_time_5m
+
+    # Query CloudWatch Agent (CWAgent) mem_used_percent when installed on EC2 instances
+    try:
+        inst_set = set(instance_ids)
+        mem_queries: List[Dict[str, Any]] = []
+        mem_qmap: Dict[str, str] = {}
+        seen_mem_iids = set()
+        paginator = cw.get_paginator("list_metrics")
+        for page in paginator.paginate(Namespace="CWAgent", MetricName="mem_used_percent"):
+            for m in page.get("Metrics", []) or []:
+                dims = m.get("Dimensions") or []
+                iid_dim = next((d.get("Value") for d in dims if d.get("Name") == "InstanceId"), "")
+                if iid_dim and iid_dim in inst_set and iid_dim not in seen_mem_iids:
+                    seen_mem_iids.add(iid_dim)
+                    qid = f"mem_{len(mem_queries)}"
+                    mem_qmap[qid] = iid_dim
+                    mem_queries.append({
+                        "Id": qid,
+                        "MetricStat": {
+                            "Metric": {
+                                "Namespace": "CWAgent",
+                                "MetricName": "mem_used_percent",
+                                "Dimensions": dims,
+                            },
+                            "Period": 300,
+                            "Stat": "Average",
+                        },
+                        "ReturnData": True,
+                    })
+        for b_start in range(0, len(mem_queries), 500):
+            m_batch = mem_queries[b_start: b_start + 500]
             resp = cw.get_metric_data(
-                MetricDataQueries=queries,
+                MetricDataQueries=m_batch,
                 StartTime=start_time,
                 EndTime=end_time,
                 ScanBy="TimestampDescending",
@@ -89,21 +153,15 @@ def _fetch_cloudwatch_ec2_metrics(
             now_iso = utc_now_iso()
             for res in resp.get("MetricDataResults", []) or []:
                 qid = res.get("Id", "")
-                if qid not in qmap:
-                    continue
-                iid, field_key = qmap[qid]
+                iid_val = mem_qmap.get(qid)
                 vals = res.get("Values") or []
-                if not vals:
-                    continue
-                entry = metrics_by_id.setdefault(iid, {"metrics_updated_at": now_iso})
-                val = float(vals[0])
-                entry[field_key] = round(val, 2) if field_key == "cpu_percent" else round(val, 0)
-        except ClientError as exc:
-            code = (exc.response.get("Error") or {}).get("Code", "")
-            if code in ("UnauthorizedOperation", "AccessDenied", "AccessDeniedException"):
-                return metrics_by_id
-        except Exception:
-            pass
+                if iid_val and vals:
+                    entry = metrics_by_id.setdefault(iid_val, {"metrics_updated_at": now_iso})
+                    entry["memory_percent"] = round(float(vals[0]), 2)
+    except ClientError:
+        pass
+    except Exception:
+        pass
 
     return metrics_by_id
 
@@ -416,6 +474,7 @@ def _sync_aws_compute_region(
             "enis": enis_out,
             "volumes": ebs_vols_out,
             "cpu_percent": cw_info.get("cpu_percent"),
+            "memory_percent": cw_info.get("memory_percent"),
             "network_in_bytes": cw_info.get("network_in_bytes"),
             "network_out_bytes": cw_info.get("network_out_bytes"),
             "disk_read_bytes": cw_info.get("disk_read_bytes"),
@@ -456,9 +515,9 @@ def _sync_aws_compute_region(
             "account_label": account_label,
         })
 
-    # 11. Launch Templates
+    # 11. Launch Configurations (EC2 Launch Templates + Auto Scaling Launch Configurations)
     raw_lts = _safe_paginate_ec2(ec2, "describe_launch_templates", "LaunchTemplates", warnings)
-    lts_out: List[Dict[str, Any]] = []
+    launch_configs_out: List[Dict[str, Any]] = []
     for lt in raw_lts:
         lt_id = lt.get("LaunchTemplateId", "")
         lt_name = lt.get("LaunchTemplateName", lt_id)
@@ -470,16 +529,20 @@ def _sync_aws_compute_region(
                 lt_data = vers[0].get("LaunchTemplateData") or {}
         except Exception:
             pass
-        lts_out.append({
+        launch_configs_out.append({
             "id": lt_id,
+            "config_id": lt_id,
             "launch_template_id": lt_id,
+            "config_kind": "EC2 Launch Template",
             "display_name": lt_name,
+            "version_info": f"v{lt.get('DefaultVersionNumber', '-')} / v{lt.get('LatestVersionNumber', '-')}",
             "default_version": lt.get("DefaultVersionNumber"),
             "latest_version": lt.get("LatestVersionNumber"),
             "instance_type": lt_data.get("InstanceType", "-"),
             "image_id": lt_data.get("ImageId", "-"),
             "key_name": lt_data.get("KeyName", "-"),
             "security_group_ids": lt_data.get("SecurityGroupIds") or [],
+            "ebs_optimized": bool(lt_data.get("EbsOptimized", False)),
             "created_by": lt.get("CreatedBy", "-"),
             "create_time": _iso_or_empty(lt.get("CreateTime")),
             "region": region,
@@ -488,10 +551,40 @@ def _sync_aws_compute_region(
             "account_label": account_label,
         })
 
-    # 12. Auto Scaling Groups (ec2 autoscaling client)
+    # 12. Auto Scaling Groups + Classic Auto Scaling Launch Configurations
     asgs_out: List[Dict[str, Any]] = []
     try:
         asg_client = session.client("autoscaling", region_name=region, config=BOTO_CONFIG)
+        try:
+            lc_pag = asg_client.get_paginator("describe_launch_configurations")
+            for page in lc_pag.paginate():
+                for lc in page.get("LaunchConfigurations", []) or []:
+                    lc_name = lc.get("LaunchConfigurationName", "")
+                    lc_arn = lc.get("LaunchConfigurationARN") or lc_name
+                    launch_configs_out.append({
+                        "id": lc_arn,
+                        "config_id": lc_name,
+                        "launch_template_id": lc_name,
+                        "config_kind": "Auto Scaling Launch Config",
+                        "display_name": lc_name,
+                        "version_info": "-",
+                        "default_version": None,
+                        "latest_version": None,
+                        "instance_type": lc.get("InstanceType", "-"),
+                        "image_id": lc.get("ImageId", "-"),
+                        "key_name": lc.get("KeyName") or "-",
+                        "security_group_ids": lc.get("SecurityGroups") or [],
+                        "ebs_optimized": bool(lc.get("EbsOptimized", False)),
+                        "created_by": lc.get("IamInstanceProfile") or "-",
+                        "create_time": _iso_or_empty(lc.get("CreatedTime")),
+                        "region": region,
+                        "account_db_id": account_db_id,
+                        "account_id": account_id,
+                        "account_label": account_label,
+                    })
+        except Exception:
+            pass
+
         asg_pag = asg_client.get_paginator("describe_auto_scaling_groups")
         for page in asg_pag.paginate():
             for grp in page.get("AutoScalingGroups", []) or []:
@@ -593,15 +686,130 @@ def _sync_aws_compute_region(
     except Exception:
         pass
 
+    # 16. Reserved Instances (ec2:DescribeReservedInstances)
+    ris_out: List[Dict[str, Any]] = []
+    try:
+        for ri in (ec2.describe_reserved_instances().get("ReservedInstances") or []):
+            ri_id = ri.get("ReservedInstancesId", "")
+            dur_s = ri.get("Duration")
+            dur_label = f"{int(dur_s) // 86400}d" if dur_s else "-"
+            ris_out.append({
+                "id": ri_id,
+                "reserved_instances_id": ri_id,
+                "display_name": _extract_name_tag(ri.get("Tags"), f"{ri.get('InstanceType', '-')} ({ri_id[:10]})"),
+                "instance_type": ri.get("InstanceType", "-"),
+                "instance_count": ri.get("InstanceCount", 0),
+                "availability_zone": ri.get("AvailabilityZone") or "-",
+                "scope": ri.get("Scope", "-"),
+                "product_description": ri.get("ProductDescription", "-"),
+                "offering_class": ri.get("OfferingClass", "-"),
+                "offering_type": ri.get("OfferingType", "-"),
+                "instance_tenancy": ri.get("InstanceTenancy", "default"),
+                "duration": dur_label,
+                "fixed_price": ri.get("FixedPrice"),
+                "currency_code": ri.get("CurrencyCode", "USD"),
+                "start_time": _iso_or_empty(ri.get("Start")),
+                "end_time": _iso_or_empty(ri.get("End")),
+                "state": ri.get("State", "-"),
+                "region": region,
+                "account_db_id": account_db_id,
+                "account_id": account_id,
+                "account_label": account_label,
+            })
+    except ClientError as exc:
+        code = (exc.response.get("Error") or {}).get("Code", "")
+        if code not in ("UnauthorizedOperation", "AccessDenied", "AccessDeniedException"):
+            warnings.append(f"reserved_instances: {code}")
+    except Exception:
+        pass
+
+    # 17. Elastic IPs (ec2:DescribeAddresses)
+    eips_out: List[Dict[str, Any]] = []
+    try:
+        for addr in (ec2.describe_addresses().get("Addresses") or []):
+            alloc_id = addr.get("AllocationId") or addr.get("PublicIp", "")
+            inst_id = addr.get("InstanceId") or ""
+            eips_out.append({
+                "id": alloc_id,
+                "allocation_id": addr.get("AllocationId") or "-",
+                "association_id": addr.get("AssociationId") or "-",
+                "display_name": _extract_name_tag(addr.get("Tags"), addr.get("PublicIp") or alloc_id),
+                "public_ip": addr.get("PublicIp") or "-",
+                "private_ip": addr.get("PrivateIpAddress") or "-",
+                "domain": addr.get("Domain", "vpc"),
+                "instance_id": inst_id,
+                "instance_name": inst_name_by_id.get(inst_id, inst_id) if inst_id else "-",
+                "network_interface_id": addr.get("NetworkInterfaceId") or "-",
+                "network_border_group": addr.get("NetworkBorderGroup") or region,
+                "public_ipv4_pool": addr.get("PublicIpv4Pool") or "amazon",
+                "tags": _tags_to_dict(addr.get("Tags")),
+                "region": region,
+                "account_db_id": account_db_id,
+                "account_id": account_id,
+                "account_label": account_label,
+            })
+    except ClientError as exc:
+        code = (exc.response.get("Error") or {}).get("Code", "")
+        if code not in ("UnauthorizedOperation", "AccessDenied", "AccessDeniedException"):
+            warnings.append(f"addresses: {code}")
+    except Exception:
+        pass
+
+    # 18. Network Interfaces (ENIs) across the region
+    raw_enis = _safe_paginate_ec2(ec2, "describe_network_interfaces", "NetworkInterfaces", warnings)
+    enis_region_out: List[Dict[str, Any]] = []
+    for eni in (raw_enis or []):
+        eni_id = eni.get("NetworkInterfaceId", "")
+        att = eni.get("Attachment") or {}
+        assoc = eni.get("Association") or {}
+        eni_vid = eni.get("VpcId") or ""
+        eni_sid = eni.get("SubnetId") or ""
+        att_inst = att.get("InstanceId") or ""
+        enis_region_out.append({
+            "id": eni_id,
+            "eni_id": eni_id,
+            "display_name": _extract_name_tag(eni.get("TagSet"), eni_id),
+            "description": eni.get("Description") or "-",
+            "interface_type": eni.get("InterfaceType") or "interface",
+            "status": eni.get("Status") or "-",
+            "vpc_id": eni_vid or "-",
+            "vpc_name": vpc_names.get(eni_vid, eni_vid or "-"),
+            "subnet_id": eni_sid or "-",
+            "subnet_name": subnet_names.get(eni_sid, eni_sid or "-"),
+            "availability_zone": eni.get("AvailabilityZone") or "-",
+            "private_ip": eni.get("PrivateIpAddress") or "-",
+            "private_dns_name": eni.get("PrivateDnsName") or "-",
+            "public_ip": assoc.get("PublicIp") or "",
+            "mac_address": eni.get("MacAddress") or "-",
+            "source_dest_check": bool(eni.get("SourceDestCheck", True)),
+            "instance_id": att_inst,
+            "instance_name": inst_name_by_id.get(att_inst, att_inst) if att_inst else "-",
+            "device_index": att.get("DeviceIndex"),
+            "attachment_status": att.get("Status") or ("detached" if not att_inst else "-"),
+            "security_groups": [
+                {"group_id": g.get("GroupId", ""), "group_name": g.get("GroupName", "")}
+                for g in (eni.get("Groups") or [])
+            ],
+            "ipv6_addresses": [x.get("Ipv6Address") for x in (eni.get("Ipv6Addresses") or []) if x.get("Ipv6Address")],
+            "region": region,
+            "account_db_id": account_db_id,
+            "account_id": account_id,
+            "account_label": account_label,
+        })
+
     return {
         "instances": instances_out,
+        "reserved_instances": ris_out,
+        "amis": amis_out,
+        "elastic_ips": eips_out,
+        "network_interfaces": enis_region_out,
+        "launch_configurations": launch_configs_out,
+        "launch_templates": launch_configs_out,
+        "auto_scaling_groups": asgs_out,
         "maintenance_events": events_out,
         "dedicated_hosts": hosts_out,
-        "launch_templates": lts_out,
-        "auto_scaling_groups": asgs_out,
         "placement_groups": pgs_out,
         "capacity_reservations": crs_out,
-        "amis": amis_out,
         "key_pairs": kps_out,
     }
 
@@ -628,13 +836,17 @@ def sync_aws_account_compute(account_cfg: Dict[str, Any]) -> Dict[str, Any]:
 
     combined: Dict[str, List[Dict[str, Any]]] = {
         "instances": [],
-        "maintenance_events": [],
-        "dedicated_hosts": [],
+        "reserved_instances": [],
+        "amis": [],
+        "elastic_ips": [],
+        "network_interfaces": [],
+        "launch_configurations": [],
         "launch_templates": [],
         "auto_scaling_groups": [],
+        "maintenance_events": [],
+        "dedicated_hosts": [],
         "placement_groups": [],
         "capacity_reservations": [],
-        "amis": [],
         "key_pairs": [],
     }
     region_errors: List[str] = []

@@ -35,19 +35,59 @@ def _verify_password(password: str, salt_hex: str, hash_hex: str) -> bool:
     return hmac.compare_digest(computed, hash_hex)
 
 
+def _ensure_default_admin(store: Dict[str, Any]) -> bool:
+    """Ensure default admin/admin user exists and portal login gate is enabled."""
+    changed = False
+    users = store.get("users")
+    if not isinstance(users, list):
+        users = []
+        store["users"] = users
+        changed = True
+    if len(users) == 0:
+        salt_hex, hash_hex = _hash_password("admin")
+        now_iso = _utc_now_iso()
+        users.append({
+            "id": "admin-default",
+            "username": "admin",
+            "full_name": "Administrator",
+            "email": "",
+            "role": "Admin",
+            "enabled": True,
+            "must_change_password": False,
+            "password_salt": salt_hex,
+            "password_hash": hash_hex,
+            "created_at": now_iso,
+            "password_updated_at": now_iso,
+            "last_login_at": "",
+        })
+        store["require_login"] = True
+        changed = True
+    elif "require_login" not in store:
+        store["require_login"] = True
+        changed = True
+    return changed
+
+
 def _load_store() -> Dict[str, Any]:
     if not os.path.exists(USERS_FILE):
-        return {"require_login": False, "users": []}
+        store: Dict[str, Any] = {"require_login": True, "users": []}
+        _ensure_default_admin(store)
+        _save_store(store)
+        return store
     try:
         with open(USERS_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
         if not isinstance(data, dict):
-            return {"require_login": False, "users": []}
-        data.setdefault("require_login", False)
+            data = {"require_login": True, "users": []}
+        data.setdefault("require_login", True)
         data.setdefault("users", [])
+        if _ensure_default_admin(data):
+            _save_store(data)
         return data
     except Exception:
-        return {"require_login": False, "users": []}
+        store = {"require_login": True, "users": []}
+        _ensure_default_admin(store)
+        return store
 
 
 def _save_store(store: Dict[str, Any]) -> None:

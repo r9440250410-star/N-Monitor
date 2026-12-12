@@ -8,12 +8,14 @@ HUNG, HIGH_SESSION, HIGH_CPU, HIGH_MEM, UP, DOWN) and Firewall events.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 import sqlite3
+import threading
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from fastapi import APIRouter, Query
 
@@ -60,6 +62,10 @@ def _init_monitoring_db() -> None:
             conn.execute("ALTER TABLE monitoring_events ADD COLUMN last_seen_iso TEXT NOT NULL DEFAULT ''")
         if "environment" not in cols:
             conn.execute("ALTER TABLE monitoring_events ADD COLUMN environment TEXT NOT NULL DEFAULT 'Production'")
+        if "cloud" not in cols:
+            conn.execute("ALTER TABLE monitoring_events ADD COLUMN cloud TEXT NOT NULL DEFAULT ''")
+        if "account_name" not in cols:
+            conn.execute("ALTER TABLE monitoring_events ADD COLUMN account_name TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_mon_ev_ts ON monitoring_events(ts DESC)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_mon_ev_cat ON monitoring_events(category, action)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_mon_ev_res ON monitoring_events(category, resource_type, resource_id, ts DESC)")
@@ -83,7 +89,7 @@ def _init_monitoring_db() -> None:
         conn.close()
 
 
-_REPEATABLE_ALERT_ACTIONS = {"DOWN", "UNREACHABLE", "STOPPED", "HUNG", "HIGH_CPU", "HIGH_MEM", "HIGH_SESSION"}
+_REPEATABLE_ALERT_ACTIONS = {"DOWN", "UNREACHABLE", "STOPPED", "HUNG", "HIGH_CPU", "HIGH_MEM", "HIGH_SESSION", "IF_DOWN", "ADMIN_DOWN", "HA_SPLIT"}
 
 
 def _cooldown_seconds_for_env(environment: str) -> int:
@@ -91,6 +97,44 @@ def _cooldown_seconds_for_env(environment: str) -> int:
     if any(k in env_l for k in ("non", "dev", "test", "stag", "qa", "uat", "sandbox")):
         return 3600  # 60 minutes for Non-Prod
     return 900  # 15 minutes for Production
+
+
+def _derive_cloud_label(category: str) -> str:
+    cat = str(category or "").strip()
+    if cat.startswith("OCI"):
+        return "OCI"
+    if cat.startswith("AWS"):
+        return "AWS"
+    if cat.startswith("Firewall"):
+        return "Firewalls"
+    if cat == "SNMP":
+        return "SNMP"
+    return cat or "-"
+
+
+def _derive_account_name(category: str, details: str, meta: Optional[Dict[str, Any]] = None) -> str:
+    if isinstance(meta, dict):
+        aname = str(meta.get("account_name") or meta.get("tenancy_name") or "").strip()
+        if aname:
+            return aname
+        aid = str(meta.get("account_id") or "").strip()
+        if aid and not str(category or "").startswith("OCI"):
+            lbl = _aws_account_label_map().get(aid)
+            return f"{lbl} ({aid})" if lbl else f"AWS-{aid}"
+    det = str(details or "")
+    import re as _re
+    m_ten = _re.search(r"tenancy_name=([^,;]+)", det)
+    if m_ten and m_ten.group(1).strip() not in ("", "-", "None"):
+        return m_ten.group(1).strip()
+    m_aws = _re.search(r"account_id=([0-9]{12})", det)
+    if m_aws:
+        aid = m_aws.group(1)
+        lbl = _aws_account_label_map().get(aid)
+        return f"{lbl} ({aid})" if lbl else f"AWS-{aid}"
+    m_cmp = _re.search(r"compartment=([^,;]+)", det)
+    if m_cmp and m_cmp.group(1).strip() not in ("", "-", "None"):
+        return m_cmp.group(1).strip()
+    return "-"
 
 
 def record_monitoring_event(
@@ -143,11 +187,13 @@ def record_monitoring_event(
                         conn.commit()
                         return
 
+            ev_cloud = _derive_cloud_label(category)
+            ev_acct = _derive_account_name(category, details, meta)
             conn.execute(
                 """
                 INSERT INTO monitoring_events
-                (ts, time_iso, category, resource_type, resource_id, resource_name, action, severity, summary, details, source, repeat_count, last_seen_iso, environment)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                (ts, time_iso, category, resource_type, resource_id, resource_name, action, severity, summary, details, source, repeat_count, last_seen_iso, environment, cloud, account_name)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
                 """,
                 (
                     now_ts,
@@ -163,6 +209,8 @@ def record_monitoring_event(
                     str(source),
                     now_iso,
                     env_str,
+                    ev_cloud,
+                    ev_acct,
                 ),
             )
             conn.execute("DELETE FROM monitoring_events WHERE ts < ?", (cutoff,))
@@ -232,6 +280,8 @@ def _extract_snapshot(item: Dict[str, Any], resource_type: str) -> Dict[str, Any
         "state": state,
         "region": str(item.get("region") or ""),
         "compartment": str(item.get("compartment_name") or ""),
+        "tenancy_id": str(item.get("tenancy_id") or ""),
+        "tenancy_name": str(item.get("tenancy_name") or ""),
     }
     if resource_type == "VCN":
         snap["cidr"] = ",".join(item.get("cidr_blocks") or ([item.get("cidr_block")] if item.get("cidr_block") else []))
@@ -292,6 +342,10 @@ def _extract_snapshot(item: Dict[str, Any], resource_type: str) -> Dict[str, Any
         )
     elif resource_type == "CPE":
         snap["ip_address"] = str(item.get("ip_address") or "")
+    elif resource_type == "DRG":
+        snap["attachments_count"] = len(item.get("attachments") or [])
+        snap["route_tables_count"] = len(item.get("route_tables") or [])
+        snap["route_distributions_count"] = len(item.get("route_distributions") or [])
     return snap
 
 
@@ -313,7 +367,7 @@ def _describe_diff(old_snap: Dict[str, Any], new_snap: Dict[str, Any]) -> Tuple[
     if new_state.upper() in ("TERMINATED", "TERMINATING") and old_state.upper() not in ("TERMINATED", "TERMINATING"):
         action = "TERMINATED"
     for key in sorted(set(old_snap.keys()) | set(new_snap.keys())):
-        if key == "rules_hash":
+        if key in ("rules_hash", "tenancy_id", "tenancy_name", "account_id"):
             continue
         ov = old_snap.get(key)
         nv = new_snap.get(key)
@@ -411,12 +465,56 @@ _AWS_DOMAIN_MAP: Dict[str, Tuple[str, List[Tuple[str, str]]]] = {
         "AWS Compute",
         [
             ("instances", "EC2 Instance"),
-            ("dedicated_hosts", "Dedicated Host"),
-            ("launch_templates", "Launch Template"),
+            ("reserved_instances", "Reserved Instance"),
+            ("amis", "AMI"),
+            ("elastic_ips", "Elastic IP"),
+            ("network_interfaces", "Network Interface"),
+            ("launch_configurations", "Launch Configuration"),
             ("auto_scaling_groups", "Auto Scaling Group"),
+            ("dedicated_hosts", "Dedicated Host"),
             ("placement_groups", "Placement Group"),
             ("capacity_reservations", "Capacity Reservation"),
-            ("amis", "AMI"),
+        ],
+    ),
+    "storage": (
+        "AWS Storage",
+        [
+            ("volumes", "EBS Volume"),
+            ("snapshots", "EBS Snapshot"),
+            ("lifecycle_policies", "Lifecycle Policy"),
+        ],
+    ),
+    "lb": (
+        "AWS Load Balancing",
+        [
+            ("load_balancers", "Load Balancer"),
+            ("target_groups", "Target Group"),
+            ("trust_stores", "Trust Store"),
+        ],
+    ),
+    "db": (
+        "AWS RDS",
+        [
+            ("db_clusters", "Aurora Cluster"),
+            ("db_instances", "RDS / Aurora DB"),
+            ("db_cluster_snapshots", "DB Cluster Snapshot"),
+            ("db_snapshots", "DB Snapshot"),
+        ],
+    ),
+    "connectivity": (
+        "AWS Connectivity",
+        [
+            ("customer_gateways", "Customer Gateway"),
+            ("vpn_gateways", "Virtual Private Gateway"),
+            ("vpn_concentrators", "VPN Concentrator"),
+            ("vpn_connections", "Site-to-Site VPN"),
+            ("client_vpn_endpoints", "Client VPN Endpoint"),
+            ("transit_gateways", "Transit Gateway"),
+            ("tgw_attachments", "TGW Attachment"),
+            ("tgw_policy_tables", "TGW Policy Table"),
+            ("tgw_route_tables", "TGW Route Table"),
+            ("tgw_multicast_domains", "TGW Multicast Domain"),
+            ("tgw_metering_policies", "TGW Metering Policy"),
         ],
     ),
 }
@@ -489,6 +587,56 @@ def _extract_aws_snapshot(item: Dict[str, Any], resource_type: str) -> Dict[str,
         snap["desired_capacity"] = item.get("desired_capacity")
         snap["min_size"] = item.get("min_size")
         snap["max_size"] = item.get("max_size")
+    elif resource_type == "Elastic IP":
+        snap["public_ip"] = str(item.get("public_ip") or "")
+        snap["instance_id"] = str(item.get("instance_id") or "")
+        snap["network_interface_id"] = str(item.get("network_interface_id") or "")
+    elif resource_type == "Network Interface":
+        snap["private_ip"] = str(item.get("private_ip") or "")
+        snap["public_ip"] = str(item.get("public_ip") or "")
+        snap["instance_id"] = str(item.get("instance_id") or "")
+    elif resource_type == "EBS Volume":
+        snap["size_gb"] = item.get("size_gb")
+        snap["volume_type"] = str(item.get("volume_type") or "")
+        snap["encrypted"] = bool(item.get("encrypted", False))
+        snap["attachments"] = sorted(
+            f"{a.get('instance_id', '-')}:{a.get('device', '-')}"
+            for a in (item.get("attachments") or []) if isinstance(a, dict)
+        )
+    elif resource_type == "Load Balancer":
+        snap["dns_name"] = str(item.get("dns_name") or "")
+        snap["scheme"] = str(item.get("scheme") or "")
+        snap["listeners_count"] = len(item.get("listeners") or [])
+    elif resource_type == "Target Group":
+        snap["port"] = item.get("port")
+        snap["protocol"] = str(item.get("protocol") or "")
+        snap["total_targets"] = item.get("total_targets")
+        snap["healthy_targets"] = item.get("healthy_targets")
+        snap["unhealthy_targets"] = item.get("unhealthy_targets")
+        snap["attached_lbs"] = sorted(item.get("load_balancer_names") or [])
+    elif resource_type == "Trust Store":
+        snap["ca_certs"] = item.get("number_of_ca_certificates")
+        snap["revoked"] = item.get("total_revoked_entries")
+    elif resource_type in ("Aurora Cluster", "RDS / Aurora DB"):
+        snap["engine"] = str(item.get("engine") or "")
+        snap["engine_version"] = str(item.get("engine_version") or "")
+        snap["role"] = str(item.get("role") or "")
+        snap["instance_class"] = str(item.get("db_instance_class") or "")
+        snap["multi_az"] = bool(item.get("multi_az", False))
+        snap["vpc_id"] = str(item.get("vpc_id") or "")
+    elif resource_type == "Site-to-Site VPN":
+        snap["tunnel_states"] = ",".join(
+            f"{t.get('outside_ip') or t.get('tunnel_index')}:{t.get('status') or '-'}"
+            for t in (item.get("tunnels") or [])
+        )
+        snap["customer_gateway_id"] = str(item.get("customer_gateway_id") or "")
+        snap["transit_gateway_id"] = str(item.get("transit_gateway_id") or "")
+        snap["vpn_gateway_id"] = str(item.get("vpn_gateway_id") or "")
+    elif resource_type == "TGW Route Table":
+        snap["routes_count"] = int(item.get("routes_count") or 0)
+    elif resource_type == "TGW Attachment":
+        snap["resource_id"] = str(item.get("resource_id") or "")
+        snap["associated_rt_id"] = str(item.get("associated_rt_id") or "")
     return snap
 
 
@@ -535,6 +683,7 @@ def _record_domain_cache_diff(
                 (category,),
             ).fetchall()
             is_first_seed = len(existing_rows) == 0
+            seeded_types = {row[0] for row in existing_rows}
             baseline_by_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
             deleted_names: Dict[Tuple[str, str], str] = {}
             for rtype, rid, rname, fp, sjson, status in existing_rows:
@@ -593,15 +742,16 @@ def _record_domain_cache_diff(
                         "account_name": acct_name,
                         "region": reg_val,
                         "scope": scope_val,
+                        "_oci_ctx": _extract_oci_event_context(item, rtype) if source_tag == "oci_sync" else {},
                     }
 
                     prev = baseline_by_key.get(key)
                     if prev is None:
-                        if not is_first_seed:
+                        if not is_first_seed and rtype in seeded_types:
                             recreated = (rtype, rname) in deleted_names
                             action = "RECREATED" if recreated else "CREATED"
                             summary = f"{rtype} '{rname}' {action.lower()}"
-                            details = ", ".join(f"{k}={v}" for k, v in snap.items() if k not in ("rules_hash",) and v not in ("", None))
+                            details = ", ".join(f"{k}={v}" for k, v in snap.items() if k not in ("rules_hash", "tenancy_id") and v not in ("", None))
                             events_to_insert.append((
                                 now_ts, now_iso, category, rtype, rid, rname,
                                 action, "info", summary, details, source_tag,
@@ -641,6 +791,25 @@ def _record_domain_cache_diff(
                     )
 
             if not is_first_seed:
+                sync_info = cache.get("sync_info") or {}
+                has_sync_errors = bool(str(sync_info.get("last_error") or "").strip())
+                failed_accts = set()
+                failed_regions_by_acct: Dict[str, set] = {}
+                for ar in (sync_info.get("account_results") or []):
+                    if not isinstance(ar, dict):
+                        continue
+                    st = str(ar.get("status") or "").lower()
+                    aid = str(ar.get("account_id") or "").strip()
+                    if st in ("error", "partial"):
+                        if aid:
+                            failed_accts.add(aid)
+                            if st == "partial":
+                                regs = failed_regions_by_acct.setdefault(aid, set())
+                                for part in str(ar.get("error") or "").split(";"):
+                                    if ":" in part:
+                                        reg = part.split(":", 1)[0].strip()
+                                        if reg:
+                                            regs.add(reg)
                 for (rtype, rid), prev in baseline_by_key.items():
                     if (rtype, rid) not in seen_keys and prev["status"] == "ACTIVE":
                         rname = prev["name"]
@@ -653,7 +822,30 @@ def _record_domain_cache_diff(
                             p_acct_id = p_acct_id or parts[0]
                             p_reg = p_reg or parts[1]
                             raw_del_id = parts[2]
-                        p_acct_name = (aws_acct_labels.get(p_acct_id) if p_acct_id else "") or (f"AWS-{p_acct_id}" if p_acct_id else str(psnap.get("compartment") or ""))
+                        # Never emit false DELETED alerts when a sync had errors or failed in this account/region
+                        if p_acct_id and p_acct_id in failed_accts:
+                            f_regs = failed_regions_by_acct.get(p_acct_id)
+                            if not f_regs or not p_reg or p_reg in f_regs:
+                                continue
+                        elif has_sync_errors and (not p_acct_id or len(seen_keys) == 0):
+                            continue
+                        p_acct_name = (aws_acct_labels.get(p_acct_id) if p_acct_id else "") or (f"AWS-{p_acct_id}" if p_acct_id else str(psnap.get("tenancy_name") or psnap.get("compartment") or ""))
+                        del_oci_ctx: Dict[str, Any] = {}
+                        if source_tag == "oci_sync":
+                            del_oci_ctx = {
+                                "tenancy_id": str(psnap.get("tenancy_id") or ""),
+                                "tenancy_name": str(psnap.get("tenancy_name") or ""),
+                                "vcn_name": str(psnap.get("vcn") or ""),
+                                "cidr": str(psnap.get("cidr") or ""),
+                                "attached_instance": str(psnap.get("attached_instance") or ""),
+                                "size_in_gbs": psnap.get("size_in_gbs"),
+                                "vpus_per_gb": psnap.get("vpus_per_gb"),
+                                "shape": str(psnap.get("shape") or ""),
+                                "ocpus": psnap.get("ocpus"),
+                                "memory_in_gbs": psnap.get("memory_in_gbs"),
+                                "private_ip": str(psnap.get("private_ip") or ""),
+                                "public_ip": str(psnap.get("public_ip") or ""),
+                            }
                         events_to_insert.append((
                             now_ts, now_iso, category, rtype, rid, rname,
                             "DELETED", "warning",
@@ -667,6 +859,7 @@ def _record_domain_cache_diff(
                             "account_name": p_acct_name,
                             "region": p_reg,
                             "scope": str(psnap.get("vpc") or psnap.get("vcn") or psnap.get("compartment") or ""),
+                            "_oci_ctx": del_oci_ctx,
                         })
                         conn.execute(
                             """
@@ -677,13 +870,19 @@ def _record_domain_cache_diff(
                         )
 
             if events_to_insert:
+                rows_with_meta = []
+                for idx, row in enumerate(events_to_insert):
+                    m = event_meta_list[idx] if idx < len(event_meta_list) else {}
+                    c_lbl = _derive_cloud_label(row[2])
+                    a_lbl = _derive_account_name(row[2], row[9], m)
+                    rows_with_meta.append(row + (c_lbl, a_lbl))
                 conn.executemany(
                     """
                     INSERT INTO monitoring_events
-                    (ts, time_iso, category, resource_type, resource_id, resource_name, action, severity, summary, details, source)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (ts, time_iso, category, resource_type, resource_id, resource_name, action, severity, summary, details, source, cloud, account_name)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    events_to_insert,
+                    rows_with_meta,
                 )
                 for idx, row in enumerate(events_to_insert):
                     ev_dict = {
@@ -705,13 +904,580 @@ def _record_domain_cache_diff(
             conn.close()
 
         if dispatched:
-            try:
-                from notifications_engine import dispatch_monitoring_events_email
-                dispatch_monitoring_events_email(dispatched)
-            except Exception:
-                pass
+            if source_tag == "oci_sync" and _is_oci_batch_active():
+                _enqueue_oci_batch_events(dispatched)
+            else:
+                try:
+                    out_events = correlate_oci_events(dispatched) if source_tag == "oci_sync" else dispatched
+                    from notifications_engine import dispatch_monitoring_events_email
+                    dispatch_monitoring_events_email(out_events)
+                except Exception:
+                    pass
     except Exception:
         pass
+
+
+_oci_batch_tls = threading.local()
+
+
+def _is_oci_batch_active() -> bool:
+    return int(getattr(_oci_batch_tls, "depth", 0) or 0) > 0
+
+
+def _enqueue_oci_batch_events(events: List[Dict[str, Any]]) -> None:
+    buf = getattr(_oci_batch_tls, "events", None)
+    if isinstance(buf, list):
+        buf.extend(events)
+
+
+@contextmanager
+def oci_sync_notification_batch() -> Iterator[None]:
+    """Buffer OCI domain diff events across Network/Compute/Storage/LB/Connectivity and dispatch once correlated."""
+    depth = int(getattr(_oci_batch_tls, "depth", 0) or 0)
+    if depth == 0:
+        _oci_batch_tls.events = []
+    _oci_batch_tls.depth = depth + 1
+    try:
+        yield
+    finally:
+        cur_depth = max(0, int(getattr(_oci_batch_tls, "depth", 1) or 1) - 1)
+        _oci_batch_tls.depth = cur_depth
+        if cur_depth == 0:
+            buffered = list(getattr(_oci_batch_tls, "events", []) or [])
+            _oci_batch_tls.events = []
+            if buffered:
+                try:
+                    correlated = correlate_oci_events(buffered)
+                    from notifications_engine import dispatch_monitoring_events_email
+                    dispatch_monitoring_events_email(correlated)
+                except Exception:
+                    pass
+
+
+def _extract_oci_event_context(item: Dict[str, Any], resource_type: str) -> Dict[str, Any]:
+    """Capture real OCI linking and sub-component metadata without altering resource_baseline comparison keys."""
+    ctx: Dict[str, Any] = {
+        "tenancy_id": str(item.get("tenancy_id") or "").strip(),
+        "tenancy_name": str(item.get("tenancy_name") or "").strip(),
+        "compartment_name": str(item.get("compartment_name") or "").strip(),
+        "vcn_id": str(item.get("vcn_id") or "").strip(),
+        "vcn_name": str(item.get("vcn_name") or "").strip(),
+    }
+    if resource_type == "VCN":
+        ctx["cidr"] = ", ".join(item.get("cidr_blocks") or ([item.get("cidr_block")] if item.get("cidr_block") else []))
+        ctx["default_route_table_id"] = str(item.get("default_route_table_id") or "").strip()
+        ctx["default_security_list_id"] = str(item.get("default_security_list_id") or "").strip()
+        ctx["default_dhcp_options_id"] = str(item.get("default_dhcp_options_id") or "").strip()
+        ctx["dns_label"] = str(item.get("dns_label") or "").strip()
+        ctx["vcn_domain_name"] = str(item.get("vcn_domain_name") or "").strip()
+    elif resource_type == "Instance":
+        ctx["availability_domain"] = str(item.get("availability_domain") or "").strip()
+        ctx["fault_domain"] = str(item.get("fault_domain") or "").strip()
+        ctx["shape"] = str(item.get("shape") or "").strip()
+        ctx["ocpus"] = item.get("ocpus")
+        ctx["memory_in_gbs"] = item.get("memory_in_gbs")
+        ctx["operating_system"] = str(item.get("operating_system") or "").strip()
+        ctx["image_name"] = str(item.get("image_name") or "").strip()
+        ctx["subnet_name"] = str(item.get("subnet_name") or "").strip()
+        ctx["vcn_name"] = str(item.get("vcn_name") or "").strip()
+        ctx["instance_configuration_name"] = str(item.get("instance_configuration_name") or "").strip()
+        ctx["boot_volume_size_in_gbs"] = item.get("boot_volume_size_in_gbs")
+        ctx["boot_volume_type"] = str(item.get("boot_volume_type") or "").strip()
+        ctx["boot_volume_vpus_per_gb"] = item.get("boot_volume_vpus_per_gb")
+        ctx["all_plugins_disabled"] = item.get("all_plugins_disabled")
+        ctx["management_disabled"] = item.get("management_disabled")
+        ctx["monitoring_disabled"] = item.get("monitoring_disabled")
+        ctx["metadata_items"] = [
+            {"key": str(m.get("key") or ""), "value": str(m.get("value") or "")}
+            for m in (item.get("metadata_items") or []) if isinstance(m, dict)
+        ]
+        ctx["agent_plugins"] = [
+            {"name": str(a.get("name") or ""), "desired_state": str(a.get("desired_state") or "")}
+            for a in (item.get("agent_plugins") or []) if isinstance(a, dict)
+        ]
+        ctx["vnics"] = [
+            {
+                "display_name": str(v.get("display_name") or ""),
+                "is_primary": bool(v.get("is_primary", False)),
+                "private_ip": str(v.get("private_ip") or "").strip(),
+                "public_ip": str(v.get("public_ip") or "").strip(),
+                "subnet_name": str(v.get("subnet_name") or "").strip(),
+                "subnet_cidr": str(v.get("subnet_cidr") or "").strip(),
+                "vcn_name": str(v.get("vcn_name") or "").strip(),
+                "mac_address": str(v.get("mac_address") or "").strip(),
+                "hostname": str(v.get("hostname") or "").strip(),
+                "lifecycle_state": str(v.get("lifecycle_state") or "").strip(),
+            }
+            for v in (item.get("vnics") or []) if isinstance(v, dict)
+        ]
+        ctx["volumes"] = [
+            {
+                "id": str(vol.get("id") or "").strip(),
+                "display_name": str(vol.get("display_name") or "").strip(),
+                "attachment_name": str(vol.get("attachment_name") or "").strip(),
+                "kind": str(vol.get("kind") or "").strip(),
+                "size_in_gbs": vol.get("size_in_gbs"),
+                "vpus_per_gb": vol.get("vpus_per_gb"),
+                "attachment_type": str(vol.get("attachment_type") or "").strip(),
+                "device": str(vol.get("device") or "").strip(),
+            }
+            for vol in (item.get("volumes") or []) if isinstance(vol, dict)
+        ]
+    elif resource_type in ("Boot Volume", "Block Volume"):
+        ctx["attached_instance"] = str(item.get("attached_instance") or "").strip()
+        ctx["size_in_gbs"] = item.get("size_in_gbs")
+        ctx["vpus_per_gb"] = item.get("vpus_per_gb")
+        ctx["availability_domain"] = str(item.get("availability_domain") or "").strip()
+    return ctx
+
+
+def _act_family(action: str) -> str:
+    au = str(action or "").upper()
+    if au in ("CREATED", "RECREATED"):
+        return "CREATE"
+    if au in ("DELETED", "TERMINATED", "REMOVED"):
+        return "DELETE"
+    return au
+
+
+def _tenancy_key(ev: Dict[str, Any], ctx: Dict[str, Any]) -> str:
+    return (
+        str(ctx.get("tenancy_id") or "").strip()
+        or str(ctx.get("tenancy_name") or "").strip()
+        or str(ev.get("account_name") or "").strip()
+    )
+
+
+def _is_default_vcn_child_rt(child_ev: Dict[str, Any], child_ctx: Dict[str, Any], vcn_id: str, vcn_name: str, def_rt_id: str) -> bool:
+    cid = str(child_ev.get("raw_resource_id") or child_ev.get("resource_id") or "")
+    cname = str(child_ev.get("resource_name") or "")
+    cvcn_id = str(child_ctx.get("vcn_id") or "")
+    cvcn_name = str(child_ctx.get("vcn_name") or child_ev.get("scope") or "")
+    if def_rt_id and cid == def_rt_id:
+        return True
+    same_vcn = (vcn_id and cvcn_id == vcn_id) or (vcn_name and cvcn_name == vcn_name)
+    return bool(same_vcn and cname.startswith("Default Route Table"))
+
+
+def _is_default_vcn_child_sl(child_ev: Dict[str, Any], child_ctx: Dict[str, Any], vcn_id: str, vcn_name: str, def_sl_id: str) -> bool:
+    cid = str(child_ev.get("raw_resource_id") or child_ev.get("resource_id") or "")
+    cname = str(child_ev.get("resource_name") or "")
+    cvcn_id = str(child_ctx.get("vcn_id") or "")
+    cvcn_name = str(child_ctx.get("vcn_name") or child_ev.get("scope") or "")
+    if def_sl_id and cid == def_sl_id:
+        return True
+    same_vcn = (vcn_id and cvcn_id == vcn_id) or (vcn_name and cvcn_name == vcn_name)
+    return bool(same_vcn and cname.startswith("Default Security List"))
+
+
+def correlate_oci_events(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Correlate OCI lifecycle events (VCN + default auto-created components; Compute Instance +
+    VNICs/IPs/Boot & Block Volumes/Metadata/Agent) into unified notification events with zero mock data.
+    """
+    if not events:
+        return events
+
+    consumed_indices = set()
+
+    # 1. Group VCN CREATED / DELETED with auto-created Default Route Table & Security List + real VCN defaults
+    vcn_entries: List[Tuple[int, Dict[str, Any], Dict[str, Any]]] = []
+    for i, ev in enumerate(events):
+        if str(ev.get("category") or "") == "OCI Network" and str(ev.get("resource_type") or "") == "VCN":
+            if _act_family(ev.get("action", "")) in ("CREATE", "DELETE"):
+                vcn_entries.append((i, ev, ev.get("_oci_ctx") or {}))
+
+    for vcn_idx, vcn_ev, vcn_ctx in vcn_entries:
+        vcn_id = str(vcn_ev.get("raw_resource_id") or vcn_ev.get("resource_id") or "")
+        vcn_name = str(vcn_ev.get("resource_name") or "")
+        vcn_reg = str(vcn_ev.get("region") or "")
+        vcn_ten = _tenancy_key(vcn_ev, vcn_ctx)
+        vcn_fam = _act_family(vcn_ev.get("action", ""))
+        def_rt_id = str(vcn_ctx.get("default_route_table_id") or "")
+        def_sl_id = str(vcn_ctx.get("default_security_list_id") or "")
+        def_dhcp_id = str(vcn_ctx.get("default_dhcp_options_id") or "")
+        vcn_domain = str(vcn_ctx.get("vcn_domain_name") or "")
+        dns_lbl = str(vcn_ctx.get("dns_label") or "")
+
+        components: List[Dict[str, Any]] = []
+        rule_keys = ["oci_vcn"]
+        rt_matched = False
+        sl_matched = False
+
+        for j, chev in enumerate(events):
+            if j == vcn_idx or j in consumed_indices:
+                continue
+            if str(chev.get("category") or "") != "OCI Network":
+                continue
+            if _act_family(chev.get("action", "")) != vcn_fam:
+                continue
+            if str(chev.get("region") or "") != vcn_reg:
+                continue
+            ch_ctx = chev.get("_oci_ctx") or {}
+            if vcn_ten and _tenancy_key(chev, ch_ctx) and _tenancy_key(chev, ch_ctx) != vcn_ten:
+                continue
+            crtype = str(chev.get("resource_type") or "")
+            if crtype == "Route Table" and _is_default_vcn_child_rt(chev, ch_ctx, vcn_id, vcn_name, def_rt_id):
+                consumed_indices.add(j)
+                rt_matched = True
+                if "oci_route_table" not in rule_keys:
+                    rule_keys.append("oci_route_table")
+                components.append({
+                    "group": "Default Component",
+                    "component": "Default Route Table",
+                    "name": str(chev.get("resource_name") or f"Default Route Table for {vcn_name}"),
+                    "resource_id": str(chev.get("raw_resource_id") or chev.get("resource_id") or "-"),
+                    "detail": f"VCN auto-provisioned default route table ({chev.get('action')})",
+                    "optional": False,
+                })
+            elif crtype == "Security List" and _is_default_vcn_child_sl(chev, ch_ctx, vcn_id, vcn_name, def_sl_id):
+                consumed_indices.add(j)
+                sl_matched = True
+                if "oci_security_list" not in rule_keys:
+                    rule_keys.append("oci_security_list")
+                components.append({
+                    "group": "Default Component",
+                    "component": "Default Security List",
+                    "name": str(chev.get("resource_name") or f"Default Security List for {vcn_name}"),
+                    "resource_id": str(chev.get("raw_resource_id") or chev.get("resource_id") or "-"),
+                    "detail": f"VCN auto-provisioned default security list ({chev.get('action')})",
+                    "optional": False,
+                })
+
+        if not rt_matched and def_rt_id:
+            components.append({
+                "group": "Default Component",
+                "component": "Default Route Table",
+                "name": f"Default Route Table for {vcn_name}",
+                "resource_id": def_rt_id,
+                "detail": "VCN default route table OCID",
+                "optional": False,
+            })
+        if not sl_matched and def_sl_id:
+            components.append({
+                "group": "Default Component",
+                "component": "Default Security List",
+                "name": f"Default Security List for {vcn_name}",
+                "resource_id": def_sl_id,
+                "detail": "VCN default security list OCID",
+                "optional": False,
+            })
+        if def_dhcp_id:
+            components.append({
+                "group": "Default Component",
+                "component": "Default DHCP Options",
+                "name": f"Default Options for {vcn_name}",
+                "resource_id": def_dhcp_id,
+                "detail": "OCI default VCN DHCP options",
+                "optional": False,
+            })
+        if vcn_domain or dns_lbl:
+            components.append({
+                "group": "Default Component",
+                "component": "DNS Resolver (VCN Resolver)",
+                "name": vcn_domain or dns_lbl,
+                "resource_id": dns_lbl or "-",
+                "detail": "OCI VCN private DNS resolver view",
+                "optional": False,
+            })
+
+        if components:
+            vcn_ev["grouped_components"] = components
+            vcn_ev["grouped_rule_keys"] = rule_keys
+            comp_names = ", ".join(c["component"] for c in components)
+            act_word = "created" if vcn_fam == "CREATE" else "deleted"
+            cidr_txt = f" ({vcn_ctx.get('cidr')})" if vcn_ctx.get("cidr") else ""
+            vcn_ev["summary"] = f"VCN '{vcn_name}'{cidr_txt} {act_word} with {len(components)} default component(s)"
+            vcn_ev["audit_brief"] = f"VCN '{vcn_name}' {act_word} · Bundled: {comp_names}"
+            vcn_ev["details"] = f"{vcn_ev.get('details') or ''}; Bundled OCI Defaults: {comp_names}".strip("; ")
+
+    # 2. Group Compute Instance CREATED / DELETED / TERMINATED with real VNICs, IPs, Boot/Block Volumes, Metadata & Agent
+    inst_entries: List[Tuple[int, Dict[str, Any], Dict[str, Any]]] = []
+    for i, ev in enumerate(events):
+        if str(ev.get("category") or "") == "OCI Compute" and str(ev.get("resource_type") or "") == "Instance":
+            if _act_family(ev.get("action", "")) in ("CREATE", "DELETE"):
+                inst_entries.append((i, ev, ev.get("_oci_ctx") or {}))
+
+    for inst_idx, inst_ev, ictx in inst_entries:
+        inst_name = str(inst_ev.get("resource_name") or "").strip()
+        inst_reg = str(inst_ev.get("region") or "").strip()
+        inst_ten = _tenancy_key(inst_ev, ictx)
+        inst_fam = _act_family(inst_ev.get("action", ""))
+
+        components = []
+        rule_keys = ["oci_instance_changes"]
+
+        # Correlated OCI Storage Boot Volume / Block Volume events in this same sync
+        matched_boot_evs: List[Dict[str, Any]] = []
+        matched_block_evs: List[Dict[str, Any]] = []
+        for j, chev in enumerate(events):
+            if j == inst_idx or j in consumed_indices:
+                continue
+            if str(chev.get("category") or "") != "OCI Storage":
+                continue
+            if _act_family(chev.get("action", "")) != inst_fam:
+                continue
+            if str(chev.get("region") or "") != inst_reg:
+                continue
+            ch_ctx = chev.get("_oci_ctx") or {}
+            if inst_ten and _tenancy_key(chev, ch_ctx) and _tenancy_key(chev, ch_ctx) != inst_ten:
+                continue
+            crtype = str(chev.get("resource_type") or "")
+            if crtype not in ("Boot Volume", "Block Volume"):
+                continue
+            att_inst = str(ch_ctx.get("attached_instance") or "").strip()
+            vol_name = str(chev.get("resource_name") or "").strip()
+            matches_inst = bool(
+                inst_name
+                and (
+                    att_inst == inst_name
+                    or (crtype == "Boot Volume" and vol_name == f"{inst_name} (Boot Volume)")
+                )
+            )
+            if matches_inst:
+                consumed_indices.add(j)
+                if crtype == "Boot Volume":
+                    matched_boot_evs.append(chev)
+                    if "oci_boot_volume" not in rule_keys:
+                        rule_keys.append("oci_boot_volume")
+                else:
+                    matched_block_evs.append(chev)
+                    if "oci_block_volume" not in rule_keys:
+                        rule_keys.append("oci_block_volume")
+
+        # Build real component rows exclusively from collected OCI telemetry
+        vnics = ictx.get("vnics") or []
+        vols = ictx.get("volumes") or []
+        meta_items = ictx.get("metadata_items") or []
+        agent_plugins = ictx.get("agent_plugins") or []
+
+        primary_vnic = next((v for v in vnics if v.get("is_primary")), vnics[0] if vnics else None)
+        secondary_vnics = [v for v in vnics if v is not primary_vnic]
+
+        if primary_vnic:
+            vname = primary_vnic.get("display_name") or inst_name
+            sub_lbl = primary_vnic.get("subnet_name") or ictx.get("subnet_name") or "-"
+            vcn_lbl = primary_vnic.get("vcn_name") or ictx.get("vcn_name") or "-"
+            mac = primary_vnic.get("mac_address") or "-"
+            components.append({
+                "group": "Core Provisioning",
+                "component": "Primary VNIC & VNIC Attachment",
+                "name": vname,
+                "resource_id": f"MAC {mac}" if mac != "-" else "-",
+                "detail": f"VCN: {vcn_lbl} · Subnet: {sub_lbl} · State: {primary_vnic.get('lifecycle_state') or 'ATTACHED'}",
+                "optional": False,
+            })
+            priv_ip = primary_vnic.get("private_ip") or ictx.get("private_ip")
+            if priv_ip and priv_ip != "-":
+                components.append({
+                    "group": "Core Provisioning",
+                    "component": "Primary Private IP",
+                    "name": priv_ip,
+                    "resource_id": primary_vnic.get("hostname") or "-",
+                    "detail": f"Subnet CIDR: {primary_vnic.get('subnet_cidr') or '-'}",
+                    "optional": False,
+                })
+            pub_ip = primary_vnic.get("public_ip") or ictx.get("public_ip")
+            if pub_ip and pub_ip != "-":
+                components.append({
+                    "group": "Optional Component",
+                    "component": "Public IP",
+                    "name": pub_ip,
+                    "resource_id": "-",
+                    "detail": f"Attached to VNIC '{vname}'",
+                    "optional": True,
+                })
+        else:
+            if ictx.get("private_ip"):
+                components.append({
+                    "group": "Core Provisioning",
+                    "component": "Primary Private IP",
+                    "name": ictx["private_ip"],
+                    "resource_id": "-",
+                    "detail": f"Previous instance private IP",
+                    "optional": False,
+                })
+            if ictx.get("public_ip"):
+                components.append({
+                    "group": "Optional Component",
+                    "component": "Public IP",
+                    "name": ictx["public_ip"],
+                    "resource_id": "-",
+                    "detail": "Previous instance public IP",
+                    "optional": True,
+                })
+
+        for sec_vnic in secondary_vnics:
+            sec_ip = sec_vnic.get("private_ip") or "-"
+            sec_pub = sec_vnic.get("public_ip") or ""
+            sec_det = f"Subnet: {sec_vnic.get('subnet_name') or '-'} · Private IP: {sec_ip}"
+            if sec_pub and sec_pub != "-":
+                sec_det += f" · Public IP: {sec_pub}"
+            components.append({
+                "group": "Optional Component",
+                "component": "Secondary VNIC & Attachment",
+                "name": sec_vnic.get("display_name") or sec_ip,
+                "resource_id": f"MAC {sec_vnic.get('mac_address') or '-'}",
+                "detail": sec_det,
+                "optional": True,
+            })
+
+        # Boot Volume + Boot Volume Attachment (prefer correlated Storage event ID + Instance attachment fields)
+        boot_vols_from_inst = [v for v in vols if str(v.get("attachment_type") or "").lower() == "boot" or "boot" in str(v.get("kind") or "").lower()]
+        if matched_boot_evs:
+            for bve in matched_boot_evs:
+                bctx = bve.get("_oci_ctx") or {}
+                inst_bv = boot_vols_from_inst[0] if boot_vols_from_inst else {}
+                size_gb = bctx.get("size_in_gbs") or inst_bv.get("size_in_gbs") or ictx.get("boot_volume_size_in_gbs")
+                vpu = bctx.get("vpus_per_gb") or inst_bv.get("vpus_per_gb") or ictx.get("boot_volume_vpus_per_gb")
+                att_type = inst_bv.get("attachment_type") or ictx.get("boot_volume_type") or "boot"
+                size_txt = f"{size_gb} GB" if size_gb else "-"
+                vpu_txt = f" · {vpu} VPUs/GB" if vpu else ""
+                components.append({
+                    "group": "Core Provisioning",
+                    "component": "Boot Volume & Boot Volume Attachment",
+                    "name": str(bve.get("resource_name") or inst_bv.get("display_name") or f"{inst_name} (Boot Volume)"),
+                    "resource_id": str(bve.get("raw_resource_id") or inst_bv.get("id") or "-"),
+                    "detail": f"Size: {size_txt}{vpu_txt} · Attachment: {att_type}",
+                    "optional": False,
+                })
+        elif boot_vols_from_inst:
+            for bv in boot_vols_from_inst:
+                size_txt = f"{bv.get('size_in_gbs')} GB" if bv.get("size_in_gbs") else "-"
+                components.append({
+                    "group": "Core Provisioning",
+                    "component": "Boot Volume & Boot Volume Attachment",
+                    "name": bv.get("display_name") or f"{inst_name} (Boot Volume)",
+                    "resource_id": bv.get("id") or "-",
+                    "detail": f"Size: {size_txt} · Device: {bv.get('device') or 'Boot Device'} · Type: {bv.get('attachment_type') or 'boot'}",
+                    "optional": False,
+                })
+        elif ictx.get("boot_volume_size_in_gbs"):
+            components.append({
+                "group": "Core Provisioning",
+                "component": "Boot Volume & Boot Volume Attachment",
+                "name": f"{inst_name} (Boot Volume)",
+                "resource_id": "-",
+                "detail": f"Size: {ictx['boot_volume_size_in_gbs']} GB · Type: {ictx.get('boot_volume_type') or 'boot'}",
+                "optional": False,
+            })
+
+        # Optional Block Volumes & Attachments
+        block_vols_from_inst = [v for v in vols if v not in boot_vols_from_inst]
+        seen_block_ids = set()
+        for blk_ev in matched_block_evs:
+            bid = str(blk_ev.get("raw_resource_id") or "")
+            seen_block_ids.add(bid)
+            bctx = blk_ev.get("_oci_ctx") or {}
+            matching_att = next((v for v in block_vols_from_inst if v.get("id") == bid or v.get("display_name") == blk_ev.get("resource_name")), {})
+            sz = bctx.get("size_in_gbs") or matching_att.get("size_in_gbs")
+            components.append({
+                "group": "Optional Component",
+                "component": "Block Volume & Attachment",
+                "name": str(blk_ev.get("resource_name") or "Block Volume"),
+                "resource_id": bid or "-",
+                "detail": f"Size: {sz} GB" if sz else "Attached block volume",
+                "optional": True,
+            })
+        for blk in block_vols_from_inst:
+            if blk.get("id") and blk["id"] in seen_block_ids:
+                continue
+            sz = f"{blk.get('size_in_gbs')} GB" if blk.get("size_in_gbs") else "-"
+            components.append({
+                "group": "Optional Component",
+                "component": "Block Volume & Attachment",
+                "name": blk.get("display_name") or "Block Volume",
+                "resource_id": blk.get("id") or "-",
+                "detail": f"Size: {sz} · Device: {blk.get('device') or '-'} · Type: {blk.get('attachment_type') or '-'}",
+                "optional": True,
+            })
+
+        if ictx.get("instance_configuration_name") or meta_items:
+            meta_keys = ", ".join(m["key"] for m in meta_items if m.get("key"))
+            cfg_name = ictx.get("instance_configuration_name") or "Instance Metadata"
+            components.append({
+                "group": "Core Provisioning",
+                "component": "Instance Configuration Metadata",
+                "name": cfg_name,
+                "resource_id": "-",
+                "detail": f"Metadata keys: {meta_keys}" if meta_keys else "Instance configuration profile attached",
+                "optional": False,
+            })
+
+        if agent_plugins:
+            enabled_plugins = [a["name"] for a in agent_plugins if str(a.get("desired_state") or "").upper() == "ENABLED"]
+            agent_detail = (
+                f"{len(enabled_plugins)}/{len(agent_plugins)} plugins enabled ({', '.join(enabled_plugins[:4])}{'...' if len(enabled_plugins) > 4 else ''})"
+                if enabled_plugins
+                else f"{len(agent_plugins)} Oracle Cloud Agent plugins tracked (All disabled)"
+            )
+            components.append({
+                "group": "Core Provisioning",
+                "component": "Instance Agent",
+                "name": "Oracle Cloud Agent",
+                "resource_id": "-",
+                "detail": agent_detail,
+                "optional": False,
+            })
+
+        if components:
+            inst_ev["grouped_components"] = components
+            inst_ev["grouped_rule_keys"] = rule_keys
+            comp_names = ", ".join(c["component"] for c in components)
+            act_word = "created" if inst_fam == "CREATE" else ("terminated" if str(inst_ev.get("action") or "").upper() == "TERMINATED" else "deleted")
+            inst_ev["summary"] = f"Instance '{inst_name}' {act_word} with {len(components)} linked component(s)"
+            inst_ev["audit_brief"] = f"Instance '{inst_name}' {act_word} · Included: {comp_names}"
+            inst_ev["details"] = f"{inst_ev.get('details') or ''}; Linked OCI Components: {comp_names}".strip("; ")
+
+    return [ev for idx, ev in enumerate(events) if idx not in consumed_indices]
+
+
+def purge_cloud_baseline(
+    provider: str,
+    account_id: str = "",
+    tenancy_id: str = "",
+    tenancy_name: str = "",
+    clear_all: bool = False,
+) -> int:
+    """Remove resource_baseline rows for a deleted cloud account/tenancy so it doesn't stay sticky or fire false DELETED alerts."""
+    prov = (provider or "").strip().upper()
+    prefix = "AWS %" if prov == "AWS" else ("OCI %" if prov == "OCI" else "")
+    if not prefix:
+        return 0
+    _init_monitoring_db()
+    conn = sqlite3.connect(MONITORING_DB)
+    try:
+        if clear_all:
+            cur = conn.execute("DELETE FROM resource_baseline WHERE category LIKE ?", (prefix,))
+            conn.commit()
+            return cur.rowcount
+        rows = conn.execute(
+            "SELECT category, resource_type, resource_id, snapshot_json FROM resource_baseline WHERE category LIKE ?",
+            (prefix,),
+        ).fetchall()
+        to_delete: List[Tuple[str, str, str]] = []
+        for cat, rtype, rid, sjson in rows:
+            try:
+                snap = json.loads(sjson or "{}")
+            except Exception:
+                snap = {}
+            if prov == "AWS" and account_id:
+                if rid.startswith(f"{account_id}:") or str(snap.get("account_id") or "") == account_id:
+                    to_delete.append((cat, rtype, rid))
+            elif prov == "OCI":
+                tid = str(snap.get("tenancy_id") or "")
+                tname = str(snap.get("tenancy_name") or "")
+                if (tenancy_id and tid == tenancy_id) or (tenancy_name and tname == tenancy_name):
+                    to_delete.append((cat, rtype, rid))
+        if to_delete:
+            conn.executemany(
+                "DELETE FROM resource_baseline WHERE category = ? AND resource_type = ? AND resource_id = ?",
+                to_delete,
+            )
+            conn.commit()
+        return len(to_delete)
+    finally:
+        conn.close()
 
 
 def record_oci_cache_diff(domain: str, cache: Dict[str, Any]) -> None:
@@ -814,7 +1580,8 @@ def get_monitoring_events(
         all_rows = conn.execute(
             """
             SELECT id, ts, time_iso, category, resource_type, resource_id, resource_name,
-                   action, severity, summary, details, source, repeat_count, last_seen_iso, environment
+                   action, severity, summary, details, source, repeat_count, last_seen_iso, environment,
+                   cloud, account_name
             FROM monitoring_events
             WHERE ts >= ?
             ORDER BY ts DESC, id DESC
@@ -832,11 +1599,17 @@ def get_monitoring_events(
     filtered: List[Dict[str, Any]] = []
 
     for r in all_rows:
+        ev_cloud = str(r[15] or "").strip() or _derive_cloud_label(r[3])
+        ev_acct = str(r[16] or "").strip()
+        if not ev_acct or ev_acct == "-":
+            ev_acct = _derive_account_name(r[3], r[10], None)
         ev = {
             "id": r[0],
             "ts": r[1],
             "time_iso": r[2],
             "category": r[3],
+            "cloud": ev_cloud,
+            "account_name": ev_acct,
             "resource_type": r[4],
             "resource_id": r[5],
             "resource_name": r[6],
@@ -861,7 +1634,7 @@ def get_monitoring_events(
         if severity != "ALL" and ev["severity"] != severity:
             continue
         if q:
-            hay = f"{ev['category']} {ev['resource_type']} {ev['resource_name']} {ev['action']} {ev['summary']} {ev['details']}".lower()
+            hay = f"{ev['cloud']} {ev['account_name']} {ev['category']} {ev['resource_type']} {ev['resource_name']} {ev['action']} {ev['summary']} {ev['details']}".lower()
             if q not in hay:
                 continue
         if len(filtered) < lim:

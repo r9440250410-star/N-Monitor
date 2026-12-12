@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>N-Monitor</title>
+  <link rel="icon" type="image/jpeg" href="/n-monitor-logo.jpg" />
   <style>
     :root {
       --bg-page: #f4f7fb;
@@ -148,6 +149,14 @@
       font-weight: 400;
     }
 
+    b, strong {
+      font-weight: 700;
+    }
+
+    th {
+      font-weight: 600;
+    }
+
     html, body {
       width: 100%;
     }
@@ -175,6 +184,15 @@
 
     .animate-stage {
       animation: fastFade 0.1s ease-out;
+    }
+
+    @keyframes notifAuditFlicker {
+      0% { opacity: 0.72; }
+      100% { opacity: 1; }
+    }
+
+    .notif-audit-flicker {
+      animation: notifAuditFlicker 0.16s ease-out;
     }
 
     /* Left Navigation Sidebar */
@@ -327,6 +345,9 @@
       gap: 10px;
       overflow-y: auto;
       min-width: 0;
+      scroll-behavior: smooth;
+      overscroll-behavior: contain;
+      scrollbar-gutter: stable;
     }
 
     .topbar {
@@ -565,10 +586,56 @@
       filter: drop-shadow(0 0 4px rgba(66, 133, 244, 0.30));
     }
 
-    /* Clickable 4-Cloud Neon Logo Dock (Notifications Modal & Selectors) */
+    /* Brand Neon Glows — Firewalls */
+    .cloud-tile-fw .cloud-neon-logo {
+      box-shadow: none;
+      border-color: rgba(225, 29, 72, 0.22);
+    }
+    .cloud-tile-fw .cloud-neon-logo svg {
+      filter: drop-shadow(0 0 2px rgba(225, 29, 72, 0.14));
+    }
+    .notif-cloud-logo-btn.cloud-tile-fw.active {
+      border-color: rgba(225, 29, 72, 0.58) !important;
+      box-shadow: 0 0 7px rgba(225, 29, 72, 0.15), 0 0 14px rgba(190, 18, 63, 0.08);
+    }
+    .notif-cloud-logo-btn.cloud-tile-fw:hover {
+      border-color: rgba(225, 29, 72, 0.72) !important;
+      box-shadow: 0 0 9px rgba(225, 29, 72, 0.22), 0 0 18px rgba(190, 18, 63, 0.11);
+    }
+    .notif-cloud-logo-btn.cloud-tile-fw:hover .cloud-neon-logo,
+    .notif-cloud-logo-btn.cloud-tile-fw.active .cloud-neon-logo {
+      background: rgba(225, 29, 72, 0.07);
+      border-color: rgba(225, 29, 72, 0.65);
+      box-shadow: 0 0 8px rgba(225, 29, 72, 0.26), 0 0 16px rgba(190, 18, 63, 0.13);
+    }
+
+    /* Brand Neon Glows — SNMP */
+    .cloud-tile-snmp .cloud-neon-logo {
+      box-shadow: none;
+      border-color: rgba(15, 118, 110, 0.22);
+    }
+    .cloud-tile-snmp .cloud-neon-logo svg {
+      filter: drop-shadow(0 0 2px rgba(20, 184, 166, 0.14));
+    }
+    .notif-cloud-logo-btn.cloud-tile-snmp.active {
+      border-color: rgba(20, 184, 166, 0.58) !important;
+      box-shadow: 0 0 7px rgba(20, 184, 166, 0.15), 0 0 14px rgba(15, 118, 110, 0.08);
+    }
+    .notif-cloud-logo-btn.cloud-tile-snmp:hover {
+      border-color: rgba(20, 184, 166, 0.72) !important;
+      box-shadow: 0 0 9px rgba(20, 184, 166, 0.22), 0 0 18px rgba(15, 118, 110, 0.11);
+    }
+    .notif-cloud-logo-btn.cloud-tile-snmp:hover .cloud-neon-logo,
+    .notif-cloud-logo-btn.cloud-tile-snmp.active .cloud-neon-logo {
+      background: rgba(20, 184, 166, 0.07);
+      border-color: rgba(20, 184, 166, 0.65);
+      box-shadow: 0 0 8px rgba(20, 184, 166, 0.26), 0 0 16px rgba(15, 118, 110, 0.13);
+    }
+
+    /* Clickable Cloud Neon Logo Dock (Notifications Modal & Selectors) */
     .notif-cloud-logo-grid {
       display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
       gap: 14px;
     }
 
@@ -1169,8 +1236,14 @@
       background-color: var(--bg-surface);
     }
 
+    @keyframes vcnExpandReveal {
+      from { opacity: 0; transform: translateY(-4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
     .vcn-group-card.expanded > .vcn-group-body {
       display: block;
+      animation: vcnExpandReveal 0.18s cubic-bezier(0.22, 1, 0.36, 1);
     }
 
     /* Nested Collapsible Sub-Group */
@@ -1212,6 +1285,180 @@
 
     .sub-group-card.expanded > .sub-group-body {
       display: block;
+    }
+
+    /* Smooth accordion & aligned table rows for Notification Rules Modal */
+    .notif-smooth-card .notif-smooth-body {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      transition: grid-template-rows 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+    }
+    .notif-smooth-card.expanded > .notif-smooth-body {
+      grid-template-rows: 1fr;
+      opacity: 1;
+    }
+    .notif-smooth-body-inner {
+      overflow: hidden;
+    }
+    .notif-smooth-card .chevron-icon,
+    .notif-tbl-chevron .chevron-icon {
+      transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .notif-smooth-card.expanded .chevron-icon,
+    .notif-tbl-group.expanded .notif-tbl-chevron .chevron-icon {
+      transform: rotate(90deg);
+    }
+
+    /* Smooth accordion for DRG cards & Routing sections */
+    .drg-acc > .drg-acc-body {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      transition: grid-template-rows 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+    }
+    .drg-acc.expanded > .drg-acc-body {
+      grid-template-rows: 1fr;
+      opacity: 1;
+    }
+    .drg-acc > .drg-acc-body > .drg-acc-inner {
+      overflow: hidden;
+    }
+    .drg-acc > .vcn-group-body.drg-acc-body {
+      display: grid;
+      padding: 0;
+      border-top: none;
+    }
+    .drg-acc > .vcn-group-body.drg-acc-body > .drg-acc-inner > .drg-acc-pad {
+      padding: 10px 14px;
+      border-top: 1px solid var(--border-color);
+      background-color: var(--bg-surface);
+    }
+    .drg-acc > .drg-acc-head .chevron-icon {
+      transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), color 0.2s ease;
+    }
+    .drg-acc.expanded > .drg-acc-head .chevron-icon {
+      transform: rotate(90deg);
+      color: var(--vcn-accent);
+    }
+    .topbar-clock-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border-color);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      line-height: 1.3;
+    }
+    .topbar-clock-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .topbar-clock-tz {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--vcn-accent);
+      letter-spacing: 0.03em;
+    }
+    .topbar-clock-sep {
+      color: var(--border-color);
+    }
+
+    .notif-tbl-wrap {
+      border: 1px solid var(--border-color);
+      border-radius: 10px;
+      overflow: hidden;
+      background: var(--bg-surface);
+    }
+    .notif-tbl-cols {
+      display: grid;
+      grid-template-columns: 44px minmax(235px, 1.35fr) 125px minmax(320px, 2.25fr) 110px;
+      align-items: center;
+    }
+    .notif-rcpt-cols {
+      display: grid;
+      grid-template-columns: 40px minmax(175px, 1.05fr) minmax(185px, 1.1fr) minmax(220px, 1.45fr) 115px 290px;
+      align-items: center;
+    }
+    .notif-rcpt-child-cols {
+      display: grid;
+      grid-template-columns: 40px minmax(110px, 0.7fr) minmax(260px, 2.2fr) 115px 290px;
+      align-items: center;
+    }
+    .notif-tbl-head {
+      background: var(--bg-card-tint);
+      border-bottom: 1px solid var(--border-color);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+    .notif-tbl-head > div,
+    .notif-tbl-parent > div,
+    .notif-tbl-child > div {
+      padding: 10px 12px;
+      min-width: 0;
+    }
+    .notif-tbl-group {
+      border-top: 1.5px solid var(--border-color);
+    }
+    .notif-tbl-group:first-child {
+      border-top: none;
+    }
+    .notif-tbl-parent {
+      background: rgba(59, 130, 246, 0.065);
+      cursor: pointer;
+      transition: background-color 0.16s ease;
+    }
+    .notif-tbl-parent:hover {
+      background: rgba(59, 130, 246, 0.11);
+    }
+    .notif-tbl-chevron {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-primary);
+      flex-shrink: 0;
+    }
+    .notif-tbl-collapse {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      transition: grid-template-rows 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+    }
+    .notif-tbl-group.expanded > .notif-tbl-collapse {
+      grid-template-rows: 1fr;
+      opacity: 1;
+    }
+    .notif-tbl-collapse-inner {
+      overflow: hidden;
+    }
+    .notif-tbl-child {
+      border-top: 1px solid var(--border-color);
+      background: var(--bg-surface);
+      transition: background-color 0.15s ease;
+    }
+    .notif-tbl-child:hover {
+      background: var(--bg-subtle);
+    }
+    .notif-trigger-text {
+      font-size: 13.5px;
+      line-height: 1.45;
+      color: var(--text-primary);
+    }
+    .notif-trigger-hint {
+      font-size: 13px;
+      color: var(--text-secondary);
     }
 
     /* Compact Visual Grid inside Expanded VCN (No wasted vertical space) */
@@ -1333,6 +1580,19 @@
       font-size: 15px;
     }
 
+    .aws-lb-kv-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(430px, 1fr));
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+
+    .aws-lb-kv-grid .line-kv-row {
+      grid-template-columns: 185px minmax(0, 1fr);
+      gap: 10px;
+      font-size: 14px;
+    }
+
     .line-kv-row:nth-child(even) {
       background-color: var(--bg-card-tint);
     }
@@ -1431,6 +1691,59 @@
       background-color: rgba(245, 158, 11, 0.16);
       color: #fcd34d;
       border-color: rgba(245, 158, 11, 0.35);
+    }
+
+    .notif-audit-table th {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .notif-audit-table td {
+      padding: 11px 12px;
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--text-primary);
+      line-height: 1.45;
+    }
+
+    .notif-acct-name {
+      font-size: 14.5px;
+      font-weight: 700;
+      color: var(--text-primary);
+      white-space: nowrap;
+      letter-spacing: 0.01em;
+    }
+
+    .notif-cloud-pill {
+      font-size: 12.5px;
+      font-weight: 700;
+      border: 1px solid currentColor;
+    }
+
+    .notif-change-cell {
+      min-width: 280px;
+      max-width: 460px;
+    }
+
+    .notif-change-badge {
+      display: inline-block;
+      margin-bottom: 5px;
+      font-size: 12px !important;
+      font-weight: 700 !important;
+      letter-spacing: 0.02em;
+      padding: 2px 9px;
+    }
+
+    .notif-change-list {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text-primary);
+      line-height: 1.45;
+    }
+
+    .notif-change-item {
+      margin-top: 2px;
     }
 
     /* Load Balancing Graphic View */
@@ -1822,9 +2135,10 @@
       display: flex;
       flex-direction: column;
       gap: 4px;
-      max-height: 92px;
+      max-height: 220px;
       overflow-y: auto;
-      padding-right: 2px;
+      overscroll-behavior: auto;
+      padding-right: 4px;
     }
 
     .fw-iface-row {
@@ -1832,30 +2146,32 @@
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      padding: 3px 6px;
-      border-radius: 5px;
+      padding: 4px 7px;
+      border-radius: 6px;
       font-size: 13px;
       cursor: pointer;
       border: 1px solid transparent;
-      transition: background-color 0.12s ease, border-color 0.12s ease;
+      transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
     }
 
     .fw-iface-row:hover,
-    .fw-iface-row.active {
+    .fw-iface-row.active,
+    .fw-iface-row.hovered {
       background: var(--bg-card-tint);
-      border-color: var(--border-color);
+      border-color: var(--vcn-accent);
     }
 
     .fw-iface-tooltip {
-      position: absolute;
-      right: 12px;
-      top: calc(100% - 4px);
-      z-index: 40;
-      min-width: 245px;
+      position: fixed;
+      top: 0;
+      left: 0;
+      z-index: 9999;
+      min-width: 280px;
+      max-width: 340px;
       background: var(--bg-surface);
       border: 1px solid var(--vcn-accent);
-      border-radius: 8px;
-      padding: 9px 11px;
+      border-radius: 9px;
+      padding: 10px 12px;
       box-shadow: var(--dropdown-shadow);
       font-size: 13.5px;
       color: var(--text-primary);
@@ -1865,7 +2181,7 @@
 
     .fw-iface-seg {
       cursor: pointer;
-      transition: stroke-opacity 0.15s ease;
+      transition: stroke-opacity 0.15s ease, stroke-width 0.15s ease;
     }
 
     .edl-card {
@@ -2453,8 +2769,8 @@
 
     .dash-rotator-layout {
       display: grid;
-      grid-template-columns: minmax(300px, 380px) 1fr;
-      gap: 16px;
+      grid-template-columns: minmax(250px, 310px) 1fr;
+      gap: 12px;
       align-items: stretch;
     }
 
@@ -2468,7 +2784,7 @@
       background: var(--bg-surface);
       border: 1px solid var(--border-color);
       border-radius: 12px;
-      padding: 18px;
+      padding: 12px 14px;
       box-shadow: var(--shadow);
       display: flex;
       flex-direction: column;
@@ -2479,23 +2795,230 @@
 
     .dash-rotator-svg-wrap {
       position: relative;
-      width: 260px;
-      height: 260px;
+      width: 210px;
+      height: 210px;
       display: flex;
       align-items: center;
       justify-content: center;
     }
 
-    .dash-rotator-seg {
+    .dash-rotator-svg-wrap svg {
+      width: 100%;
+      height: 100%;
+    }
+
+    .dash-kpi-grid,
+    .aws-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+    }
+
+    .dash-kpi-card,
+    .aws-kpi-card {
+      padding: 10px 12px !important;
+      align-items: center;
+      gap: 10px !important;
+      border-radius: 10px;
+      min-height: 68px;
+    }
+
+    .dash-kpi-card .dash-mini-ring,
+    .aws-kpi-card .dash-mini-ring {
+      width: 38px;
+      height: 38px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transform: scale(0.8);
+      transform-origin: center;
+      flex-shrink: 0;
+    }
+
+    .dash-kpi-card .lb-kpi-label,
+    .aws-kpi-card .lb-kpi-label {
+      font-size: 12.5px !important;
+      margin-bottom: 1px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .dash-kpi-card .lb-kpi-value,
+    .aws-kpi-card .lb-kpi-value {
+      font-size: 19px !important;
+      font-weight: 400;
+    }
+
+    .dash-kpi-card .color-pill,
+    .dash-kpi-card .status-pill,
+    .aws-kpi-card .color-pill,
+    .aws-kpi-card .status-pill {
+      font-size: 11px !important;
+      padding: 2px 7px !important;
+    }
+
+    .dash-breakdown-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(255px, 1fr));
+      gap: 8px;
+      align-items: stretch;
+    }
+
+    /* Static Dark Login Gate (always dark mode) */
+    .nmon-login-gate {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background-color: #070b14;
+      background-image:
+        linear-gradient(to right, rgba(148, 163, 184, 0.06) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(148, 163, 184, 0.06) 1px, transparent 1px);
+      background-size: 36px 36px;
+      opacity: 1;
+      transition: opacity 0.42s ease;
+    }
+
+    .nmon-login-gate.open {
+      display: flex;
+    }
+
+    .nmon-login-gate.closing {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .nmon-login-card {
+      width: 100%;
+      max-width: 410px;
+      border-radius: 12px;
+      padding: 24px 26px 24px;
+      background: #0f172a;
+      border: 1px solid #263449;
+      color: #f8fafc;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+      transition: transform 0.42s ease, opacity 0.42s ease;
+    }
+
+    .nmon-login-gate.closing .nmon-login-card {
+      transform: translateY(-8px) scale(0.985);
+      opacity: 0;
+    }
+
+    .nmon-login-progress-track {
+      width: 100%;
+      height: 5px;
+      border-radius: 999px;
+      background: #1e293b;
+      overflow: hidden;
+      margin-top: 14px;
+    }
+
+    .nmon-login-progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #0ea5e9, #10b981);
+      transition: width 1.15s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .nmon-login-card .fw-label {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: #e2e8f0;
+      margin-bottom: 6px;
+    }
+
+    .nmon-login-card input[type="text"],
+    .nmon-login-card input[type="password"] {
+      width: 100%;
+      height: 40px;
+      padding: 8px 12px;
+      font-size: 14.5px;
+      color: #f8fafc;
+      background-color: #0d1422;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+    }
+
+    .nmon-login-card input[type="text"]::placeholder,
+    .nmon-login-card input[type="password"]::placeholder {
+      color: #64748b;
+    }
+
+    .nmon-login-card input[type="text"]:focus,
+    .nmon-login-card input[type="password"]:focus {
+      border-color: #38bdf8;
+      background-color: #111b2e;
+      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.18);
+    }
+
+    .nmon-login-card .btn-primary {
+      justify-content: center;
+      height: 40px;
+      border-radius: 8px;
+      font-size: 15px;
+      font-weight: 600;
+      background-color: #0ea5e9;
+      border-color: #0ea5e9;
+      color: #ffffff;
+    }
+
+    .nmon-login-card .btn-primary:hover {
+      background-color: #0284c7;
+    }
+
+    .nmon-pass-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      width: 100%;
+    }
+
+    .nmon-pass-wrap input {
+      padding-right: 42px;
+    }
+
+    .nmon-eye-btn {
+      position: absolute;
+      right: 8px;
+      background: transparent;
+      border: none;
+      color: #94a3b8;
       cursor: pointer;
+      padding: 4px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .nmon-eye-btn:hover {
+      color: #38bdf8;
+    }
+
+    .dash-rotator-seg {
+      cursor: default;
+      pointer-events: none;
       transform-origin: 130px 130px;
+      opacity: 0.96;
       transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, filter 0.2s ease;
     }
 
-    .dash-rotator-seg:hover,
+    #dashRotSegGroup.has-selection .dash-rotator-seg:not(.active),
+    #awsDashRotSegGroup.has-selection .dash-rotator-seg:not(.active) {
+      opacity: 0.88;
+    }
+
     .dash-rotator-seg.active {
-      transform: scale(1.06);
-      filter: drop-shadow(0 4px 10px rgba(15, 23, 42, 0.22));
+      opacity: 1;
+      transform: scale(1.045);
+      filter: brightness(1.06) drop-shadow(0 3px 8px rgba(15, 23, 42, 0.22));
     }
 
     .dash-rotator-orbit {
@@ -2522,6 +3045,8 @@
       justify-content: space-between;
       gap: 10px;
       padding: 9px 12px;
+      min-height: 58px;
+      height: 100%;
       border: 1px solid var(--border-color);
       border-radius: 9px;
       background: var(--bg-subtle);
@@ -3003,10 +3528,25 @@
 </head>
 <body>
 
+  <!-- Clean Static Dark Login Gate -->
+  <div id="nmonLoginGate" class="nmon-login-gate" role="dialog" aria-modal="true" aria-labelledby="nmonLoginTitle">
+    <div class="nmon-login-card" id="nmonLoginCard">
+      <div style="margin-bottom:18px;">
+        <img src="/n-monitor-logo.jpg" alt="N-Monitor" style="width:100%;max-height:112px;object-fit:contain;background:#ffffff;border-radius:8px;padding:6px 8px;margin-bottom:14px;display:block;" />
+        <div id="nmonLoginTitle" style="font-size:20px;font-weight:700;color:#f8fafc;line-height:1.25;">Sign In</div>
+        <div style="font-size:13.5px;color:#94a3b8;margin-top:4px;">Enter your credentials to access the monitoring portal.</div>
+      </div>
+      <div id="nmonLoginBody"></div>
+    </div>
+  </div>
+
   <!-- Left Navigation Sidebar -->
   <aside class="sidebar" id="sidebar">
     <div class="brand-header">
-      <span class="brand-title">N-Monitor</span>
+      <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+        <img src="/n-monitor-logo.jpg" alt="N-Monitor" style="width:36px;height:28px;object-fit:contain;background:#ffffff;border-radius:6px;padding:2px;border:1px solid var(--border-color);flex-shrink:0;" />
+        <span class="brand-title">N-Monitor</span>
+      </div>
       <button type="button" class="hamburger-btn" onclick="toggleSidebar()" title="Hide left modules" aria-label="Hide navigation menu">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <line x1="3" y1="6" x2="21" y2="6"/>
@@ -3029,7 +3569,7 @@
         Instances
       </button>
       <button class="nav-item" data-page="Storage">
-        <span class="nav-icon-badge nav-ico-stor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3"/></svg></span>
+        <span class="nav-icon-badge nav-ico-stor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><line x1="7" y1="7.5" x2="7.01" y2="7.5"/><line x1="7" y1="16.5" x2="7.01" y2="16.5"/><line x1="15" y1="7.5" x2="17" y2="7.5"/><line x1="15" y1="16.5" x2="17" y2="16.5"/></svg></span>
         Storage
       </button>
       <button class="nav-item" data-page="Databases">
@@ -3094,7 +3634,12 @@
         </div>
         <div class="page-heading" id="pageTitle">Dashboard</div>
       </div>
-      <div style="display:flex;align-items:center;gap:10px;">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end;">
+        <div id="topbarLiveClock" class="topbar-clock-chip" title="Live Reference Time (IST & UTC)">
+          <span class="topbar-clock-item"><span class="topbar-clock-tz">IST</span><span id="clockIstVal">--:--:--</span></span>
+          <span class="topbar-clock-sep">|</span>
+          <span class="topbar-clock-item"><span class="topbar-clock-tz">UTC</span><span id="clockUtcVal">--:--:--</span></span>
+        </div>
         <div class="theme-toggle" role="group" aria-label="Cloud Context Switcher" title="Switch active cloud context">
           <button type="button" class="theme-btn active" id="cloudPillOci" onclick="selectCloudProvider('OCI', false)">OCI</button>
           <button type="button" class="theme-btn" id="cloudPillAws" onclick="selectCloudProvider('AWS', false)">AWS</button>
@@ -3494,6 +4039,7 @@
 
     const CUSTOMER_CONNECTIVITY_TABS = [
       { id: "ipsec", label: "IPsec" },
+      { id: "drg", label: "DRG" },
       { id: "fastconnect", label: "FastConnect" }
     ];
 
@@ -3553,6 +4099,33 @@
     let expandedLbItems = new Set();
     let expandedIpsecItems = new Set();
     let expandedIpsecTunnels = new Set();
+    let expandedDrgItems = new Set();
+    let drgInnerTab = {};
+    let expandedDrgRouteTables = new Set();
+
+    function updateTopbarClock() {
+      const istEl = document.getElementById("clockIstVal");
+      const utcEl = document.getElementById("clockUtcVal");
+      if (!istEl || !utcEl) return;
+      const now = new Date();
+      try {
+        istEl.textContent = now.toLocaleTimeString("en-IN", {
+          timeZone: "Asia/Kolkata",
+          hour12: false,
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit"
+        });
+      } catch (_) {
+        const istMs = now.getTime() + (330 * 60000);
+        istEl.textContent = new Date(istMs).toISOString().slice(11, 19);
+      }
+      utcEl.textContent = now.toISOString().slice(11, 19);
+    }
+    updateTopbarClock();
+    if (!window._nmonClockTimer) {
+      window._nmonClockTimer = setInterval(updateTopbarClock, 1000);
+    }
 
     let ccTenancyFilter = "ALL";
     let ccRegionFilter = "ALL";
@@ -3771,8 +4344,8 @@
     function setTheme(theme) {
       document.documentElement.setAttribute("data-theme", theme);
       localStorage.setItem("ui_theme", theme);
-      document.getElementById("btnLight").classList.toggle("active", theme === "light");
-      document.getElementById("btnDark").classList.toggle("active", theme === "dark");
+      document.getElementById("btnLight")?.classList.toggle("active", theme === "light");
+      document.getElementById("btnDark")?.classList.toggle("active", theme === "dark");
     }
     setTheme(localStorage.getItem("ui_theme") || "light");
 
@@ -3800,19 +4373,25 @@
       document.getElementById("pageTitle").textContent = page;
     }
 
-    function switchPage(page) {
-      if (currentPage === page) return;
+    function switchPage(page, force = false) {
+      if (currentPage === page && !force) return;
       currentPage = page;
       sessionStorage.setItem("nmon_page", page);
       applyActivePageChrome(page);
       if (page === "Firewalls") {
         initFirewallsOnView();
       } else if (page === "Customer Connectivity") {
-        fetchCcData(true);
+        if (typeof activeCloudProvider !== "undefined" && activeCloudProvider === "AWS" && typeof fetchAwsCcData === "function") {
+          fetchAwsCcData(true);
+        } else {
+          fetchCcData(true);
+        }
       } else if (page === "SNMP") {
         fetchSnmpData(true);
       } else if (page === "Monitoring") {
         fetchMonitoringEvents(true);
+      } else if (page === "Databases" && typeof activeCloudProvider !== "undefined" && activeCloudProvider === "AWS" && typeof fetchAwsDbData === "function") {
+        fetchAwsDbData(true);
       } else if (page === "Reports" && repTopTab === "costing") {
         fetchCostingData(true);
       }
@@ -3870,6 +4449,22 @@
         const res = await fetch(`${API_BASE}/tenancies/oci`);
         if (!res.ok) throw new Error(`API returned status ${res.status}`);
         ociTenancies = await res.json();
+        const validIds = new Set((ociTenancies || []).map(t => t.id));
+        if (selectedTenancyFilter !== "ALL" && !validIds.has(selectedTenancyFilter)) {
+          selectedTenancyFilter = "ALL"; selectedRegionFilter = "ALL"; selectedCompartmentFilter = "ALL";
+        }
+        if (instTenancyFilter !== "ALL" && !validIds.has(instTenancyFilter)) {
+          instTenancyFilter = "ALL"; instRegionFilter = "ALL"; instCompartmentFilter = "ALL";
+        }
+        if (stTenancyFilter !== "ALL" && !validIds.has(stTenancyFilter)) {
+          stTenancyFilter = "ALL"; stRegionFilter = "ALL"; stCompartmentFilter = "ALL";
+        }
+        if (lbTenancyFilter !== "ALL" && !validIds.has(lbTenancyFilter)) {
+          lbTenancyFilter = "ALL"; lbRegionFilter = "ALL"; lbCompartmentFilter = "ALL";
+        }
+        if (ccTenancyFilter !== "ALL" && !validIds.has(ccTenancyFilter)) {
+          ccTenancyFilter = "ALL"; ccRegionFilter = "ALL"; ccCompartmentFilter = "ALL";
+        }
       } catch (err) {
         apiError = `Backend API is not reachable at ${API_BASE}. Ensure the backend server is running.`;
       }
@@ -4114,6 +4709,8 @@
     function setCcTab(tabId) {
       if (activeCcTab === tabId) return;
       activeCcTab = tabId;
+      ccCompartmentFilter = "ALL";
+      ccStateFilter = "ALL";
       sessionStorage.setItem("nmon_cc_tab", tabId);
       renderPage(true);
     }
@@ -4173,11 +4770,14 @@
       const item = dashRotatorItems[idx];
       const hasSlice = !!(item && item.count > 0);
       const segGrp = document.getElementById("dashRotSegGroup");
-      if (segGrp) segGrp.style.display = hasSlice ? "block" : "none";
+      if (segGrp) {
+        segGrp.style.display = "block";
+        segGrp.classList.toggle("has-selection", hasSlice);
+      }
       const orbit = document.getElementById("dashRotatorOrbit");
       if (orbit) orbit.style.display = hasSlice ? "block" : "none";
       document.querySelectorAll(".dash-rotator-seg").forEach(el => {
-        el.style.display = Number(el.getAttribute("data-idx")) === idx ? "block" : "none";
+        el.style.display = "block";
       });
       dashRotatorHover(idx);
     }
@@ -4185,7 +4785,10 @@
     function clearDashRotatorPreview() {
       dashPinnedIdx = -1;
       const segGrp = document.getElementById("dashRotSegGroup");
-      if (segGrp) segGrp.style.display = "none";
+      if (segGrp) {
+        segGrp.style.display = "block";
+        segGrp.classList.remove("has-selection");
+      }
       const orbit = document.getElementById("dashRotatorOrbit");
       if (orbit) orbit.style.display = "none";
       dashRotatorLeave();
@@ -4200,12 +4803,12 @@
       const gwsList = networkData.gateways || [];
       const netTotal = vcnsList.length + subnetsList.length + rtsList.length + secRulesList.length + nsgsList.length + gwsList.length;
       const netParts = [
-        vcnsList.length ? `${vcnsList.length} VCN(s)` : "",
-        subnetsList.length ? `${subnetsList.length} Subnet(s)` : "",
-        rtsList.length ? `${rtsList.length} Route Table(s)` : "",
-        secRulesList.length ? `${secRulesList.length} Security Rule(s)` : "",
-        nsgsList.length ? `${nsgsList.length} NSG(s)` : "",
-        gwsList.length ? `${gwsList.length} Gateway(s)` : ""
+        vcnsList.length ? `${vcnsList.length} VCN` : "",
+        subnetsList.length ? `${subnetsList.length} Sub` : "",
+        rtsList.length ? `${rtsList.length} RT` : "",
+        secRulesList.length ? `${secRulesList.length} Rule` : "",
+        nsgsList.length ? `${nsgsList.length} NSG` : "",
+        gwsList.length ? `${gwsList.length} GW` : ""
       ].filter(Boolean);
 
       const insts = computeData.instances || [];
@@ -4215,13 +4818,13 @@
 
       const stSum = storageData.summary || {};
       const stParts = [
-        (storageData.block_volumes || []).length ? `${storageData.block_volumes.length} Block Vol(s)` : "",
-        (storageData.boot_volumes || []).length ? `${storageData.boot_volumes.length} Boot Vol(s)` : "",
-        (storageData.boot_volume_backups || []).length ? `${storageData.boot_volume_backups.length} Boot Backup(s)` : "",
-        (storageData.block_volume_backups || []).length ? `${storageData.block_volume_backups.length} Block Backup(s)` : "",
-        (storageData.backup_policies || []).length ? `${storageData.backup_policies.length} Backup Policy(s)` : "",
-        (storageData.file_systems || []).length ? `${storageData.file_systems.length} File System(s)` : "",
-        (storageData.buckets || []).length ? `${storageData.buckets.length} Bucket(s)` : ""
+        (storageData.block_volumes || []).length ? `${storageData.block_volumes.length} Block Vol` : "",
+        (storageData.boot_volumes || []).length ? `${storageData.boot_volumes.length} Boot Vol` : "",
+        (storageData.boot_volume_backups || []).length ? `${storageData.boot_volume_backups.length} Boot Bkp` : "",
+        (storageData.block_volume_backups || []).length ? `${storageData.block_volume_backups.length} Block Bkp` : "",
+        (storageData.backup_policies || []).length ? `${storageData.backup_policies.length} Policy` : "",
+        (storageData.file_systems || []).length ? `${storageData.file_systems.length} FS` : "",
+        (storageData.buckets || []).length ? `${storageData.buckets.length} Bucket` : ""
       ].filter(Boolean);
       const stTotal = (stSum.block_storage || 0) + (stSum.file_storage || 0) + (stSum.object_storage || 0);
 
@@ -4254,17 +4857,17 @@
 
       const raw = [
         {
-          id: "Networking", label: "Networking (OCI)", page: "Networking", count: netTotal, color: "#0284c7",
+          id: "Networking", label: "Networking (OCI)", page: "Networking", count: netTotal, color: "#0ea5e9",
           pill: "pill-vcn", summary: netParts.join(" · ") || "No networking resources",
           statusBadges: [
-            { text: `${vcnsList.length} VCN(s)`, cls: "pill-vcn" },
-            { text: `${subnetsList.length} Subnet(s)`, cls: "pill-subnet" },
+            { text: `${vcnsList.length} VCN`, cls: "pill-vcn" },
+            { text: `${subnetsList.length} Sub`, cls: "pill-subnet" },
             { text: `${gwsList.length} GW`, cls: "pill-gw" }
           ]
         },
         {
-          id: "Instances", label: "Compute Instances", page: "Instances", count: insts.length, color: "#7c3aed",
-          pill: "pill-rt", summary: insts.length ? `${instRun} Running · ${instStop} Stopped/Down${instWarn ? ` · ${instWarn} Warning` : ""}` : "No compute instances",
+          id: "Instances", label: "Compute Instances", page: "Instances", count: insts.length, color: "#8b5cf6",
+          pill: "pill-rt", summary: insts.length ? `${instRun} Running · ${instStop} Stopped${instWarn ? ` · ${instWarn} Warn` : ""}` : "No compute instances",
           statusBadges: [
             { text: `${instRun} Running`, cls: "status-pill status-enabled" },
             { text: `${instStop} Down/Stopped`, cls: "status-pill status-error" },
@@ -4272,18 +4875,18 @@
           ]
         },
         {
-          id: "Storage", label: "Storage Resources", page: "Storage", count: stTotal, color: "#d97706",
+          id: "Storage", label: "Storage Resources", page: "Storage", count: stTotal, color: "#f59e0b",
           pill: "pill-sec", summary: stParts.join(" · ") || "No storage resources",
           statusBadges: stParts.length ? stParts.slice(0, 3).map(p => ({ text: p, cls: "color-pill pill-sec" })) : [{ text: "0 Resources", cls: "color-pill pill-neutral" }]
         },
         {
-          id: "Load Balancing", label: "Load Balancers", page: "Load Balancing", count: lbs, color: "#0d9488",
+          id: "Load Balancing", label: "Load Balancers", page: "Load Balancing", count: lbs, color: "#14b8a6",
           pill: "pill-subnet", summary: `${albList.length} ALB · ${nlbList.length} NLB`,
           statusBadges: [{ text: `${albList.length} ALB`, cls: "color-pill pill-subnet" }, { text: `${nlbList.length} NLB`, cls: "color-pill pill-neutral" }]
         },
         {
-          id: "IPSec", label: "IPSec Connections", page: "Customer Connectivity", count: ipsecs.length, color: "#db2777",
-          pill: "pill-nsg", summary: ipsecs.length ? `${ipUp} Up · ${ipPartial} Partially Up · ${ipDown} Down` : "No IPSec connections",
+          id: "IPSec", label: "IPSec Connections", page: "Customer Connectivity", tab: "ipsec", count: ipsecs.length, color: "#ec4899",
+          pill: "pill-nsg", summary: ipsecs.length ? `${ipUp} Up · ${ipPartial} Part · ${ipDown} Down` : "No IPSec connections",
           statusBadges: [
             ...(ipUp > 0 || ipsecs.length === 0 ? [{ text: `${ipUp} Up`, cls: "status-pill status-enabled" }] : []),
             ...(ipPartial > 0 ? [{ text: `${ipPartial} Partially Up`, cls: "status-pill status-warning" }] : []),
@@ -4291,18 +4894,18 @@
           ]
         },
         {
-          id: "FastConnect", label: "FastConnect", page: "Customer Connectivity", count: vcs.length, color: "#6366f1",
-          pill: "pill-comp", summary: `${vcs.length} Virtual Circuit(s)`,
-          statusBadges: [{ text: `${vcs.length} Circuit(s)`, cls: "color-pill pill-comp" }]
+          id: "FastConnect", label: "FastConnect", page: "Customer Connectivity", tab: "fastconnect", count: vcs.length, color: "#6366f1",
+          pill: "pill-comp", summary: `${vcs.length} Circuit${vcs.length === 1 ? "" : "s"}`,
+          statusBadges: [{ text: `${vcs.length} Circuit${vcs.length === 1 ? "" : "s"}`, cls: "color-pill pill-comp" }]
         },
         {
-          id: "CPE", label: "CPE Devices", page: "Customer Connectivity", count: cpes.length, color: "#8b5cf6",
-          pill: "pill-rt", summary: `${cpes.length} CPE Device(s)`,
+          id: "CPE", label: "CPE Devices", page: "Customer Connectivity", tab: "ipsec", count: cpes.length, color: "#a855f7",
+          pill: "pill-rt", summary: cpes.length ? `${cpes.length} CPE Device${cpes.length === 1 ? "" : "s"}` : "No CPE devices",
           statusBadges: [{ text: `${cpes.length} Configured`, cls: "color-pill pill-rt" }]
         },
         {
-          id: "SNMP", label: "SNMP Monitor", page: "SNMP", count: snmpTargets.length, color: "#16a34a",
-          pill: "pill-comp", summary: `${snmpHealthy} Healthy · ${snmpWarn} Warning · ${snmpCrit} Critical/Down · ${snmpSess} Sessions`,
+          id: "SNMP", label: "SNMP Monitor", page: "SNMP", count: snmpTargets.length, color: "#10b981",
+          pill: "pill-comp", summary: `${snmpHealthy} Healthy${snmpWarn ? ` · ${snmpWarn} Warn` : ""} · ${snmpCrit} Down · ${snmpSess} Sess`,
           statusBadges: [
             { text: `${snmpHealthy} Healthy`, cls: "status-pill status-enabled" },
             { text: `${snmpWarn} Warning`, cls: "status-pill status-warning" },
@@ -4310,7 +4913,7 @@
           ]
         },
         {
-          id: "Firewalls", label: "Firewalls", page: "Firewalls", count: fws.length, color: "#ea580c",
+          id: "Firewalls", label: "Firewalls", page: "Firewalls", count: fws.length, color: "#f97316",
           pill: "pill-gw", summary: fws.length ? `${fwUp} Live · ${fwDown} Down` : "No firewalls onboarded",
           statusBadges: [
             { text: `${fwUp} Live`, cls: "status-pill status-enabled" },
@@ -4349,9 +4952,9 @@
                 <span class="color-pill pill-nsg">NSGs: ${vNsgs.length}</span>
                 <span class="color-pill pill-gw">Gateways: ${vGws.length}</span>
               </div>
-              ${vSubs.length ? `<div style="font-size:12.5px;color:var(--text-primary);"><strong>Subnets:</strong> ${vSubs.map(s => `${escapeHtml(s.display_name)} (${escapeHtml(s.cidr_block || "-")})`).join(", ")}</div>` : ""}
-              ${vGws.length ? `<div style="font-size:12.5px;color:var(--text-primary);"><strong>Gateways:</strong> ${vGws.map(g => `${escapeHtml(g.display_name)} [${escapeHtml(g.gateway_type || g.type || "-")}]`).join(", ")}</div>` : ""}
-              ${vRts.length ? `<div style="font-size:12.5px;color:var(--text-muted);"><strong>Route Tables:</strong> ${vRts.map(r => escapeHtml(r.display_name)).join(", ")}</div>` : ""}
+              ${vSubs.length ? `<div style="font-size:12.5px;color:var(--text-primary);"><span style="color:var(--text-muted);">Subnets:</span> ${vSubs.map(s => `${escapeHtml(s.display_name)} (${escapeHtml(s.cidr_block || "-")})`).join(", ")}</div>` : ""}
+              ${vGws.length ? `<div style="font-size:12.5px;color:var(--text-primary);"><span style="color:var(--text-muted);">Gateways:</span> ${vGws.map(g => `${escapeHtml(g.display_name)} [${escapeHtml(g.gateway_type || g.type || "-")}]`).join(", ")}</div>` : ""}
+              ${vRts.length ? `<div style="font-size:12.5px;color:var(--text-muted);"><span>Route Tables:</span> ${vRts.map(r => escapeHtml(r.display_name)).join(", ")}</div>` : ""}
             </div>
           ` : "";
           return `
@@ -4505,10 +5108,10 @@
 
       return `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-          <span style="font-size:15.5px;color:${item.color};">${escapeHtml(item.label)}</span>
+          <span style="font-size:15px;font-weight:400;color:${item.color};">${escapeHtml(item.label)}</span>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             ${badgesHtml}
-            <button type="button" class="btn-secondary" style="padding:3px 9px;font-size:12.5px;" onclick="dashOpenPage('${escapeAttr(item.page)}')">Open Module →</button>
+            <button type="button" class="btn-secondary" style="padding:3px 9px;font-size:12.5px;font-weight:400;" onclick="event.stopPropagation(); dashOpenPage('${escapeAttr(item.page)}', '${escapeAttr(item.tab || "")}')">Open Module →</button>
           </div>
         </div>
         <div style="display:flex;flex-direction:column;gap:8px;">${bodyHtml}</div>
@@ -4556,12 +5159,20 @@
       if (detailBox) detailBox.innerHTML = `<div class="empty-state" style="padding:28px 14px;">Click any category in <strong>Dynamic Resource Breakdown &amp; Live Inspector</strong> to view live details and rotate the chart.</div>`;
     }
 
-    function dashOpenPage(pageName) {
-      currentPage = pageName;
-      sessionStorage.setItem("nmon_page", pageName);
-      applyActivePageChrome(pageName);
-      if (pageName === "Monitoring") fetchMonitoringEvents(true);
-      renderPage(true);
+    function dashOpenPage(pageName, subTab = "") {
+      if (subTab) {
+        if (pageName === "Customer Connectivity") {
+          activeCcTab = subTab;
+          sessionStorage.setItem("nmon_cc_tab", subTab);
+        } else if (pageName === "Networking" && typeof activeAwsNetTab !== "undefined" && typeof activeCloudProvider !== "undefined" && activeCloudProvider === "AWS") {
+          activeAwsNetTab = subTab;
+          sessionStorage.setItem("nmon_aws_net_tab", subTab);
+        } else if (pageName === "Instances" && typeof activeAwsCompTab !== "undefined" && typeof activeCloudProvider !== "undefined" && activeCloudProvider === "AWS") {
+          activeAwsCompTab = subTab;
+          sessionStorage.setItem("nmon_aws_comp_tab", subTab);
+        }
+      }
+      switchPage(pageName, true);
     }
 
     const DASH_ROTATOR_ICONS = {
@@ -4632,14 +5243,17 @@
       const stTotal = (stSum.block_storage || 0) + (stSum.file_storage || 0) + (stSum.object_storage || 0);
 
       let startDeg = -90;
-      const cx = 130, cy = 130, r = 84;
+      const cx = 130, cy = 130, r = 78;
       const circ = 2 * Math.PI * r;
+      const nonZeroCnt = items.filter(x => x.count > 0).length;
+      const segGap = nonZeroCnt > 1 ? 2.5 : 0;
       dashRotatorItems = items.map(it => {
         const frac = total > 0 ? it.count / total : 0;
         const pct = Math.round(frac * 1000) / 10;
         const sweepDeg = frac * 360;
         const midDeg = startDeg + sweepDeg / 2;
-        const dashLen = Math.max(10, frac * circ - 3);
+        const rawLen = frac * circ;
+        const dashLen = nonZeroCnt > 1 ? Math.max(2, rawLen - segGap) : circ;
         const rotDeg = startDeg;
         startDeg += sweepDeg;
         return { ...it, pct, dashLen, rotDeg, midDeg };
@@ -4648,25 +5262,23 @@
       const segsSvg = dashRotatorItems.map((it, idx) => it.count > 0 ? `
         <g transform="rotate(${it.rotDeg} ${cx} ${cy})">
           <circle class="dash-rotator-seg ${idx === dashPinnedIdx ? "active" : ""}" data-idx="${idx}" cx="${cx}" cy="${cy}" r="${r}" fill="none"
-            stroke="${it.color}" stroke-width="26"
-            stroke-dasharray="${it.dashLen} ${circ}"
-            onmouseenter="selectDashCategory(${idx})"
-            onclick="selectDashCategory(${idx})" />
+            stroke="${it.color}" stroke-width="22"
+            stroke-dasharray="${it.dashLen} ${circ}" />
         </g>
       ` : "").join("");
 
       const legendHtml = dashRotatorItems.map((it, idx) => `
         <div class="dash-legend-row ${idx === dashPinnedIdx ? "active" : ""}" onmouseenter="selectDashCategory(${idx})" onclick="selectDashCategory(${idx})">
-          <div style="display:flex;align-items:center;gap:9px;min-width:0;">
-            <span style="width:11px;height:11px;border-radius:50%;background:${it.color};flex-shrink:0;"></span>
-            <div style="min-width:0;">
-              <div style="font-size:14px;color:var(--text-primary);">${escapeHtml(it.label)}</div>
-              <div style="font-size:12.5px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(it.summary)}</div>
+          <div style="display:flex;align-items:flex-start;gap:8px;min-width:0;flex:1;">
+            <span style="width:10px;height:10px;border-radius:50%;background:${it.color};flex-shrink:0;margin-top:4px;"></span>
+            <div style="min-width:0;flex:1;">
+              <div style="font-size:13.5px;font-weight:400;color:var(--text-primary);line-height:1.3;word-break:break-word;">${escapeHtml(it.label)}</div>
+              <div style="font-size:11.5px;font-weight:400;color:var(--text-muted);line-height:1.35;margin-top:2px;letter-spacing:-0.01em;">${escapeHtml(it.summary)}</div>
             </div>
           </div>
-          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-            <span class="color-pill ${it.pill}">${it.count}</span>
-            <span style="font-size:12.5px;color:var(--text-muted);width:42px;text-align:right;">${it.pct}%</span>
+          <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+            <span class="color-pill ${it.pill}" style="font-size:11.5px;padding:2px 8px;">${it.count}</span>
+            <span style="font-size:12px;color:var(--text-muted);min-width:36px;text-align:right;">${it.pct}%</span>
           </div>
         </div>
       `).join("");
@@ -4674,7 +5286,7 @@
       const activeItem = dashPinnedIdx >= 0 ? dashRotatorItems[dashPinnedIdx] : null;
       const defaultDetail = activeItem
         ? renderDashDetailHtml(activeItem)
-        : `<div class="empty-state" style="padding:28px 14px;">Click any category in <strong>Dynamic Resource Breakdown &amp; Live Inspector</strong> to view live details and rotate the chart.</div>`;
+        : `<div class="empty-state" style="padding:12px 10px;font-size:13px;font-weight:400;">Hover or click any category in Dynamic Resource Breakdown &amp; Live Inspector to view live details and rotate the chart.</div>`;
 
       const albCount = (lbData.load_balancers || []).length;
       const nlbCount = (lbData.network_load_balancers || []).length;
@@ -4701,146 +5313,147 @@
 
       container.innerHTML = `
         <div class="${stageClass} line-stack">
-          <div class="fw-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(265px, 1fr));gap:12px;">
-            <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;">
-              ${renderDashMiniRotator(total, 0, 0, "#0284c7", total, "total")}
+          <div class="dash-kpi-grid">
+            <div class="fw-kpi-card dash-kpi-card">
+              <span class="dash-mini-ring">${renderDashMiniRotator(total, 0, 0, "#0284c7", total, "total")}</span>
               <div style="min-width:0;flex:1;">
-                <div class="lb-kpi-label" style="font-size:13.5px;">Total Live Resources</div>
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
-                  <span class="lb-kpi-value" style="font-size:21px;">${total}</span>
+                <div class="lb-kpi-label">Total Live Resources</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                  <span class="lb-kpi-value">${total}</span>
                   <span class="color-pill pill-vcn">${dashRotatorItems.length} Modules</span>
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Networking')">
-              ${renderDashMiniRotator((networkData.vcns || []).length, 0, 0, "#0284c7", (networkData.vcns || []).length, "network")}
+            <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Networking')">
+              <span class="dash-mini-ring">${renderDashMiniRotator((networkData.vcns || []).length, 0, 0, "#0284c7", (networkData.vcns || []).length, "network")}</span>
               <div style="min-width:0;flex:1;">
-                <div class="lb-kpi-label" style="font-size:13.5px;">Networking (VCNs)</div>
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
-                  <span class="lb-kpi-value" style="font-size:21px;">${(networkData.vcns || []).length}</span>
+                <div class="lb-kpi-label">Networking (VCNs)</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                  <span class="lb-kpi-value">${(networkData.vcns || []).length}</span>
                   <span class="color-pill pill-vcn">${(networkData.subnets || []).length} Sub · ${(networkData.gateways || []).length} GW</span>
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Instances')">
-              ${renderDashMiniRotator(instRun, 0, instDown, "#16a34a", insts.length, "compute")}
+            <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Instances')">
+              <span class="dash-mini-ring">${renderDashMiniRotator(instRun, 0, instDown, "#16a34a", insts.length, "compute")}</span>
               <div style="min-width:0;flex:1;">
-                <div class="lb-kpi-label" style="font-size:13.5px;">Compute Instances</div>
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
-                  <span class="lb-kpi-value" style="font-size:21px;">${insts.length}</span>
-                  <div style="display:flex;gap:4px;flex-wrap:wrap;"><span class="status-pill status-enabled">${instRun} Live</span><span class="status-pill status-error">${instDown} Down</span></div>
+                <div class="lb-kpi-label">Compute Instances</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                  <span class="lb-kpi-value">${insts.length}</span>
+                  <div style="display:flex;gap:3px;"><span class="status-pill status-enabled">${instRun} Live</span><span class="status-pill status-error">${instDown} Down</span></div>
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Storage')">
-              ${renderDashMiniRotator(stTotal, 0, 0, "#d97706", stTotal, "storage")}
+            <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Storage')">
+              <span class="dash-mini-ring">${renderDashMiniRotator(stTotal, 0, 0, "#d97706", stTotal, "storage")}</span>
               <div style="min-width:0;flex:1;">
-                <div class="lb-kpi-label" style="font-size:13.5px;">Storage Resources</div>
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
-                  <span class="lb-kpi-value" style="font-size:21px;">${stTotal}</span>
+                <div class="lb-kpi-label">Storage Resources</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                  <span class="lb-kpi-value">${stTotal}</span>
                   <span class="color-pill pill-sec">Live Synced</span>
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Load Balancing')">
-              ${renderDashMiniRotator(lbsCount, 0, 0, "#0d9488", lbsCount, "lb")}
+            <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Load Balancing')">
+              <span class="dash-mini-ring">${renderDashMiniRotator(lbsCount, 0, 0, "#0d9488", lbsCount, "lb")}</span>
               <div style="min-width:0;flex:1;">
-                <div class="lb-kpi-label" style="font-size:13.5px;">Load Balancers</div>
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
-                  <span class="lb-kpi-value" style="font-size:21px;">${lbsCount}</span>
+                <div class="lb-kpi-label">Load Balancers</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                  <span class="lb-kpi-value">${lbsCount}</span>
                   <span class="color-pill pill-subnet">${albCount} ALB · ${nlbCount} NLB</span>
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Customer Connectivity')">
-              ${renderDashMiniRotator(ipsecUp, ipsecPartial, ipsecDown, "#16a34a", ipsecList.length, "ipsec")}
+            <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Customer Connectivity')">
+              <span class="dash-mini-ring">${renderDashMiniRotator(ipsecUp, ipsecPartial, ipsecDown, "#16a34a", ipsecList.length, "ipsec")}</span>
               <div style="min-width:0;flex:1;">
-                <div class="lb-kpi-label" style="font-size:13.5px;">IPSec Connections</div>
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
-                  <span class="lb-kpi-value" style="font-size:21px;">${ipsecList.length}</span>
-                  <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                <div class="lb-kpi-label">IPSec Connections</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                  <span class="lb-kpi-value">${ipsecList.length}</span>
+                  <div style="display:flex;gap:3px;">
                     ${ipsecUp > 0 || ipsecList.length === 0 ? `<span class="status-pill status-enabled">${ipsecUp} Up</span>` : ""}
-                    ${ipsecPartial > 0 ? `<span class="status-pill status-warning">${ipsecPartial} Partially Up</span>` : ""}
+                    ${ipsecPartial > 0 ? `<span class="status-pill status-warning">${ipsecPartial} Part</span>` : ""}
                     ${ipsecDown > 0 ? `<span class="status-pill status-error">${ipsecDown} Down</span>` : ""}
                   </div>
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Customer Connectivity')">
-              ${renderDashMiniRotator(fcUp, 0, Math.max(0, fcList.length - fcUp), "#6366f1", fcList.length, "fastconnect")}
+            <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Customer Connectivity')">
+              <span class="dash-mini-ring">${renderDashMiniRotator(fcUp, 0, Math.max(0, fcList.length - fcUp), "#6366f1", fcList.length, "fastconnect")}</span>
               <div style="min-width:0;flex:1;">
-                <div class="lb-kpi-label" style="font-size:13.5px;">FastConnect</div>
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
-                  <span class="lb-kpi-value" style="font-size:21px;">${fcList.length}</span>
+                <div class="lb-kpi-label">FastConnect</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                  <span class="lb-kpi-value">${fcList.length}</span>
                   <span class="color-pill pill-comp">${fcUp} Circuits</span>
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Customer Connectivity')">
-              ${renderDashMiniRotator(cpeCount, 0, 0, "#8b5cf6", cpeCount, "cpe")}
+            <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Customer Connectivity')">
+              <span class="dash-mini-ring">${renderDashMiniRotator(cpeCount, 0, 0, "#8b5cf6", cpeCount, "cpe")}</span>
               <div style="min-width:0;flex:1;">
-                <div class="lb-kpi-label" style="font-size:13.5px;">CPE Devices</div>
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
-                  <span class="lb-kpi-value" style="font-size:21px;">${cpeCount}</span>
+                <div class="lb-kpi-label">CPE Devices</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                  <span class="lb-kpi-value">${cpeCount}</span>
                   <span class="color-pill pill-rt">${cpeCount} Ready</span>
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('SNMP')">
-              ${renderDashMiniRotator(snmpLive, snmpWarn, snmpCrit, "#16a34a", snmpTgts.length, "snmp")}
+            <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('SNMP')">
+              <span class="dash-mini-ring">${renderDashMiniRotator(snmpLive, snmpWarn, snmpCrit, "#16a34a", snmpTgts.length, "snmp")}</span>
               <div style="min-width:0;flex:1;">
-                <div class="lb-kpi-label" style="font-size:13.5px;">SNMP Endpoints</div>
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
-                  <span class="lb-kpi-value" style="font-size:21px;">${snmpTgts.length}</span>
-                  <div style="display:flex;gap:4px;flex-wrap:wrap;"><span class="status-pill status-enabled">${snmpLive} Live</span>${snmpWarn ? `<span class="status-pill status-warning">${snmpWarn} Warn</span>` : ""}<span class="status-pill status-error">${snmpCrit} Down</span></div>
+                <div class="lb-kpi-label">SNMP Endpoints</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                  <span class="lb-kpi-value">${snmpTgts.length}</span>
+                  <div style="display:flex;gap:3px;"><span class="status-pill status-enabled">${snmpLive} Live</span>${snmpWarn ? `<span class="status-pill status-warning">${snmpWarn} Warn</span>` : ""}<span class="status-pill status-error">${snmpCrit} Down</span></div>
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Firewalls')">
-              ${renderDashMiniRotator(fwOnline, 0, fwCrit, "#ea580c", fws.length, "firewall")}
+            <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Firewalls')">
+              <span class="dash-mini-ring">${renderDashMiniRotator(fwOnline, 0, fwCrit, "#ea580c", fws.length, "firewall")}</span>
               <div style="min-width:0;flex:1;">
-                <div class="lb-kpi-label" style="font-size:13.5px;">Firewalls</div>
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
-                  <span class="lb-kpi-value" style="font-size:21px;">${fws.length}</span>
-                  <div style="display:flex;gap:4px;flex-wrap:wrap;"><span class="status-pill status-enabled">${fwOnline} Live</span><span class="status-pill status-error">${fwCrit} Down</span></div>
+                <div class="lb-kpi-label">Firewalls</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                  <span class="lb-kpi-value">${fws.length}</span>
+                  <div style="display:flex;gap:3px;"><span class="status-pill status-enabled">${fwOnline} Live</span><span class="status-pill status-error">${fwCrit} Down</span></div>
                 </div>
               </div>
             </div>
           </div>
 
-          <div class="dash-rotator-layout" onmouseleave="clearDashRotatorPreview()">
+          <div class="dash-rotator-layout">
             <div class="dash-rotator-card">
-              <div style="font-size:15px;color:var(--text-primary);margin-bottom:8px;">Live Resource Distribution Rotator</div>
+              <div style="font-size:14px;font-weight:400;color:var(--text-primary);margin-bottom:4px;">Live Resource Distribution Rotator (OCI)</div>
               <div class="dash-rotator-svg-wrap">
-                <svg width="260" height="260" viewBox="0 0 260 260">
-                  <circle cx="130" cy="130" r="84" fill="none" stroke="var(--bg-subtle)" stroke-width="26" />
+                <svg width="210" height="210" viewBox="0 0 260 260">
+                  <circle cx="130" cy="130" r="78" fill="none" stroke="var(--bg-subtle)" stroke-width="22" />
+                  <circle cx="130" cy="130" r="61" fill="none" stroke="var(--border-color)" stroke-width="1" stroke-dasharray="3 3" opacity="0.65" />
                   <g class="dash-rotator-orbit" id="dashRotatorOrbit" style="${activeItem ? `display:block;transform:rotate(${activeItem.midDeg}deg);` : "display:none;"}">
-                    <circle cx="130" cy="130" r="110" fill="none" stroke="var(--border-color)" stroke-width="1.5" stroke-dasharray="6 6" />
-                    <circle id="dashRotatorOrbitDot" cx="240" cy="130" r="5" fill="${activeItem ? activeItem.color : "#94a3b8"}" />
+                    <circle cx="130" cy="130" r="109" fill="none" stroke="var(--border-color)" stroke-width="1.5" stroke-dasharray="5 5" opacity="0.8" />
+                    <circle id="dashRotatorOrbitDot" cx="239" cy="130" r="5" fill="${activeItem ? activeItem.color : "#94a3b8"}" stroke="var(--bg-surface)" stroke-width="1.5" />
                   </g>
-                  <g id="dashRotSegGroup" style="${activeItem ? "display:block;" : "display:none;"}">
+                  <g id="dashRotSegGroup" class="${activeItem && activeItem.count > 0 ? "has-selection" : ""}" style="display:block;">
                     ${segsSvg}
                   </g>
                 </svg>
                 <div class="dash-rotator-center">
-                  <div id="dashRotCenterVal" style="font-size:28px;color:${activeItem ? activeItem.color : "var(--text-muted)"};line-height:1.1;">${activeItem ? activeItem.count : "-"}</div>
-                  <div id="dashRotCenterLbl" style="font-size:13px;color:var(--text-primary);margin-top:2px;">${activeItem ? escapeHtml(activeItem.label) : "Select Resource"}</div>
-                  <div id="dashRotCenterSub" style="font-size:11.5px;color:var(--text-muted);">${activeItem ? `${activeItem.pct}% of resources` : "Click Breakdown row"}</div>
+                  <div id="dashRotCenterVal" style="font-size:24px;font-weight:400;color:${activeItem ? activeItem.color : "var(--text-muted)"};line-height:1.1;">${activeItem ? activeItem.count : "-"}</div>
+                  <div id="dashRotCenterLbl" style="font-size:12px;font-weight:400;color:var(--text-primary);margin-top:2px;">${activeItem ? escapeHtml(activeItem.label) : "Select Resource"}</div>
+                  <div id="dashRotCenterSub" style="font-size:11px;font-weight:400;color:var(--text-muted);">${activeItem ? `${activeItem.pct}% of resources` : "Hover Breakdown row"}</div>
                 </div>
               </div>
-              <div style="font-size:12px;color:var(--text-muted);margin-top:8px;">Move cursor over any category in Dynamic Resource Breakdown to view</div>
+              <div style="font-size:11.5px;color:var(--text-muted);margin-top:4px;text-align:center;">Hover or click any category to inspect</div>
             </div>
 
-            <div class="fw-panel-card" style="margin-bottom:0;display:flex;flex-direction:column;gap:12px;">
+            <div class="fw-panel-card" style="margin-bottom:0;padding:12px 14px;display:flex;flex-direction:column;gap:8px;">
               <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-                <div style="font-size:15.5px;color:var(--text-primary);">Dynamic Resource Breakdown &amp; Live Inspector</div>
-                <span class="sync-chip"><span class="dot-indicator" style="background:#10b981;"></span>Live Dynamic View</span>
+                <div style="font-size:14.5px;font-weight:400;color:var(--text-primary);">Dynamic Resource Breakdown &amp; Live Inspector</div>
+                <span class="sync-chip" style="padding:3px 9px;font-size:12px;"><span class="dot-indicator" style="background:#10b981;"></span>Live Dynamic View</span>
               </div>
-              <div style="display:flex;flex-direction:column;gap:12px;">
-                <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(215px, 1fr));gap:8px;">
+              <div style="display:flex;flex-direction:column;gap:8px;">
+                <div class="dash-breakdown-grid">
                   ${legendHtml || `<div class="empty-state">No active resources found.</div>`}
                 </div>
-                <div id="dashRotDetailBox" class="fw-subcard" style="padding:12px 14px;overflow-x:auto;">
+                <div id="dashRotDetailBox" class="fw-subcard" style="padding:10px 12px;overflow-x:auto;">
                   ${defaultDetail}
                 </div>
               </div>
@@ -5823,17 +6436,22 @@
       };
 
       const rowsHtml = evs.length === 0
-        ? `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:26px;">No resource changes or alerts recorded in this filter/window yet. Every real create, recreate, modify, delete, terminate, start, stop, restart, or hung event will appear here automatically from the local Monitoring DB.</td></tr>`
+        ? `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:26px;">No resource changes or alerts recorded in this filter/window yet. Every real create, recreate, modify, delete, terminate, start, stop, restart, or hung event will appear here automatically from the local Monitoring DB.</td></tr>`
         : evs.map(ev => {
             const evKey = String(ev.id || `${ev.ts}:${ev.resource_id}`);
             const isExp = monExpandedIds.has(evKey);
             const detailTokens = String(ev.details || "").split(/\s*;\s*|\s*,\s*(?=[a-z_]+=)/i).filter(Boolean);
+            const cloudLbl = ev.cloud || (String(ev.category || "").startsWith("OCI") ? "OCI" : (String(ev.category || "").startsWith("AWS") ? "AWS" : (String(ev.category || "").startsWith("Firewall") ? "Firewalls" : (ev.category || "-"))));
+            const cloudPillCls = cloudLbl === "AWS" ? "pill-sec" : (cloudLbl === "OCI" ? "pill-nsg" : (cloudLbl === "Firewalls" ? "pill-sec" : "pill-subnet"));
+            const tenancyLbl = ev.account_name || "-";
             return `
             <tr style="cursor:pointer;" onclick="toggleMonEventExpand('${escapeAttr(evKey)}')">
               <td style="white-space:nowrap;color:var(--text-muted);font-size:13px;">
                 <span style="display:inline-block;width:14px;color:var(--text-muted);">${isExp ? "▼" : "▶"}</span>
                 ${escapeHtml(ev.time_iso || "-")}
               </td>
+              <td><span class="color-pill ${cloudPillCls}">${escapeHtml(cloudLbl)}</span></td>
+              <td style="color:var(--text-primary);font-size:13px;">${escapeHtml(tenancyLbl)}</td>
               <td><span class="color-pill pill-vcn">${escapeHtml(ev.category || "-")}</span></td>
               <td><span class="color-pill pill-neutral">${escapeHtml(ev.resource_type || "-")}</span></td>
               <td style="color:var(--text-primary);">${escapeHtml(ev.resource_name || ev.resource_id || "-")}</td>
@@ -5848,8 +6466,11 @@
             </tr>
             ${isExp ? `
             <tr>
-              <td colspan="6" style="background:var(--bg-subtle);padding:12px 16px;">
+              <td colspan="8" style="background:var(--bg-subtle);padding:12px 16px;">
                 <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:10px;margin-bottom:8px;font-size:13px;">
+                  <div><span style="color:var(--text-muted);">Cloud:</span> <span class="color-pill ${cloudPillCls}">${escapeHtml(cloudLbl)}</span></div>
+                  <div><span style="color:var(--text-muted);">Tenancy / Account:</span> <span style="color:var(--text-primary);">${escapeHtml(tenancyLbl)}</span></div>
+                  <div><span style="color:var(--text-muted);">Resource Name:</span> <span style="color:var(--text-primary);">${escapeHtml(ev.resource_name || "-")}</span></div>
                   <div><span style="color:var(--text-muted);">Resource ID / OCID:</span> <span style="color:var(--text-primary);word-break:break-all;">${escapeHtml(ev.resource_id || "-")}</span></div>
                   <div><span style="color:var(--text-muted);">Environment:</span> <span class="color-pill pill-neutral">${escapeHtml(ev.environment || "Production")}</span></div>
                   <div><span style="color:var(--text-muted);">Collector Source:</span> <span class="color-pill pill-vcn">${escapeHtml(ev.source || "-")}</span></div>
@@ -5951,6 +6572,8 @@
                 <thead>
                   <tr>
                     <th>When (UTC)</th>
+                    <th>Cloud</th>
+                    <th>Tenancy / Account</th>
                     <th>Category</th>
                     <th>Resource Type</th>
                     <th>Resource Name</th>
@@ -5993,32 +6616,11 @@
         return;
       }
 
-      if (typeof activeCloudProvider !== "undefined" && activeCloudProvider === "AWS" && ["Storage", "Load Balancing", "Customer Connectivity"].includes(currentPage)) {
-        container.innerHTML = `
-          <div class="coming-soon-box ${stageClass}">
-            <h3>AWS ${escapeHtml(currentPage)} — Not Enabled Yet</h3>
-            <p>Amazon VPC &amp; Networking and Amazon EC2 Compute are active for AWS. Open <strong>Networking</strong> or <strong>Instances</strong> to inspect live AWS resources, or switch the cloud context back to <strong>OCI</strong>.</p>
-            <div style="display:flex;gap:8px;justify-content:center;margin-top:12px;flex-wrap:wrap;">
-              <button type="button" class="btn-primary" onclick="switchPage('Networking')">Open AWS VPC</button>
-              <button type="button" class="btn-primary" onclick="switchPage('Instances')">Open AWS EC2 Compute</button>
-              <button type="button" class="btn-secondary" onclick="selectCloudProvider('OCI', false)">Switch to OCI</button>
-            </div>
-          </div>
-        `;
-        return;
-      }
-
-      if (currentPage === "Storage") {
-        renderStorageModule(container, stageClass);
-        return;
-      }
-
-      if (currentPage === "Load Balancing") {
-        renderLbModule(container, stageClass);
-        return;
-      }
-
       if (currentPage === "Customer Connectivity") {
+        if (typeof activeCloudProvider !== "undefined" && activeCloudProvider === "AWS" && typeof renderAwsConnectivityModule === "function") {
+          renderAwsConnectivityModule(container, stageClass);
+          return;
+        }
         renderCustomerConnectivityModule(container, stageClass);
         return;
       }
@@ -6042,6 +6644,31 @@
         return;
       }
 
+      if (currentPage === "Storage") {
+        if (typeof activeCloudProvider !== "undefined" && activeCloudProvider === "AWS" && typeof renderAwsStorageModule === "function") {
+          renderAwsStorageModule(container, stageClass);
+          return;
+        }
+        renderStorageModule(container, stageClass);
+        return;
+      }
+
+      if (currentPage === "Load Balancing") {
+        if (typeof activeCloudProvider !== "undefined" && activeCloudProvider === "AWS" && typeof renderAwsLbModule === "function") {
+          renderAwsLbModule(container, stageClass);
+          return;
+        }
+        renderLbModule(container, stageClass);
+        return;
+      }
+
+      if (currentPage === "Databases") {
+        if (typeof activeCloudProvider !== "undefined" && activeCloudProvider === "AWS" && typeof renderAwsDatabasesModule === "function") {
+          renderAwsDatabasesModule(container, stageClass);
+          return;
+        }
+      }
+
       if (currentPage === "Reports") {
         renderReportsModule(container, stageClass);
         return;
@@ -6062,10 +6689,20 @@
 
     let activeSettingsTab = sessionStorage.getItem("nmon_settings_tab") || "cloud";
     let portalUsers = [];
-    let portalRequireLogin = false;
+    let portalRequireLogin = true;
     let currentAuthUser = null;
-    let authToken = localStorage.getItem("nmon_auth_token") || "";
+    // Per-tab / per-browser-window session token so new tabs and reopened browsers prompt for login
+    localStorage.removeItem("nmon_auth_token");
+    let authToken = sessionStorage.getItem("nmon_auth_token") || "";
     let pendingFirstLoginCreds = null;
+
+    function toggleLoginPassVis(inputId, btn) {
+      const inp = document.getElementById(inputId);
+      if (!inp) return;
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password";
+      if (btn) btn.style.color = show ? "var(--accent)" : "var(--text-muted)";
+    }
 
     function setSettingsTab(tabId) {
       activeSettingsTab = tabId;
@@ -6084,8 +6721,7 @@
       if (!el) return;
       if (currentAuthUser) {
         el.innerHTML = `
-          <span class="color-pill pill-vcn">${escapeHtml(currentAuthUser.username)} (${escapeHtml(currentAuthUser.role || "User")})</span>
-          <button type="button" class="btn-secondary" style="padding:4px 10px;font-size:13.5px;" onclick="openAuthModal(false)">Switch User</button>
+          <span class="color-pill pill-vcn">${escapeHtml(currentAuthUser.username)} (${escapeHtml(currentAuthUser.role || "Admin")})</span>
           <button type="button" class="btn-secondary" style="padding:4px 10px;font-size:13.5px;" onclick="logoutAuthUser()">Sign Out</button>
         `;
       } else {
@@ -6103,13 +6739,15 @@
         portalRequireLogin = !!d.require_login;
         if (!currentAuthUser && authToken) {
           authToken = "";
-          localStorage.removeItem("nmon_auth_token");
+          sessionStorage.removeItem("nmon_auth_token");
         }
         updateTopbarUserBadge();
         if (currentAuthUser && currentAuthUser.must_change_password) {
           openForceChangePasswordModal(currentAuthUser.username, "");
         } else if (portalRequireLogin && !currentAuthUser) {
           openAuthModal(true);
+        } else {
+          document.getElementById("nmonLoginGate")?.classList.remove("open");
         }
       } catch (e) {}
     }
@@ -6274,75 +6912,125 @@
 
     function openAuthModal(forced = false) {
       pendingFirstLoginCreds = null;
-      document.getElementById("authModalTitle").textContent = "Sign In to N-Monitor";
-      const closeBtn = document.getElementById("authModalCloseBtn");
-      if (closeBtn) closeBtn.style.display = forced ? "none" : "inline-flex";
-      document.getElementById("authModalBody").innerHTML = `
-        <div id="authModalErr" style="display:none;" class="alert-error"></div>
-        <div style="display:flex;flex-direction:column;gap:10px;">
+      const body = document.getElementById("nmonLoginBody");
+      const gate = document.getElementById("nmonLoginGate");
+      if (!body || !gate) return;
+      const canCancel = !forced && !!currentAuthUser && !currentAuthUser.must_change_password;
+      body.innerHTML = `
+        <div id="authModalErr" style="display:none;margin-bottom:12px;" class="alert-error"></div>
+        <div style="display:flex;flex-direction:column;gap:14px;">
           <div>
             <label class="fw-label">Username</label>
-            <input type="text" id="authLoginUser" placeholder="Enter username" onkeydown="if(event.key==='Enter'){submitAuthLogin();}" />
+            <input type="text" id="authLoginUser" autocomplete="username" placeholder="Enter username" onkeydown="if(event.key==='Enter'){submitAuthLogin();}" />
           </div>
           <div>
             <label class="fw-label">Password</label>
-            <input type="password" id="authLoginPass" placeholder="Enter password" onkeydown="if(event.key==='Enter'){submitAuthLogin();}" />
+            <div class="nmon-pass-wrap">
+              <input type="password" id="authLoginPass" autocomplete="current-password" placeholder="Enter password" onkeydown="if(event.key==='Enter'){submitAuthLogin();}" />
+              <button type="button" class="nmon-eye-btn" onclick="toggleLoginPassVis('authLoginPass', this)" title="Show / Hide Password" aria-label="Show password">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+            </div>
           </div>
         </div>
-        <div class="modal-footer">
-          ${forced ? "" : `<button type="button" class="btn-secondary" onclick="closeAuthModal()">Cancel</button>`}
-          <button type="button" class="btn-primary" onclick="submitAuthLogin()">Sign In</button>
+        <div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:20px;">
+          ${canCancel ? `<button type="button" class="btn-secondary" onclick="closeAuthModal()">Cancel</button>` : ""}
+          <button type="button" class="btn-primary" id="authLoginSubmitBtn" style="width:${canCancel ? "auto" : "100%"};padding:9px 18px;font-size:14.5px;font-weight:600;" onclick="submitAuthLogin()">Sign In</button>
         </div>
       `;
-      document.getElementById("authModal").classList.add("open");
+      gate.classList.add("open");
+      setTimeout(() => document.getElementById("authLoginUser")?.focus(), 40);
     }
 
     function closeAuthModal() {
       if (portalRequireLogin && (!currentAuthUser || currentAuthUser.must_change_password)) return;
-      document.getElementById("authModal").classList.remove("open");
+      document.getElementById("nmonLoginGate")?.classList.remove("open");
+    }
+
+    async function _completeLoginTransition(userObj, toastMsg) {
+      const gate = document.getElementById("nmonLoginGate");
+      const body = document.getElementById("nmonLoginBody");
+      const titleEl = document.getElementById("nmonLoginTitle");
+      if (titleEl) titleEl.textContent = `Welcome, ${userObj.username}`;
+      if (body) {
+        body.innerHTML = `
+          <div style="padding:14px 4px 6px;display:flex;flex-direction:column;align-items:center;text-align:center;">
+            <div style="display:flex;align-items:center;gap:10px;font-size:14.5px;color:#e2e8f0;font-weight:500;">
+              <span class="snmp-spin" style="display:inline-block;width:18px;height:18px;border:2.5px solid #334155;border-top-color:#38bdf8;border-radius:50%;"></span>
+              <span>Loading monitoring workspace...</span>
+            </div>
+            <div class="nmon-login-progress-track">
+              <div class="nmon-login-progress-fill" id="nmonLoginProgFill"></div>
+            </div>
+          </div>
+        `;
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            const fill = document.getElementById("nmonLoginProgFill");
+            if (fill) fill.style.width = "100%";
+          });
+        });
+      }
+
+      await Promise.all([
+        fetchUsersList(false).catch(() => {}),
+        new Promise(resolve => setTimeout(resolve, 1250))
+      ]);
+      renderPage(false);
+
+      if (gate) {
+        gate.classList.add("closing");
+        await new Promise(resolve => setTimeout(resolve, 420));
+        gate.classList.remove("open", "closing");
+      }
+      if (titleEl) titleEl.textContent = "Sign In";
+      showFwToast(toastMsg || `Signed in as ${userObj.username}`);
     }
 
     async function submitAuthLogin() {
       const username = (document.getElementById("authLoginUser")?.value || "").trim();
       const password = document.getElementById("authLoginPass")?.value || "";
       const errEl = document.getElementById("authModalErr");
+      const btn = document.getElementById("authLoginSubmitBtn");
       const showErr = msg => { if (errEl) { errEl.textContent = msg; errEl.style.display = "block"; } };
       if (!username || !password) return showErr("Enter both username and password.");
 
-      const res = await fetch(`${API_BASE}/auth/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, password })
-      });
-      const d = await res.json().catch(() => ({}));
-      if (!res.ok) return showErr(d.detail || "Authentication failed.");
+      if (btn) { btn.disabled = true; btn.textContent = "Signing In..."; }
+      try {
+        const res = await fetch(`${API_BASE}/auth/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password })
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) return showErr(d.detail || "Invalid username or password.");
 
-      authToken = d.token;
-      localStorage.setItem("nmon_auth_token", authToken);
-      currentAuthUser = d.user;
-      updateTopbarUserBadge();
+        authToken = d.token;
+        sessionStorage.setItem("nmon_auth_token", authToken);
+        currentAuthUser = d.user;
+        updateTopbarUserBadge();
 
-      if (d.must_change_password) {
-        openForceChangePasswordModal(username, password);
-        return;
+        if (d.must_change_password) {
+          openForceChangePasswordModal(username, password);
+          return;
+        }
+
+        await _completeLoginTransition(d.user, `Signed in as ${d.user.username}`);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "Sign In"; }
       }
-
-      document.getElementById("authModal").classList.remove("open");
-      await fetchUsersList(false);
-      if (currentPage === "Settings") renderPage(false);
-      showFwToast(`Signed in as ${d.user.username}`);
     }
 
     function openForceChangePasswordModal(username, knownCurrentPassword) {
       pendingFirstLoginCreds = { username, current_password: knownCurrentPassword || "" };
-      document.getElementById("authModalTitle").textContent = "Change Password Required (First Login)";
-      const closeBtn = document.getElementById("authModalCloseBtn");
-      if (closeBtn) closeBtn.style.display = "none";
-      document.getElementById("authModalBody").innerHTML = `
-        <div class="alert-error" style="background:var(--sec-bg);border-color:var(--sec-accent);color:var(--text-primary);margin-bottom:10px;">
-          First login detected for <strong>${escapeHtml(username)}</strong>. You must set a new password before continuing.
+      const body = document.getElementById("nmonLoginBody");
+      const gate = document.getElementById("nmonLoginGate");
+      if (!body || !gate) return;
+      body.innerHTML = `
+        <div class="alert-error" style="background:var(--sec-bg);border-color:var(--sec-accent);color:var(--text-primary);margin-bottom:12px;">
+          First login detected for <strong>${escapeHtml(username)}</strong>. Please set a new password to continue.
         </div>
-        <div id="authChangeErr" style="display:none;" class="alert-error"></div>
+        <div id="authChangeErr" style="display:none;margin-bottom:10px;" class="alert-error"></div>
         <div style="display:flex;flex-direction:column;gap:10px;">
           ${knownCurrentPassword ? "" : `
             <div>
@@ -6359,11 +7047,11 @@
             <input type="password" id="authCpNew2" placeholder="Confirm new password" onkeydown="if(event.key==='Enter'){submitFirstLoginPasswordChange();}" />
           </div>
         </div>
-        <div class="modal-footer">
-          <button type="button" class="btn-primary" onclick="submitFirstLoginPasswordChange()">Update Password &amp; Continue</button>
+        <div style="margin-top:16px;">
+          <button type="button" class="btn-primary" style="width:100%;padding:9px 18px;" onclick="submitFirstLoginPasswordChange()">Update Password &amp; Continue</button>
         </div>
       `;
-      document.getElementById("authModal").classList.add("open");
+      gate.classList.add("open");
     }
 
     async function submitFirstLoginPasswordChange() {
@@ -6390,11 +7078,8 @@
 
       currentAuthUser = d.user;
       pendingFirstLoginCreds = null;
-      document.getElementById("authModal").classList.remove("open");
       updateTopbarUserBadge();
-      await fetchUsersList(false);
-      if (currentPage === "Settings") renderPage(false);
-      showFwToast("Password updated successfully");
+      await _completeLoginTransition(d.user, "Password updated successfully");
     }
 
     async function logoutAuthUser() {
@@ -6404,11 +7089,19 @@
         } catch (e) {}
       }
       authToken = "";
+      sessionStorage.removeItem("nmon_auth_token");
       localStorage.removeItem("nmon_auth_token");
+      [
+        "nmon_page", "nmon_cloud_provider", "nmon_net_tab", "nmon_inst_tab",
+        "nmon_storage_tab", "nmon_lb_tab", "nmon_cc_tab", "nmon_fw_tab",
+        "nmon_snmp_tab", "nmon_snmp_win", "nmon_rep_tab", "nmon_rep_mod",
+        "nmon_rep_comp", "nmon_cost_win", "nmon_cost_cs", "nmon_cost_ce",
+        "nmon_aws_net_tab", "nmon_aws_comp_tab", "nmon_aws_storage_tab", "nmon_aws_lb_tab"
+      ].forEach(k => sessionStorage.removeItem(k));
       currentAuthUser = null;
       updateTopbarUserBadge();
       showFwToast("Signed out");
-      if (portalRequireLogin) openAuthModal(true);
+      openAuthModal(true);
     }
 
     function renderSettings(container, stageClass) {
@@ -6904,12 +7597,14 @@
               if (g.nat_ip) extraParts.push(`NAT IP: ${g.nat_ip}`);
               if (g.services && g.services.length) extraParts.push(`Services: ${g.services.join(", ")}`);
               if (g.attachments && g.attachments.length) {
-                const attText = g.attachments.map(a =>
-                  typeof a === "string"
-                    ? a
-                    : `${a.network_type || "VCN"}: ${a.vcn_name || a.display_name || "-"} (${a.lifecycle_state || "-"})`
-                ).join("; ");
-                extraParts.push(`Attachments: ${attText}`);
+                const thisVcnAtt = g.attachments.find(a =>
+                  typeof a === "object" && (a.vcn_id === v.id || a.network_id === v.id)
+                );
+                if (thisVcnAtt) {
+                  extraParts.push(`Attachment: ${thisVcnAtt.display_name || v.display_name || "-"} (${thisVcnAtt.lifecycle_state || "ATTACHED"})`);
+                } else {
+                  extraParts.push(`${g.attachments.length} Attachment${g.attachments.length === 1 ? "" : "s"}`);
+                }
               }
               if (g.peering_status) extraParts.push(`Peering: ${g.peering_status}`);
               if (g.peer_advertised_cidr) extraParts.push(`Peer CIDR: ${g.peer_advertised_cidr}`);
@@ -7662,7 +8357,14 @@
             details = `Services: ${(gw.services || []).join(", ") || "None"} | Block Traffic: ${gw.block_traffic ? "Yes" : "No"}`;
           } else if (gw.gateway_type === "DRG") {
             const atts = gw.attachments || [];
-            details = atts.length ? atts.map(a => `${a.network_type}: ${a.vcn_name || a.display_name} (${a.lifecycle_state})`).join("; ") : "No attachments";
+            const thisVcnAtt = (g.vcnId && g.vcnId !== "-")
+              ? atts.find(a => a.vcn_id === g.vcnId || a.network_id === g.vcnId)
+              : null;
+            if (thisVcnAtt) {
+              details = `Attachment: ${thisVcnAtt.display_name || g.vcnName} (${thisVcnAtt.lifecycle_state || "ATTACHED"})`;
+            } else {
+              details = atts.length ? `${atts.length} Attachment(s)` : "No attachments";
+            }
           } else if (gw.gateway_type === "Local Peering Gateway") {
             details = `Peering: ${gw.peering_status || "-"} ${gw.peer_advertised_cidr ? `| Peer CIDR: ${gw.peer_advertised_cidr}` : ""}`;
           }
@@ -10271,6 +10973,487 @@
       renderCcBodyOnly(false);
     }
 
+    function toggleDrgItem(key, btnEl) {
+      const open = !expandedDrgItems.has(key);
+      if (open) expandedDrgItems.add(key);
+      else expandedDrgItems.delete(key);
+      const card = btnEl ? btnEl.closest(".drg-acc") : null;
+      if (card) {
+        card.classList.toggle("expanded", open);
+        return;
+      }
+      renderCcBodyOnly(false);
+    }
+
+    function setDrgInnerTab(drgId, tabKey) {
+      drgInnerTab[drgId] = tabKey;
+      renderCcBodyOnly(false);
+    }
+
+    let expandedDrgDistItems = new Set();
+    let expandedDrgRoutingSections = new Set();
+
+    function toggleDrgRoutingSection(drgId, secKey, btnEl) {
+      const k = `${drgId}::${secKey}`;
+      const open = !expandedDrgRoutingSections.has(k);
+      if (open) expandedDrgRoutingSections.add(k);
+      else expandedDrgRoutingSections.delete(k);
+      const card = btnEl ? btnEl.closest(".drg-acc") : null;
+      if (card) {
+        card.classList.toggle("expanded", open);
+        return;
+      }
+      renderCcBodyOnly(false);
+    }
+
+    function toggleDrgRtRules(rtId, btnEl) {
+      const open = !expandedDrgRouteTables.has(rtId);
+      if (open) expandedDrgRouteTables.add(rtId);
+      else expandedDrgRouteTables.delete(rtId);
+      const card = btnEl ? btnEl.closest(".drg-acc") : null;
+      if (card) {
+        card.classList.toggle("expanded", open);
+        return;
+      }
+      renderCcBodyOnly(false);
+    }
+
+    function toggleDrgDistCard(distId, btnEl) {
+      const open = !expandedDrgDistItems.has(distId);
+      if (open) expandedDrgDistItems.add(distId);
+      else expandedDrgDistItems.delete(distId);
+      const card = btnEl ? btnEl.closest(".drg-acc") : null;
+      if (card) {
+        card.classList.toggle("expanded", open);
+        return;
+      }
+      renderCcBodyOnly(false);
+    }
+
+    function expandAllDrg() {
+      const drgs = filterDrgList(ccData.drgs || []);
+      drgs.forEach(d => {
+        expandedDrgItems.add(d.id);
+        expandedDrgRoutingSections.add(`${d.id}::route_tables`);
+        expandedDrgRoutingSections.add(`${d.id}::import_dists`);
+        expandedDrgRoutingSections.add(`${d.id}::export_dists`);
+        (d.route_tables || []).forEach(rt => expandedDrgRouteTables.add(rt.id));
+        (d.route_distributions || []).forEach(ds => expandedDrgDistItems.add(ds.id));
+      });
+      const cards = document.querySelectorAll("#ccTabBody .drg-acc");
+      if (cards.length) {
+        cards.forEach(el => el.classList.add("expanded"));
+        return;
+      }
+      renderCcBodyOnly(false);
+    }
+
+    function collapseAllDrg() {
+      expandedDrgItems.clear();
+      expandedDrgRoutingSections.clear();
+      expandedDrgRouteTables.clear();
+      expandedDrgDistItems.clear();
+      const cards = document.querySelectorAll("#ccTabBody .drg-acc");
+      if (cards.length) {
+        cards.forEach(el => el.classList.remove("expanded"));
+        return;
+      }
+      renderCcBodyOnly(false);
+    }
+
+    function filterDrgList(items) {
+      const q = ccSearchFilter.trim().toLowerCase();
+      return (items || []).filter(d => {
+        if (ccTenancyFilter !== "ALL" && d.tenancy_id && d.tenancy_id !== ccTenancyFilter) return false;
+        if (ccRegionFilter !== "ALL" && d.region !== ccRegionFilter) return false;
+        if (ccCompartmentFilter !== "ALL" && d.compartment_name !== ccCompartmentFilter) return false;
+        if (ccStateFilter !== "ALL" && d.lifecycle_state !== ccStateFilter) return false;
+        if (!q) return true;
+        const attTxt = (d.attachments || []).map(a => `${a.display_name || ""} ${a.network_type || ""} ${a.network_name || ""}`).join(" ");
+        const rtTxt = (d.route_tables || []).map(rt => `${rt.display_name || ""} ${(rt.route_rules || []).map(r => `${r.destination} ${r.next_hop_attachment_name}`).join(" ")}`).join(" ");
+        const distTxt = (d.route_distributions || []).map(ds => `${ds.display_name || ""} ${ds.distribution_type || ""}`).join(" ");
+        return [d.display_name, d.id, d.compartment_name, d.region, d.tenancy_name, attTxt, rtTxt, distTxt]
+          .join(" ").toLowerCase().includes(q);
+      });
+    }
+
+    let drgSubFilter = {};
+    function setDrgSubFilter(drgId, kind, val) {
+      if (!drgSubFilter[drgId]) drgSubFilter[drgId] = { att: "ALL", routeView: "route_tables", rt: "ALL" };
+      drgSubFilter[drgId][kind] = val;
+      renderCcBodyOnly(false);
+    }
+
+    function drgAttachmentTypeMeta(rawType) {
+      const t = String(rawType || "").toUpperCase();
+      if (t === "VCN") return { key: "VCN", label: "VCN", pill: "pill-vcn" };
+      if (t === "IPSEC_TUNNEL") return { key: "IPSEC_TUNNEL", label: "IPSec Tunnel", pill: "pill-nsg" };
+      if (t === "VIRTUAL_CIRCUIT") return { key: "VIRTUAL_CIRCUIT", label: "Virtual Circuit", pill: "pill-comp" };
+      if (t === "REMOTE_PEERING_CONNECTION") return { key: "REMOTE_PEERING_CONNECTION", label: "Remote Peering (RPC)", pill: "pill-gw" };
+      if (t === "LOOPBACK") return { key: "LOOPBACK", label: "Loopback", pill: "pill-sec" };
+      return { key: t || "OTHER", label: t || "Other", pill: "pill-neutral" };
+    }
+
+    function drgProvenanceLabel(prov) {
+      const p = String(prov || "").toUpperCase();
+      if (p === "STATIC") return "Static";
+      if (p === "VCN") return "VCN";
+      if (p === "IPSEC_TUNNEL") return "IPSec Tunnel";
+      if (p === "VIRTUAL_CIRCUIT") return "Virtual Circuit";
+      if (p === "REMOTE_PEERING_CONNECTION") return "Remote Peering";
+      if (p === "LOOPBACK") return "Loopback";
+      return prov || "-";
+    }
+
+    function drgDefaultRoleSummary(defaultFor) {
+      const list = (defaultFor || []).map(t => {
+        const u = String(t || "").toUpperCase();
+        if (u === "VCN") return "VCN";
+        if (u === "IPSEC_TUNNEL") return "IPSec";
+        if (u === "VIRTUAL_CIRCUIT") return "Virtual Circuit";
+        if (u === "REMOTE_PEERING_CONNECTION") return "RPC";
+        return t;
+      });
+      return list.length ? `Default (${list.join(" / ")})` : "";
+    }
+
+    function drgPlural(count, singular, plural) {
+      return `${count} ${count === 1 ? singular : plural}`;
+    }
+
+    function renderDrgCard(drg) {
+      const isOpen = expandedDrgItems.has(drg.id);
+      const rawSub = drgInnerTab[drg.id] || "attachments";
+      const activeSub = rawSub === "attachments" ? "attachments" : "routing";
+      const subF = drgSubFilter[drg.id] || { att: "ALL" };
+      const atts = drg.attachments || [];
+      const rts = drg.route_tables || [];
+      const dists = drg.route_distributions || [];
+      const impDists = dists.filter(d => String(d.distribution_type || "").toUpperCase() === "IMPORT");
+      const expDists = dists.filter(d => String(d.distribution_type || "").toUpperCase() === "EXPORT");
+      const totalRules = rts.reduce((acc, r) => acc + ((r.route_rules || []).length), 0);
+
+      const chipBtn = (active, label, onclickExpr, activeBorder = "#2563eb") => `
+        <button type="button" onclick="${onclickExpr}"
+          style="padding:4px 10px;border-radius:999px;font-size:12px;cursor:pointer;border:1px solid ${active ? activeBorder : "var(--border-color)"};background:${active ? "var(--bg-card-tint)" : "var(--bg-surface)"};color:${active ? "var(--text-primary)" : "var(--text-muted)"};">
+          ${label}
+        </button>`;
+
+      const renderDistCard = dist => {
+        const dType = String(dist.distribution_type || "IMPORT").toUpperCase();
+        const stmts = dist.statements || [];
+        const usedRts = dist.used_by_route_tables || [];
+        const usedAtts = dist.used_by_attachments || [];
+        const usedLabel = dType === "IMPORT"
+          ? (usedRts.length ? `Route Tables: ${usedRts.join(", ")}` : "Unassigned")
+          : (usedAtts.length ? `Attachments: ${usedAtts.join(", ")}` : (dist.is_default_export ? "Default DRG Export" : "Unassigned"));
+
+        const stmtRows = stmts.map(st => {
+          const mcList = st.match_criteria || [];
+          const mcText = mcList.length === 0
+            ? "Match All Attachments"
+            : mcList.map(mc => {
+                if (mc.match_type === "MATCH_ALL") return "Match All Attachments";
+                if (mc.match_type === "DRG_ATTACHMENT_TYPE") return `Attachment Type: ${drgAttachmentTypeMeta(mc.attachment_type).label}`;
+                if (mc.match_type === "DRG_ATTACHMENT_ID") return `Attachment: ${mc.drg_attachment_name || "-"}`;
+                return mc.match_type || "-";
+              }).join(" · ");
+          return `
+            <tr>
+              <td>${st.priority !== null && st.priority !== undefined ? st.priority : "-"}</td>
+              <td><span class="status-pill status-enabled">${escapeHtml(st.action || "ACCEPT")}</span></td>
+              <td>${escapeHtml(mcText)}</td>
+            </tr>
+          `;
+        }).join("");
+        const distOpen = expandedDrgDistItems.has(dist.id);
+        return `
+          <div class="drg-acc ${distOpen ? "expanded" : ""}" style="border:1px solid var(--border-color);border-radius:8px;overflow:hidden;background:var(--bg-surface);">
+            <button type="button" class="drg-acc-head" onclick="toggleDrgDistCard('${escapeAttr(dist.id)}', this)"
+              style="width:100%;text-align:left;border:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;background:var(--bg-subtle);flex-wrap:wrap;cursor:pointer;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                ${chevronSvg()}
+                <span style="font-size:13.5px;color:var(--text-primary);">${escapeHtml(dist.display_name)}</span>
+                <span class="color-pill ${dist.is_autogenerated ? "pill-gw" : "pill-neutral"}">${dist.is_default_export ? "Default Export" : (dist.is_autogenerated ? "Autogenerated" : "Custom")}</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span class="color-pill pill-neutral">${escapeHtml(usedLabel)}</span>
+                <span class="color-pill pill-rt">${drgPlural(stmts.length, "Statement", "Statements")}</span>
+                ${statePillHtml(dist.lifecycle_state)}
+              </div>
+            </button>
+            <div class="drg-acc-body">
+              <div class="drg-acc-inner">
+                <div style="padding:8px 10px;border-top:1px solid var(--border-color);">
+                  ${stmts.length ? `
+                    <div class="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Priority</th>
+                            <th>Action</th>
+                            <th>Match Criteria</th>
+                          </tr>
+                        </thead>
+                        <tbody>${stmtRows}</tbody>
+                      </table>
+                    </div>
+                  ` : `<div style="font-size:12.5px;color:var(--text-muted);padding:4px 2px;">No statements in this distribution.</div>`}
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      };
+
+      const renderRoutingSection = (secKey, title, count, pillCls, innerHtml) => {
+        const secOpen = expandedDrgRoutingSections.has(`${drg.id}::${secKey}`);
+        return `
+          <div class="drg-acc ${secOpen ? "expanded" : ""}" style="border:1px solid var(--border-color);border-radius:9px;overflow:hidden;background:var(--bg-surface);">
+            <button type="button" class="drg-acc-head" onclick="toggleDrgRoutingSection('${escapeAttr(drg.id)}', '${secKey}', this)"
+              style="width:100%;text-align:left;border:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;background:var(--bg-subtle);cursor:pointer;">
+              <div style="display:flex;align-items:center;gap:8px;">
+                ${chevronSvg()}
+                <span style="font-size:14px;color:var(--text-primary);">${escapeHtml(title)}</span>
+              </div>
+              <span class="color-pill ${pillCls}">${count}</span>
+            </button>
+            <div class="drg-acc-body">
+              <div class="drg-acc-inner">
+                <div style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--border-color);">${innerHtml}</div>
+              </div>
+            </div>
+          </div>
+        `;
+      };
+
+      let subBodyHtml = "";
+      if (activeSub === "attachments") {
+        const typeOrder = ["VCN", "VIRTUAL_CIRCUIT", "IPSEC_TUNNEL", "REMOTE_PEERING_CONNECTION", "LOOPBACK"];
+        const countsByType = {};
+        typeOrder.forEach(k => { countsByType[k] = 0; });
+        let crossTenancyCnt = 0;
+        atts.forEach(a => {
+          const k = drgAttachmentTypeMeta(a.network_type).key;
+          countsByType[k] = (countsByType[k] || 0) + 1;
+          if (a.is_cross_tenancy) crossTenancyCnt++;
+        });
+
+        const attFilterBar = `
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+            ${chipBtn(subF.att === "ALL", `All (${atts.length})`, `setDrgSubFilter('${escapeAttr(drg.id)}', 'att', 'ALL')`)}
+            ${typeOrder.map(tk => {
+              const meta = drgAttachmentTypeMeta(tk);
+              return chipBtn(subF.att === tk, `${escapeHtml(meta.label)} (${countsByType[tk] || 0})`, `setDrgSubFilter('${escapeAttr(drg.id)}', 'att', '${tk}')`);
+            }).join("")}
+            ${chipBtn(subF.att === "CROSS_TENANCY", `Cross-Tenancy (${crossTenancyCnt})`, `setDrgSubFilter('${escapeAttr(drg.id)}', 'att', 'CROSS_TENANCY')`)}
+          </div>
+        `;
+
+        const shownAtts = subF.att === "ALL"
+          ? atts
+          : (subF.att === "CROSS_TENANCY"
+            ? atts.filter(a => !!a.is_cross_tenancy)
+            : atts.filter(a => drgAttachmentTypeMeta(a.network_type).key === subF.att));
+        const rows = shownAtts.map(a => {
+          const tMeta = drgAttachmentTypeMeta(a.network_type);
+          const resourcePills = [];
+          const routeModePills = [];
+          if (tMeta.key === "VCN") {
+            if (a.vcn_route_type) {
+              const isSub = a.vcn_route_type === "SUBNET_CIDRS";
+              routeModePills.push(`<span class="color-pill ${isSub ? "pill-subnet" : "pill-vcn"}" style="font-size:11.5px;padding:2px 8px;">${isSub ? "Subnet CIDRs" : "VCN CIDRs"}</span>`);
+            }
+            if (a.route_table_name) {
+              routeModePills.push(`<span class="color-pill pill-rt" style="font-size:11.5px;padding:2px 8px;">Ingress RT: ${escapeHtml(a.route_table_name)}</span>`);
+            }
+          } else if (tMeta.key === "IPSEC_TUNNEL") {
+            if (a.ipsec_connection_name) resourcePills.push(`<span class="color-pill pill-nsg" style="font-size:11.5px;padding:2px 8px;">IPSec: ${escapeHtml(a.ipsec_connection_name)}</span>`);
+            if (a.transport_attachment_name) resourcePills.push(`<span class="color-pill pill-gw" style="font-size:11.5px;padding:2px 8px;">Over: ${escapeHtml(a.transport_attachment_name)}</span>`);
+          } else if (tMeta.key === "VIRTUAL_CIRCUIT") {
+            if (a.bandwidth_shape_name) resourcePills.push(`<span class="color-pill pill-comp" style="font-size:11.5px;padding:2px 8px;">${escapeHtml(a.bandwidth_shape_name)}</span>`);
+            if (a.transport_only_mode) routeModePills.push(`<span class="color-pill pill-sec" style="font-size:11.5px;padding:2px 8px;">Transport-Only</span>`);
+          } else if (tMeta.key === "REMOTE_PEERING_CONNECTION") {
+            if (a.peering_status) resourcePills.push(`<span class="status-pill ${String(a.peering_status).toUpperCase() === "PEERED" ? "status-enabled" : "status-warning"}" style="font-size:11.5px;padding:2px 8px;">${escapeHtml(a.peering_status)}</span>`);
+            if (a.peer_region_name) resourcePills.push(`<span class="color-pill pill-gw" style="font-size:11.5px;padding:2px 8px;">${escapeHtml(a.peer_region_name)}</span>`);
+          } else if (tMeta.key === "LOOPBACK") {
+            if ((a.loopback_names || []).length) resourcePills.push(`<span class="color-pill pill-sec" style="font-size:11.5px;padding:2px 8px;">Transports: ${escapeHtml(a.loopback_names.join(", "))}</span>`);
+          }
+          const resDisplay = (a.network_name && !String(a.network_name).startsWith("ocid1."))
+            ? a.network_name
+            : (a.ipsec_connection_name || a.display_name || "-");
+          const drgRtDisplay = a.drg_route_table_name || "Default Route Table";
+          const expDisplay = tMeta.key === "VCN"
+            ? "-"
+            : (a.export_drg_route_distribution_name || "Default Export");
+          const expPillCls = tMeta.key === "VCN"
+            ? ""
+            : (a.export_drg_route_distribution_name ? "pill-sec" : "pill-neutral");
+          return `
+            <tr>
+              <td>
+                <div style="color:var(--text-primary);">${escapeHtml(a.display_name || "-")}</div>
+                ${a.is_cross_tenancy ? `<span class="color-pill pill-gw" style="margin-top:3px;font-size:11px;padding:1px 7px;">Cross-Tenancy</span>` : ""}
+              </td>
+              <td><span class="color-pill ${tMeta.pill}">${escapeHtml(tMeta.label)}</span></td>
+              <td>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span class="color-pill ${tMeta.pill}">${escapeHtml(resDisplay)}</span>
+                  ${resourcePills.join("")}
+                </div>
+              </td>
+              <td>
+                ${routeModePills.length
+                  ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">${routeModePills.join("")}</div>`
+                  : `<span style="color:var(--text-muted);">-</span>`}
+              </td>
+              <td><span class="color-pill pill-rt">${escapeHtml(drgRtDisplay)}</span></td>
+              <td>${expPillCls ? `<span class="color-pill ${expPillCls}">${escapeHtml(expDisplay)}</span>` : `<span style="color:var(--text-muted);">-</span>`}</td>
+              <td>${statePillHtml(a.lifecycle_state)}</td>
+            </tr>
+          `;
+        }).join("");
+
+        const emptyFilterLbl = subF.att === "ALL"
+          ? ""
+          : (subF.att === "CROSS_TENANCY" ? "Cross-Tenancy " : `${escapeHtml(drgAttachmentTypeMeta(subF.att).label)} `);
+        subBodyHtml = attFilterBar + (shownAtts.length ? `
+          <div class="table-wrap" style="border:1px solid var(--border-color);border-radius:8px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Attachment Name</th>
+                  <th>Attachment Type</th>
+                  <th>Attached Resource</th>
+                  <th>Route Mode &amp; Ingress RT</th>
+                  <th>DRG Route Table</th>
+                  <th>Export Route Distribution</th>
+                  <th>State</th>
+                </tr>
+              </thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
+        ` : `<div class="empty-state" style="padding:16px;">No ${emptyFilterLbl}attachments on this DRG.</div>`);
+      } else {
+        const rtListHtml = rts.length ? rts.map(rt => {
+          const rules = rt.route_rules || [];
+          const staticCnt = rules.filter(x => String(x.route_type || "").toUpperCase() === "STATIC").length;
+          const dynCnt = rules.length - staticCnt;
+          const rtOpen = expandedDrgRouteTables.has(rt.id);
+          const roleText = drgDefaultRoleSummary(rt.is_default_for);
+          const assignedAtts = rt.assigned_attachments || [];
+          const ruleRows = rules.map(rr => {
+            let flagHtml = `<span class="status-pill status-enabled">Active</span>`;
+            if (rr.is_blackhole) flagHtml = `<span class="status-pill status-error">Blackhole</span>`;
+            else if (rr.is_conflict) flagHtml = `<span class="status-pill status-warning">Conflict</span>`;
+            return `
+              <tr>
+                <td><span class="color-pill pill-rt">${escapeHtml(rr.destination || "-")}</span></td>
+                <td>${escapeHtml(rr.destination_type === "CIDR_BLOCK" ? "CIDR Block" : (rr.destination_type || "CIDR Block"))}</td>
+                <td><span class="color-pill ${String(rr.route_type || "").toUpperCase() === "STATIC" ? "pill-sec" : "pill-subnet"}">${escapeHtml(rr.route_type || "-")}</span></td>
+                <td><span class="color-pill pill-neutral">${escapeHtml(drgProvenanceLabel(rr.route_provenance))}</span></td>
+                <td><span class="color-pill pill-vcn">${escapeHtml(rr.next_hop_attachment_name || "-")}</span></td>
+                <td>${flagHtml}</td>
+              </tr>
+            `;
+          }).join("");
+          return `
+            <div class="drg-acc ${rtOpen ? "expanded" : ""}" style="border:1px solid var(--border-color);border-radius:8px;overflow:hidden;background:var(--bg-surface);">
+              <button type="button" class="drg-acc-head" onclick="toggleDrgRtRules('${escapeAttr(rt.id)}', this)"
+                style="width:100%;text-align:left;border:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;background:var(--bg-subtle);flex-wrap:wrap;cursor:pointer;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  ${chevronSvg()}
+                  <span style="font-size:13.5px;color:var(--text-primary);">${escapeHtml(rt.display_name)}</span>
+                  ${roleText ? `<span class="color-pill pill-vcn">${escapeHtml(roleText)}</span>` : `<span class="color-pill pill-neutral">Custom</span>`}
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span class="color-pill pill-neutral">ECMP: ${rt.is_ecmp_enabled ? "On" : "Off"}</span>
+                  <span class="color-pill pill-rt">${drgPlural(rules.length, "Rule", "Rules")}${rules.length ? ` (${dynCnt} Dyn · ${staticCnt} Static)` : ""}</span>
+                  ${statePillHtml(rt.lifecycle_state)}
+                </div>
+              </button>
+              <div class="drg-acc-body">
+                <div class="drg-acc-inner">
+                  <div style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--border-color);">
+                    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:12.5px;color:var(--text-muted);padding:6px 10px;background:var(--bg-subtle);border-radius:6px;">
+                      <div>Import Distribution: <span style="color:var(--text-primary);">${escapeHtml(rt.import_drg_route_distribution_name || "None (Static Only)")}</span></div>
+                      <div>Assigned Attachments: <span style="color:var(--text-primary);">${assignedAtts.length ? escapeHtml(assignedAtts.join(", ")) : "None"}</span></div>
+                    </div>
+                    ${rules.length ? `
+                      <div class="table-wrap">
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>Destination</th>
+                              <th>Destination Type</th>
+                              <th>Route Type</th>
+                              <th>Origin</th>
+                              <th>Next Hop Attachment</th>
+                              <th>Status</th>
+                            </tr>
+                          </thead>
+                          <tbody>${ruleRows}</tbody>
+                        </table>
+                      </div>
+                    ` : `<div style="font-size:12.5px;color:var(--text-muted);padding:4px 2px;">No route rules in this route table.</div>`}
+                  </div>
+                </div>
+              </div>
+            </div>
+          `;
+        }).join("") : `<div style="font-size:12.5px;color:var(--text-muted);padding:4px 2px;">No DRG Route Tables configured.</div>`;
+
+        const impListHtml = impDists.length
+          ? impDists.map(renderDistCard).join("")
+          : `<div style="font-size:12.5px;color:var(--text-muted);padding:4px 2px;">No Import Route Distributions configured.</div>`;
+
+        const expListHtml = expDists.length
+          ? expDists.map(renderDistCard).join("")
+          : `<div style="font-size:12.5px;color:var(--text-muted);padding:4px 2px;">No Export Route Distributions configured.</div>`;
+
+        subBodyHtml = `<div style="display:flex;flex-direction:column;gap:8px;">
+          ${renderRoutingSection("route_tables", "DRG Route Tables", rts.length, "pill-rt", rtListHtml)}
+          ${renderRoutingSection("import_dists", "Import Route Distributions", impDists.length, "pill-vcn", impListHtml)}
+          ${renderRoutingSection("export_dists", "Export Route Distributions", expDists.length, "pill-sec", expListHtml)}
+        </div>`;
+      }
+
+      return `
+        <div class="vcn-group-card drg-acc ${isOpen ? "expanded" : ""}">
+          <button type="button" class="vcn-group-header drg-acc-head" onclick="toggleDrgItem('${escapeAttr(drg.id)}', this)">
+            <div class="vcn-group-left">
+              ${chevronSvg()}
+              <span class="icon-badge icon-gw"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 12h8M12 8v8"/></svg></span>
+              <span class="vcn-group-title">${escapeHtml(drg.display_name)}</span>
+              ${drg.tenancy_name ? `<span class="color-pill pill-neutral">${escapeHtml(drg.tenancy_name)}</span>` : ""}
+              <span class="color-pill pill-comp">${escapeHtml(drg.compartment_name || "-")}</span>
+              <span class="color-pill pill-vcn">${escapeHtml(drg.region || "-")}</span>
+              ${drg.redundancy_status ? `<span class="color-pill pill-neutral">${escapeHtml(String(drg.redundancy_status).replace(/_/g, " "))}</span>` : ""}
+            </div>
+            <div class="vcn-group-right">
+              <span class="color-pill pill-subnet">${drgPlural(atts.length, "Attachment", "Attachments")}</span>
+              <span class="color-pill pill-rt">${drgPlural(rts.length, "Route Table", "Route Tables")}</span>
+              <span class="color-pill pill-sec">${drgPlural(dists.length, "Distribution", "Distributions")}</span>
+              <span class="color-pill pill-neutral">${drgPlural(totalRules, "Rule", "Rules")}</span>
+              ${statePillHtml(drg.lifecycle_state)}
+            </div>
+          </button>
+          <div class="vcn-group-body drg-acc-body">
+            <div class="drg-acc-inner">
+              <div class="drg-acc-pad">
+                <div class="inner-tabs" style="margin-bottom:10px;">
+                  <button type="button" class="inner-tab ${activeSub === "attachments" ? "active" : ""}" onclick="setDrgInnerTab('${escapeAttr(drg.id)}', 'attachments')">Attachments (${atts.length})</button>
+                  <button type="button" class="inner-tab ${activeSub === "routing" ? "active" : ""}" onclick="setDrgInnerTab('${escapeAttr(drg.id)}', 'routing')">Routing (${rts.length + dists.length})</button>
+                </div>
+                ${subBodyHtml}
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
     function filterIpsecList(items) {
       const q = ccSearchFilter.trim().toLowerCase();
       return (items || []).filter(item => {
@@ -10647,7 +11830,11 @@
           { value: "ALL", label: "All Tenancies", color: "#64748b" },
           ...ociTenancies.map(t => ({ value: t.id, label: t.tenancy_name || "Tenancy", color: "#c74634" }))
         ];
-        const allItems = ccData.ipsec_connections || [];
+        const allItems = [
+          ...(ccData.ipsec_connections || []),
+          ...(ccData.drgs || []),
+          ...(ccData.cpes || [])
+        ];
         const allRegs = Array.from(new Set(allItems.map(x => x.region).filter(Boolean))).sort();
         const regionOpts = [
           { value: "ALL", label: "All Regions", color: "#64748b" },
@@ -10656,7 +11843,7 @@
         controlsEl.innerHTML = `
           ${buildGraphicDropdown("ccTenancy", "cc_tenancy", ccTenancyFilter, tenancyOpts, "#c74634")}
           ${buildGraphicDropdown("ccRegion", "cc_region", ccRegionFilter, regionOpts, "#0ea5e9")}
-          <input type="text" class="filter-input" id="ccSearchBox" placeholder="Search IPsec, CPE IP, DRG, route..." value="${escapeHtml(ccSearchFilter)}" oninput="ccSearchFilter=this.value; renderCcBodyOnly(false);" />
+          <input type="text" class="filter-input" id="ccSearchBox" placeholder="Search IPsec, DRG, attachment, route..." value="${escapeHtml(ccSearchFilter)}" oninput="ccSearchFilter=this.value; renderCcBodyOnly(false);" />
           <button type="button" class="btn-primary" onclick="syncCcNow()" ${isCcSyncing ? "disabled" : ""}>
             ${isCcSyncing ? "Syncing OCI..." : "Sync Now"}
           </button>
@@ -10670,7 +11857,9 @@
             <span>${escapeHtml(tab.label)}</span>
             ${tab.id === "ipsec"
               ? `<span class="tab-count">${summary.ipsec_connections || 0}</span>`
-              : `<span class="badge-soon">Coming Soon</span>`
+              : (tab.id === "drg"
+                ? `<span class="tab-count">${summary.drgs ?? (ccData.drgs || []).length ?? 0}</span>`
+                : `<span class="badge-soon">Coming Soon</span>`)
             }
           </button>
         `).join("");
@@ -10678,11 +11867,12 @@
 
       const toolbarEl = document.getElementById("ccFilterToolbar");
       if (toolbarEl) {
-        if (activeCcTab !== "ipsec") {
+        if (activeCcTab === "fastconnect") {
           toolbarEl.innerHTML = "";
         } else {
-          const baseItems = (ccData.ipsec_connections || []).filter(item => {
-            if (ccTenancyFilter !== "ALL" && item.tenancy_id !== ccTenancyFilter) return false;
+          const sourceList = activeCcTab === "drg" ? (ccData.drgs || []) : (ccData.ipsec_connections || []);
+          const baseItems = sourceList.filter(item => {
+            if (ccTenancyFilter !== "ALL" && item.tenancy_id && item.tenancy_id !== ccTenancyFilter) return false;
             if (ccRegionFilter !== "ALL" && item.region !== ccRegionFilter) return false;
             return true;
           });
@@ -10690,14 +11880,16 @@
           const states = ["ALL", ...Array.from(new Set(baseItems.map(x => x.lifecycle_state).filter(Boolean))).sort()];
           const compOpts = comps.map(c => ({ value: c, label: c === "ALL" ? "All Compartments" : c, color: c === "ALL" ? "#64748b" : "#0ea5e9" }));
           const stateOpts = states.map(s => ({ value: s, label: s === "ALL" ? "All States" : s, color: s === "AVAILABLE" ? "#16a34a" : "#64748b" }));
+          const expFn = activeCcTab === "drg" ? "expandAllDrg()" : "expandAllIpsec()";
+          const colFn = activeCcTab === "drg" ? "collapseAllDrg()" : "collapseAllIpsec()";
           toolbarEl.innerHTML = `
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               ${comps.length > 1 ? buildGraphicDropdown("ccComp", "cc_compartment", ccCompartmentFilter, compOpts, "var(--comp-accent)") : ""}
               ${states.length > 1 ? buildGraphicDropdown("ccState", "cc_state", ccStateFilter, stateOpts, "#16a34a") : ""}
             </div>
             <div style="display:flex;align-items:center;gap:6px;">
-              <button type="button" class="btn-secondary" onclick="expandAllIpsec()">Expand All</button>
-              <button type="button" class="btn-secondary" onclick="collapseAllIpsec()">Collapse All</button>
+              <button type="button" class="btn-secondary" onclick="${expFn}">Expand All</button>
+              <button type="button" class="btn-secondary" onclick="${colFn}">Collapse All</button>
             </div>
           `;
         }
@@ -10731,6 +11923,20 @@
         return;
       }
 
+      if (activeCcTab === "drg") {
+        const drgItems = filterDrgList(ccData.drgs || []);
+        if (!drgItems.length) {
+          target.innerHTML = `
+            <div class="empty-state ${animClass}" style="padding:20px;">
+              No Dynamic Routing Gateways (DRGs) found for the selected filter. Click <strong>Sync Now</strong> to refresh live DRG attachments, route tables, and route distributions from OCI.
+            </div>
+          `;
+          return;
+        }
+        target.innerHTML = `<div class="${animClass} vcn-group-list">${drgItems.map(renderDrgCard).join("")}</div>`;
+        return;
+      }
+
       const items = filterIpsecList(ccData.ipsec_connections || []);
       const cpes = (ccData.cpes || []).filter(c => {
         if (ccRegionFilter !== "ALL" && c.region !== ccRegionFilter) return false;
@@ -10738,17 +11944,17 @@
         const q = ccSearchFilter.trim().toLowerCase();
         return !q || [c.display_name, c.ip_address, c.cpe_device_shape_name, c.compartment_name].join(" ").toLowerCase().includes(q);
       });
-      const drgs = (ccData.drgs || []).filter(d => {
-        if (ccRegionFilter !== "ALL" && d.region !== ccRegionFilter) return false;
-        if (ccCompartmentFilter !== "ALL" && d.compartment_name !== ccCompartmentFilter) return false;
-        const q = ccSearchFilter.trim().toLowerCase();
-        return !q || [d.display_name, d.compartment_name, ...(d.attachments || []).map(a => `${a.display_name} ${a.network_name}`)].join(" ").toLowerCase().includes(q);
-      });
 
       if (items.length === 0) {
+        const syncedRegs = Array.from(new Set(
+          (ccData.sync_info?.tenancy_results || []).flatMap(r => r.regions || [])
+        ));
+        const regScopeText = ccRegionFilter !== "ALL"
+          ? ccRegionFilter
+          : (syncedRegs.length ? syncedRegs.join(", ") : "synced regions");
         const emptyHtml = `
           <div class="empty-state" style="padding:20px;margin-bottom:12px;">
-            No Site-to-Site IPsec connections exist yet in your synced Oracle Cloud tenancy (<span style="color:var(--text-primary);">ap-hyderabad-1</span>). Click Sync Now after creating an IPsec connection in OCI.
+            No Site-to-Site IPsec connections exist yet in your synced Oracle Cloud tenancy (<span style="color:var(--text-primary);">${escapeHtml(regScopeText)}</span>). Click Sync Now after creating an IPsec connection in OCI.
           </div>
         `;
         const cpeSection = cpes.length === 0 ? "" : `
@@ -10771,31 +11977,7 @@
             </table>
           </div>
         `;
-        const drgSection = drgs.length === 0 ? "" : `
-          <div class="table-wrap" style="border:1px solid var(--border-color);border-radius:8px;">
-            <table>
-              <thead><tr><th>DRG Name</th><th>Compartment</th><th>Region</th><th>Attached Networks</th><th>State</th></tr></thead>
-              <tbody>
-                ${drgs.map(d => {
-                  const atts = d.attachments || [];
-                  const attHtml = atts.length
-                    ? atts.map(a => `<span class="color-pill pill-vcn">${escapeHtml(a.network_type || "Network")}: ${escapeHtml(a.network_name || a.display_name)}</span>`).join(" ")
-                    : `<span style="color:var(--text-muted);">No network attachments</span>`;
-                  return `
-                    <tr>
-                      <td>${escapeHtml(d.display_name)}</td>
-                      <td><span class="color-pill pill-comp">${escapeHtml(d.compartment_name || "-")}</span></td>
-                      <td>${escapeHtml(d.region || "-")}</td>
-                      <td>${attHtml}</td>
-                      <td>${statePillHtml(d.lifecycle_state)}</td>
-                    </tr>
-                  `;
-                }).join("")}
-              </tbody>
-            </table>
-          </div>
-        `;
-        target.innerHTML = `<div class="${animClass}">${emptyHtml}${cpeSection}${drgSection}</div>`;
+        target.innerHTML = `<div class="${animClass}">${emptyHtml}${cpeSection}</div>`;
         return;
       }
 
@@ -10804,6 +11986,7 @@
 
     // ==================== FIREWALLS MODULE (INTEGRATED FLEET MONITOR) ====================
     let fwList = [];
+    let fwDevices = [];
     let fwSummary = { total_firewalls: 0, healthy_firewalls: 0, critical_firewalls: 0, down_firewalls: 0, threat_firewalls: 0, admin_down_count: 0, vendors: {} };
     let fwSyslogActive = false;
     let fwWsStatus = "disconnected"; // 'connected' | 'connecting' | 'disconnected'
@@ -10938,6 +12121,12 @@
         fwWsStatus = "disconnected";
         return;
       }
+      try {
+        fwWs = new WebSocket(`${proto}//${host}/ws/telemetry`);
+      } catch (e) {
+        fwWsStatus = "disconnected";
+        return;
+      }
       fwWs.onopen = () => {
         fwWsStatus = "connected";
         clearInterval(fwWsPingTimer);
@@ -10952,15 +12141,24 @@
           if (data.type === "pong") return;
           if (Array.isArray(data.firewalls)) {
             fwList = data.firewalls;
+            fwDevices = fwList;
             fwSummary = data.summary || fwSummary;
             fwSyslogActive = !!data.syslog_active;
             if (currentPage === "Firewalls" && activeFwTab === "fleet") {
               const activeTag = document.activeElement?.tagName;
-              if (activeTag !== "INPUT" && activeTag !== "TEXTAREA" && activeTag !== "SELECT") {
-                const bodyEl = document.getElementById("fwTabBody");
-                const prevScroll = bodyEl ? bodyEl.scrollTop : 0;
+              const isBusyInteracting = window._fwTooltipHoverActive || window._fwScrollingRecently;
+              if (activeTag !== "INPUT" && activeTag !== "TEXTAREA" && activeTag !== "SELECT" && !isBusyInteracting) {
+                const mc = document.querySelector(".main-container");
+                const prevScroll = mc ? mc.scrollTop : 0;
                 renderFwTabBody(false);
-                if (bodyEl) bodyEl.scrollTop = prevScroll;
+                if (mc && Math.abs(mc.scrollTop - prevScroll) > 1) {
+                  const prevBehav = mc.style.scrollBehavior;
+                  mc.style.scrollBehavior = "auto";
+                  mc.scrollTop = prevScroll;
+                  mc.style.scrollBehavior = prevBehav;
+                }
+              } else if (isBusyInteracting) {
+                window._fwPendingWsRefresh = true;
               }
             }
           }
@@ -11017,6 +12215,7 @@
         if (res.ok) {
           const data = await res.json();
           fwList = data.firewalls || [];
+          fwDevices = fwList;
           fwSummary = data.summary || fwSummary;
           fwSyslogActive = !!data.syslog_active;
         }
@@ -11156,7 +12355,7 @@
       `).join("");
 
       container.innerHTML = `
-        <div class="${stageClass}" style="display:flex;flex-direction:column;flex:1;min-height:0;">
+        <div class="${stageClass}" style="display:flex;flex-direction:column;">
           <div class="sync-bar">
             <div class="sync-meta">
               <span class="sync-chip" id="fwWsStatusChip">
@@ -11178,7 +12377,7 @@
             </div>
           </div>
           <div class="net-tabs" id="fwTabsBar">${tabsHtml}</div>
-          <div id="fwTabBody" style="flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;"></div>
+          <div id="fwTabBody" style="display:flex;flex-direction:column;"></div>
         </div>
       `;
 
@@ -11208,6 +12407,36 @@
         if (fwStatusFilter === "AdminDown" && !(fw.admin_down_interfaces?.length > 0)) return false;
         if (!q) return true;
         const txt = [fw.name, fw.hostname, fw.host, fw.public_ip, fw.serial, fw.location, fw.firmware, fw.vendor].join(" ").toLowerCase();
+        return txt.includes(q);
+      });
+    }
+
+    function toggleFwExpand(fwId) {
+      if (fwExpandedIds.has(fwId)) fwExpandedIds.delete(fwId);
+      else fwExpandedIds.add(fwId);
+      renderFwTabBody(false);
+    }
+
+    function expandAllFw() {
+      getFilteredFirewalls().forEach(f => fwExpandedIds.add(f.id));
+      renderFwTabBody(false);
+    }
+
+    function collapseAllFw() {
+      fwExpandedIds.clear();
+      renderFwTabBody(false);
+    }
+
+    function renderFwFleetTab(animate) {
+      const animClass = animate ? "animate-stage" : "";
+      const vStats = fwSummary.vendors || {};
+
+      const vendorCardsHtml = ["fortinet", "paloalto", "checkpoint"].map(vk => {
+        const info = {
+          fortinet: { name: "Fortinet FortiGate", api: "FortiOS REST API" },
+          paloalto: { name: "Palo Alto Networks", api: "PAN-OS XML API" },
+          checkpoint: { name: "Check Point Quantum", api: "Gaia Web API" }
+        }[vk];
         const st = vStats[vk] || { total: 0, healthy: 0, critical: 0, down: 0 };
         const enabled = !!fwVendorEnabled[vk];
         const selected = fwVendorFilter === vk;
@@ -11378,8 +12607,8 @@
       } else if (Array.isArray(fallbackHistory) && fallbackHistory.length > 0) {
         points = fallbackHistory.map((v, i) => ({
           val: Number(v) || 0,
-          label: `Sample #${i + 1}`,
-          fullLabel: `Sample #${i + 1}`
+          label: `Point ${i + 1}`,
+          fullLabel: `Point ${i + 1}`
         }));
       } else {
         const v = Number(currentVal) || 0;
@@ -11772,17 +13001,17 @@
             <div class="fw-gauge-grid" style="margin-bottom:10px;">
               ${renderFwDonutGaugeSvg("CPU Core Load", cpu, online, "%", "Processor", "", [
                 { label: "Total Load", value: `${cpu}%`, color: cpuColor },
-                { label: "User Mode", value: `${fw.cpu_breakdown?.user ?? cpu}%`, color: "#3b82f6" },
+                { label: "User Mode", value: fw.cpu_breakdown?.user != null ? `${fw.cpu_breakdown.user}%` : "N/A", color: "#3b82f6" },
                 { label: "System Idle", value: `${fw.cpu_breakdown?.idle ?? Math.max(0, 100 - cpu)}%`, color: "#16a34a" }
               ])}
               ${renderFwDonutGaugeSvg("Memory Allocation", mem, online, "%", "RAM Pool", "", [
                 { label: "RAM Active", value: `${fw.memory_breakdown?.used_percent ?? mem}%`, color: memColor },
                 { label: "Free RAM", value: `${fw.memory_breakdown?.free_percent ?? Math.max(0, 100 - mem)}%`, color: "#16a34a" },
-                { label: "Allocation", value: fw.memory_breakdown?.used_gb ? `${fw.memory_breakdown.used_gb}/${fw.memory_breakdown.total_gb} GB` : "Dynamic", color: "#8b5cf6" }
+                { label: "Allocation", value: (fw.memory_breakdown?.used_gb != null && fw.memory_breakdown?.total_gb != null) ? `${fw.memory_breakdown.used_gb}/${fw.memory_breakdown.total_gb} GB` : "Dynamic", color: "#8b5cf6" }
               ])}
-              ${renderFwDonutGaugeSvg("Disk Usage", fw.disk || 1, online, "%", "Storage", "", [
-                { label: "Log / Flash", value: `${fw.disk || 1}%`, color: "#0ea5e9" },
-                { label: "Available", value: `${fw.disk_breakdown?.available_percent ?? Math.max(0, 100 - (fw.disk || 1))}%`, color: "#16a34a" }
+              ${renderFwDonutGaugeSvg("Disk Usage", fw.disk ?? 0, online, "%", "Storage", "", [
+                { label: "Log / Flash", value: `${fw.disk ?? 0}%`, color: "#0ea5e9" },
+                { label: "Available", value: `${fw.disk_breakdown?.available_percent ?? Math.max(0, 100 - (fw.disk ?? 0))}%`, color: "#16a34a" }
               ])}
               ${renderFwDonutGaugeSvg("Session Table", fw.sessions_max > 0 ? Math.max(3, Math.min(100, Math.round((sess / fw.sessions_max) * 100))) : (sess > 0 ? 5 : 0), online, " FLOWS", "Active", String(sess), [
                 { label: "Active Flows", value: String(sess), color: "#0ea5e9" },
@@ -11790,7 +13019,7 @@
                 { label: "10-Min Peak", value: String(fw.session_peak || sess), color: "#d97706" }
               ])}
               ${(() => {
-                const ifSize = 104, ifStroke = 6, ifR = (ifSize - ifStroke) / 2, ifC = 2 * Math.PI * ifR;
+                const ifSize = 112, ifStroke = 10, ifR = (ifSize - ifStroke) / 2, ifC = 2 * Math.PI * ifR;
                 const parseSpeedMbps = sp => {
                   const s = String(sp || "");
                   const gm = s.match(/(\d+(?:\.\d+)?)\s*G/i);
@@ -11807,18 +13036,20 @@
                   const col = FW_IFACE_PALETTE[idx % FW_IFACE_PALETTE.length];
                   return { idx, ifc, rx, tx, totalMbps: Math.round((rx + tx) * 100) / 100, utilPct, color: col };
                 });
+                const upIfCount = ifaces.filter(i => i.status === "UP").length;
                 const curIf = ifaceStats[selIdx] || ifaceStats[0];
                 const totalPctSum = ifaceStats.reduce((s, it) => s + Math.max(4, it.utilPct + (it.totalMbps > 0 ? 8 : 0)), 0);
                 let cumLen = 0;
-                const gapPx = ifaces.length > 1 ? 2.5 : 0;
+                const gapPx = ifaces.length > 1 ? 3 : 0;
                 const segCircles = ifaceStats.map(it => {
                   const weight = Math.max(4, it.utilPct + (it.totalMbps > 0 ? 8 : 0));
                   const fullArc = totalPctSum > 0 ? (weight / totalPctSum) * ifC : 0;
-                  const drawArc = Math.max(2, fullArc - gapPx);
+                  const drawArc = Math.max(3, fullArc - gapPx);
                   const segDash = `${drawArc.toFixed(1)} ${(ifC - drawArc).toFixed(1)}`;
                   const segOffset = (-cumLen).toFixed(1);
                   cumLen += fullArc;
                   const tipMeta = escapeAttr(JSON.stringify({
+                    idx: it.idx,
                     name: it.ifc.name,
                     alias: it.ifc.alias || "",
                     type: it.ifc.type || "Physical",
@@ -11828,34 +13059,36 @@
                     speed: it.ifc.speed || "Auto",
                     rx: it.rx,
                     tx: it.tx,
+                    totalMbps: it.totalMbps,
                     utilPct: it.utilPct,
                     color: it.color
                   }));
                   const isSel = curIf && it.idx === curIf.idx;
-                  return `<circle class="fw-iface-seg" cx="${ifSize/2}" cy="${ifSize/2}" r="${ifR}" fill="transparent" stroke="${it.color}" stroke-width="${isSel ? ifStroke + 2 : ifStroke}" stroke-opacity="${isSel ? 1 : 0.78}" stroke-linecap="round" stroke-dasharray="${segDash}" stroke-dashoffset="${segOffset}" onmouseenter="fwShowIfaceTooltip(this, '${escapeAttr(fw.id)}')" onmouseleave="fwHideIfaceTooltip('${escapeAttr(fw.id)}')" onclick="fwMetricSelectedIface['${escapeAttr(fw.id)}']=${it.idx}; renderFwTabBody(false);" data-if-meta="${tipMeta}" />`;
+                  return `<circle class="fw-iface-seg" data-fw-id="${escapeAttr(fw.id)}" data-if-idx="${it.idx}" data-base-width="${isSel ? ifStroke + 2 : ifStroke}" cx="${ifSize/2}" cy="${ifSize/2}" r="${ifR}" fill="none" pointer-events="stroke" stroke="${it.color}" stroke-width="${isSel ? ifStroke + 2 : ifStroke}" stroke-opacity="${isSel ? 1 : 0.85}" stroke-linecap="round" stroke-dasharray="${segDash}" stroke-dashoffset="${segOffset}" onmouseenter="fwShowIfaceTooltip(this, '${escapeAttr(fw.id)}')" onmouseleave="fwHideIfaceTooltip('${escapeAttr(fw.id)}')" onclick="fwMetricSelectedIface['${escapeAttr(fw.id)}']=${it.idx}; renderFwTabBody(false);" data-if-meta="${tipMeta}" />`;
                 }).join("");
 
                 return `
                   <div class="fw-gauge-card" id="fwIfGauge_${escapeAttr(fw.id)}">
                     <div style="position:relative;width:${ifSize}px;height:${ifSize}px;flex-shrink:0;">
                       <svg width="${ifSize}" height="${ifSize}" style="transform:rotate(-90deg);">
-                        <circle cx="${ifSize/2}" cy="${ifSize/2}" r="${ifR}" fill="transparent" stroke="rgba(148,163,184,0.22)" stroke-width="${ifStroke}"/>
+                        <circle cx="${ifSize/2}" cy="${ifSize/2}" r="${ifR}" fill="none" stroke="rgba(148,163,184,0.22)" stroke-width="${ifStroke}"/>
                         ${segCircles}
                       </svg>
-                      <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;pointer-events:none;">
-                        <span style="font-size:17px;color:var(--text-primary);line-height:1.1;">${curIf ? curIf.utilPct : 0}<span style="font-size:12.5px;color:var(--text-muted);">%</span></span>
-                        <span style="font-size:12px;color:var(--text-muted);margin-top:2px;">${curIf ? escapeHtml(curIf.ifc.name) : "Port Util"}</span>
+                      <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;pointer-events:none;padding:0 8px;">
+                        <span id="fwIfCenterPct_${escapeAttr(fw.id)}" data-default-pct="${curIf ? curIf.utilPct : 0}" style="font-size:17px;color:var(--text-primary);line-height:1.1;">${curIf ? curIf.utilPct : 0}<span style="font-size:12.5px;color:var(--text-muted);">%</span></span>
+                        <span id="fwIfCenterName_${escapeAttr(fw.id)}" data-default-name="${escapeAttr(curIf ? curIf.ifc.name : `${ifaces.length} Intf`)}" style="font-size:11.5px;color:var(--text-muted);margin-top:2px;max-width:74px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${curIf ? escapeHtml(curIf.ifc.name) : `${ifaces.length} Intf`}</span>
                       </div>
                     </div>
-                    <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:5px;">
+                    <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;">
                       <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
                         <span class="fw-gauge-title-pill" style="${getFwGaugeBadgeStyle("Interface Utilization")}">Interface Utilization</span>
-                        ${ifaces.length > 0 ? `<span style="font-size:12.5px;color:var(--text-muted);">${ifaces.length} Ports</span>` : ""}
+                        <span class="color-pill pill-subnet" style="font-size:12px;">${ifaces.length} Interface${ifaces.length === 1 ? "" : "s"}${ifaces.length > 0 ? ` (${upIfCount} UP)` : ""}</span>
                       </div>
                       ${ifaceStats.length > 0 ? `
                         <div class="fw-iface-list">
                           ${ifaceStats.map(it => {
                             const tipMeta = escapeAttr(JSON.stringify({
+                              idx: it.idx,
                               name: it.ifc.name,
                               alias: it.ifc.alias || "",
                               type: it.ifc.type || "Physical",
@@ -11865,15 +13098,17 @@
                               speed: it.ifc.speed || "Auto",
                               rx: it.rx,
                               tx: it.tx,
+                              totalMbps: it.totalMbps,
                               utilPct: it.utilPct,
                               color: it.color
                             }));
                             const isSel = curIf && it.idx === curIf.idx;
+                            const aliasTag = it.ifc.alias && it.ifc.alias !== it.ifc.name ? ` <span style="font-size:11.5px;color:var(--text-muted);">${escapeHtml(it.ifc.alias)}</span>` : "";
                             return `
-                              <div class="fw-iface-row ${isSel ? "active" : ""}" data-if-meta="${tipMeta}" onmouseenter="fwShowIfaceTooltip(this, '${escapeAttr(fw.id)}')" onmouseleave="fwHideIfaceTooltip('${escapeAttr(fw.id)}')" onclick="fwMetricSelectedIface['${escapeAttr(fw.id)}']=${it.idx}; renderFwTabBody(false);">
+                              <div class="fw-iface-row ${isSel ? "active" : ""}" data-fw-id="${escapeAttr(fw.id)}" data-if-idx="${it.idx}" data-if-meta="${tipMeta}" onmouseenter="fwShowIfaceTooltip(this, '${escapeAttr(fw.id)}')" onmouseleave="fwHideIfaceTooltip('${escapeAttr(fw.id)}')" onclick="fwMetricSelectedIface['${escapeAttr(fw.id)}']=${it.idx}; renderFwTabBody(false);">
                                 <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
                                   <span class="dot-indicator" style="background:${it.color};"></span>
-                                  <span style="color:var(--text-primary);">${escapeHtml(it.ifc.name)}</span>
+                                  <span style="color:var(--text-primary);">${escapeHtml(it.ifc.name)}</span>${aliasTag}
                                 </span>
                                 <span style="display:inline-flex;align-items:center;gap:6px;white-space:nowrap;">
                                   <span style="color:var(--text-muted);">${it.totalMbps} Mbps (${it.utilPct}%)</span>
@@ -12394,7 +13629,65 @@
               </div>
             </div>
 
-            <div class="fw-form-grid" style="align-items:end;">
+            <div class="fw-form-grid" style="align-items:end;margin-bottom:14px;">
+              <div>
+                <label class="fw-label">Schedule Status</label>
+                <label class="fw-toggle-chip" style="height:36px;">
+                  <input type="checkbox" id="fwChkEnabled" ${fwChecklistConfig.enabled ? "checked" : ""} /> Daily Automated Email
+                </label>
+              </div>
+              <div>
+                <label class="fw-label">Daily Send Time (UTC / Local)</label>
+                <input type="time" class="fw-input" id="fwChkTime" value="${escapeAttr(fwChecklistConfig.schedule_time || "08:00")}" />
+              </div>
+              <div style="grid-column:span 2;">
+                <label class="fw-label">Checklist Recipients (comma-separated emails)</label>
+                <div style="display:flex;gap:8px;align-items:center;">
+                  <input class="fw-input" id="fwChkRecipients" placeholder="noc@company.com, secops@company.com" value="${escapeAttr((fwChecklistConfig.recipients || []).join(", "))}" />
+                  <button type="button" class="btn-primary" style="flex-shrink:0;" onclick="saveFwChecklistConfig()">Save Schedule</button>
+                </div>
+              </div>
+            </div>
+
+            ${previewHtml}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderFwMailVendorsTab(animate) {
+      const animClass = animate ? "animate-stage" : "";
+      const c = fwEmailConfig || {};
+      const recips = Array.isArray(c.recipient_emails) ? c.recipient_emails : [];
+      const vendorMeta = [
+        { key: "fortinet", name: "Fortinet FortiGate", api: "FortiOS REST API", desc: "Real-time interface telemetry, syslog threat events, and automated configuration backup." },
+        { key: "paloalto", name: "Palo Alto Networks", api: "PAN-OS XML API", desc: "PAN-OS firewall health, hardware/session metrics, EDL feeds, and configuration snapshots." },
+        { key: "checkpoint", name: "Check Point Quantum", api: "Gaia Web API", desc: "Gaia appliance monitoring, interface throughput, threat interception, and backup archival." }
+      ];
+      const vendorGrid = vendorMeta.map(vm => {
+        const enabled = !!fwVendorEnabled[vm.key];
+        return `
+          <div class="fw-subcard" style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+            <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+              ${fwVendorLogoSvg(vm.key, 34)}
+              <div style="min-width:0;">
+                <div style="font-size:14.5px;color:var(--text-primary);">${vm.name}</div>
+                <div style="font-size:12.5px;color:var(--text-muted);">${vm.api}</div>
+                <div style="font-size:12.5px;color:var(--text-muted);margin-top:2px;">${vm.desc}</div>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+              <span class="status-pill ${enabled ? "status-enabled" : "status-disabled"}">${enabled ? "Enabled" : "Disabled"}</span>
+              <button type="button" class="btn-secondary" onclick="toggleFwVendor('${vm.key}', event)">${enabled ? "Disable" : "Enable"}</button>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      return `
+        <div class="${animClass}">
+          <div class="fw-back-bar">
+            <span style="font-size:15px;color:var(--text-primary);">Firewall Alert Email &amp; Vendor Integrations</span>
             <button type="button" class="btn-secondary" onclick="setFwTab('fleet')">← Back to Fleet Monitor</button>
           </div>
 
@@ -12923,32 +14216,147 @@
       }
     }
 
+    function _getGlobalFwIfaceTip() {
+      let tip = document.getElementById("fwGlobalIfaceTip");
+      if (!tip) {
+        tip = document.createElement("div");
+        tip.id = "fwGlobalIfaceTip";
+        tip.className = "fw-iface-tooltip";
+        document.body.appendChild(tip);
+      }
+      if (!window._fwScrollGuardBound) {
+        window._fwScrollGuardBound = true;
+        const onScrollActivity = () => {
+          window._fwScrollingRecently = true;
+          clearTimeout(window._fwScrollTimer);
+          const gtip = document.getElementById("fwGlobalIfaceTip");
+          if (gtip) gtip.style.display = "none";
+          window._fwTooltipHoverActive = false;
+          window._fwScrollTimer = setTimeout(() => {
+            window._fwScrollingRecently = false;
+            if (window._fwPendingWsRefresh && currentPage === "Firewalls" && activeFwTab === "fleet" && !window._fwTooltipHoverActive) {
+              window._fwPendingWsRefresh = false;
+              const mc = document.querySelector(".main-container");
+              const prevScroll = mc ? mc.scrollTop : 0;
+              renderFwTabBody(false);
+              if (mc) {
+                const prevBehav = mc.style.scrollBehavior;
+                mc.style.scrollBehavior = "auto";
+                mc.scrollTop = prevScroll;
+                mc.style.scrollBehavior = prevBehav;
+              }
+            }
+          }, 450);
+        };
+        const mc = document.querySelector(".main-container");
+        if (mc) mc.addEventListener("scroll", onScrollActivity, { passive: true });
+      }
+      return tip;
+    }
+
     function fwShowIfaceTooltip(el, fwId) {
-      const tip = document.getElementById(`fwIfTip_${fwId}`);
+      const tip = _getGlobalFwIfaceTip();
       if (!tip || !el) return;
       let m = null;
       try { m = JSON.parse(el.getAttribute("data-if-meta") || "{}"); } catch (e) { return; }
+      window._fwTooltipHoverActive = true;
       const stColor = m.status === "UP" ? "#16a34a" : (m.status === "DOWN" ? "#ef4444" : "#94a3b8");
+      const aliasLine = m.alias && m.alias !== m.name ? `<span style="color:var(--text-muted);font-size:12px;">(${escapeHtml(m.alias)})</span>` : "";
+
+      // Highlight matching ring segment and list row
+      const card = document.getElementById(`fwIfGauge_${fwId}`);
+      if (card) {
+        card.querySelectorAll(".fw-iface-seg").forEach(seg => {
+          const idx = seg.getAttribute("data-if-idx");
+          const match = String(idx) === String(m.idx);
+          seg.setAttribute("stroke-width", match ? "13" : (seg.getAttribute("data-base-width") || "10"));
+          seg.setAttribute("stroke-opacity", match ? "1" : "0.4");
+        });
+        card.querySelectorAll(".fw-iface-row").forEach(row => {
+          const match = String(row.getAttribute("data-if-idx")) === String(m.idx);
+          row.classList.toggle("hovered", match);
+        });
+      }
+
+      // Live center donut readout while hovering
+      const pctEl = document.getElementById(`fwIfCenterPct_${fwId}`);
+      const nameEl = document.getElementById(`fwIfCenterName_${fwId}`);
+      if (pctEl) pctEl.innerHTML = `${m.utilPct ?? 0}<span style="font-size:12.5px;color:var(--text-muted);">%</span>`;
+      if (nameEl) nameEl.textContent = m.name || "Port";
+
       tip.innerHTML = `
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--border-color);padding-bottom:5px;margin-bottom:6px;">
-          <span style="display:inline-flex;align-items:center;gap:6px;font-size:14.5px;color:var(--text-primary);"><span class="dot-indicator" style="background:${escapeAttr(m.color || "#0ea5e9")};"></span>${escapeHtml(m.name || "-")}</span>
-          <span style="color:${stColor};font-size:13px;">${escapeHtml(m.status || "-")}</span>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--border-color);padding-bottom:6px;margin-bottom:7px;">
+          <span style="display:inline-flex;align-items:center;gap:6px;font-size:14.5px;font-weight:600;color:var(--text-primary);"><span class="dot-indicator" style="background:${escapeAttr(m.color || "#0ea5e9")};"></span>${escapeHtml(m.name || "-")} ${aliasLine}</span>
+          <span style="color:${stColor};font-size:12.5px;font-weight:600;">${escapeHtml(m.status || "-")}</span>
         </div>
-        <div style="display:flex;flex-direction:column;gap:3px;font-size:13px;">
+        <div style="display:flex;flex-direction:column;gap:4px;font-size:13px;">
           <div style="display:flex;justify-content:space-between;gap:12px;"><span style="color:var(--text-muted);">Type</span><span>${escapeHtml(m.type || "-")}</span></div>
-          <div style="display:flex;justify-content:space-between;gap:12px;"><span style="color:var(--text-muted);">IP / Subnet</span><span>${escapeHtml(m.ip || "Unassigned")}</span></div>
-          <div style="display:flex;justify-content:space-between;gap:12px;"><span style="color:var(--text-muted);">Speed</span><span>${escapeHtml(m.speed || "Auto")}</span></div>
-          <div style="display:flex;justify-content:space-between;gap:12px;"><span style="color:var(--text-muted);">RX / TX Rate</span><span>${m.rx ?? 0} / ${m.tx ?? 0} Mbps</span></div>
-          <div style="display:flex;justify-content:space-between;gap:12px;"><span style="color:var(--text-muted);">Utilization</span><span>${m.utilPct ?? 0}%</span></div>
-          <div style="display:flex;justify-content:space-between;gap:12px;"><span style="color:var(--text-muted);">MAC</span><span>${escapeHtml(m.mac || "N/A")}</span></div>
+          <div style="display:flex;justify-content:space-between;gap:12px;"><span style="color:var(--text-muted);">IP / Subnet</span><span style="font-family:monospace;">${escapeHtml(m.ip || "Unassigned")}</span></div>
+          <div style="display:flex;justify-content:space-between;gap:12px;"><span style="color:var(--text-muted);">Link Speed</span><span>${escapeHtml(m.speed || "Auto")}</span></div>
+          <div style="display:flex;justify-content:space-between;gap:12px;"><span style="color:var(--text-muted);">RX / TX Rate</span><span>${m.rx ?? 0} / ${m.tx ?? 0} Mbps (${m.totalMbps ?? ((m.rx || 0) + (m.tx || 0))} Mbps)</span></div>
+          <div style="display:flex;justify-content:space-between;gap:12px;"><span style="color:var(--text-muted);">Utilization</span><span style="font-weight:600;color:${escapeAttr(m.color || "var(--text-primary)")};">${m.utilPct ?? 0}%</span></div>
+          <div style="display:flex;justify-content:space-between;gap:12px;"><span style="color:var(--text-muted);">MAC Address</span><span style="font-family:monospace;">${escapeHtml(m.mac || "N/A")}</span></div>
         </div>
       `;
+      tip.style.visibility = "hidden";
       tip.style.display = "block";
+
+      const rect = el.getBoundingClientRect();
+      const tipW = tip.offsetWidth || 290;
+      const tipH = tip.offsetHeight || 200;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const topSafe = 64;
+
+      // Prefer opening cleanly to the left of the interface list so it never clips at card edges or hides toolbar buttons
+      let left = rect.left - tipW - 12;
+      let top = rect.top + (rect.height / 2) - (tipH / 2);
+      if (left < 12) {
+        left = Math.max(12, Math.min(vw - tipW - 12, rect.right - tipW));
+        top = (rect.bottom + tipH + 16 <= vh) ? (rect.bottom + 8) : Math.max(topSafe, rect.top - tipH - 8);
+      } else {
+        top = Math.max(topSafe, Math.min(vh - tipH - 12, top));
+      }
+
+      tip.style.left = `${Math.round(left)}px`;
+      tip.style.top = `${Math.round(top)}px`;
+      tip.style.visibility = "visible";
     }
 
     function fwHideIfaceTooltip(fwId) {
-      const tip = document.getElementById(`fwIfTip_${fwId}`);
+      window._fwTooltipHoverActive = false;
+      const tip = document.getElementById("fwGlobalIfaceTip");
       if (tip) tip.style.display = "none";
+      const localTip = document.getElementById(`fwIfTip_${fwId}`);
+      if (localTip) localTip.style.display = "none";
+      const card = document.getElementById(`fwIfGauge_${fwId}`);
+      if (card) {
+        card.querySelectorAll(".fw-iface-seg").forEach(seg => {
+          const bw = seg.getAttribute("data-base-width") || "10";
+          seg.setAttribute("stroke-width", bw);
+          seg.setAttribute("stroke-opacity", bw === "12" ? "1" : "0.85");
+        });
+        card.querySelectorAll(".fw-iface-row").forEach(row => row.classList.remove("hovered"));
+      }
+      const pctEl = document.getElementById(`fwIfCenterPct_${fwId}`);
+      const nameEl = document.getElementById(`fwIfCenterName_${fwId}`);
+      if (pctEl) {
+        const dp = pctEl.getAttribute("data-default-pct") || "0";
+        pctEl.innerHTML = `${escapeHtml(dp)}<span style="font-size:12.5px;color:var(--text-muted);">%</span>`;
+      }
+      if (nameEl) nameEl.textContent = nameEl.getAttribute("data-default-name") || "Port";
+      if (window._fwPendingWsRefresh && currentPage === "Firewalls" && activeFwTab === "fleet" && !window._fwScrollingRecently) {
+        window._fwPendingWsRefresh = false;
+        const mc = document.querySelector(".main-container");
+        const prevScroll = mc ? mc.scrollTop : 0;
+        renderFwTabBody(false);
+        if (mc) {
+          const prevBehav = mc.style.scrollBehavior;
+          mc.style.scrollBehavior = "auto";
+          mc.scrollTop = prevScroll;
+          mc.style.scrollBehavior = prevBehav;
+        }
+      }
     }
 
     let _pendingFwConfirmFn = null;
@@ -13414,6 +14822,11 @@
       try {
         const res = await fetch(`${API_BASE}/tenancies/oci/${id}`, { method: "DELETE" });
         if (!res.ok) throw new Error("Delete failed");
+        if (selectedTenancyFilter === id) { selectedTenancyFilter = "ALL"; selectedRegionFilter = "ALL"; selectedCompartmentFilter = "ALL"; }
+        if (instTenancyFilter === id) { instTenancyFilter = "ALL"; instRegionFilter = "ALL"; instCompartmentFilter = "ALL"; }
+        if (stTenancyFilter === id) { stTenancyFilter = "ALL"; stRegionFilter = "ALL"; stCompartmentFilter = "ALL"; }
+        if (lbTenancyFilter === id) { lbTenancyFilter = "ALL"; lbRegionFilter = "ALL"; lbCompartmentFilter = "ALL"; }
+        if (ccTenancyFilter === id) { ccTenancyFilter = "ALL"; ccRegionFilter = "ALL"; ccCompartmentFilter = "ALL"; }
         await Promise.all([fetchTenancies(false), fetchNetworkData(false), fetchComputeData(false), fetchStorageData(false), fetchLbData(false)]);
         renderPage(false);
       } catch (err) {
@@ -14077,7 +15490,9 @@
               ${chevronSvg()}
               <span class="icon-badge icon-vcn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/></svg></span>
               <span class="vcn-group-title">${escapeHtml(t.name)}</span>
-              <span class="color-pill pill-rt">${escapeHtml(t.os_type)}</span>
+              ${t.instance_id ? `<span class="color-pill pill-comp" style="font-family:Consolas,monospace;font-size:12px;">${escapeHtml(t.instance_id)}</span>` : ""}
+              <span class="color-pill pill-rt">${escapeHtml(t.os_info || t.os_type)}</span>
+              ${t.availability_zone || t.region ? `<span class="color-pill pill-subnet">${escapeHtml(t.availability_zone || t.region)}</span>` : ""}
               <span class="color-pill pill-neutral">SNMP${escapeHtml(t.snmp_version || "v2c")}</span>
               ${t.host_restarted ? `<span class="status-pill status-warning">Restarted</span>` : ""}
             </div>
@@ -14164,6 +15579,15 @@
       invalidateSnmpModalAuth();
     }
 
+    function selectSnmpModalTimeout(sec) {
+      const val = Number(sec) === 60 ? 60 : 30;
+      const inp = document.getElementById("smTimeoutSec");
+      if (inp) inp.value = String(val);
+      document.querySelectorAll("[data-sm-timeout]").forEach(el => {
+        el.classList.toggle("active", Number(el.getAttribute("data-sm-timeout")) === val);
+      });
+    }
+
     function onSnmpPlatformChange() {
       const noteEl = document.getElementById("smPlatformNote");
       const badgeEl = document.getElementById("smSelectedDeviceBadge");
@@ -14197,6 +15621,7 @@
       const osInit = existing?.os_type || "Linux";
       const authProtoInit = existing?.v3_auth_proto || "SHA";
       const privProtoInit = existing?.v3_priv_proto || "AES128";
+      const timeoutInit = Number(existing?.request_timeout_sec) === 60 ? 60 : 30;
       snmpModalAuthVerified = false;
       document.getElementById("snmpModalTitle").textContent = existing ? `Edit SNMP Endpoint: ${existing.name}` : "Add SNMP Endpoint";
       document.getElementById("snmpModalBody").innerHTML = `
@@ -14273,6 +15698,25 @@
                 </div>
               </div>
               <div><label class="fw-label">SNMP UDP Port</label><input type="number" class="fw-input" id="smPort" oninput="invalidateSnmpModalAuth()" value="${escapeAttr(String(existing?.port || 161))}" /></div>
+            </div>
+
+            <div style="margin-bottom:12px;">
+              <label class="fw-label">Auth &amp; Poll Timeout</label>
+              <input type="hidden" id="smTimeoutSec" value="${timeoutInit}" />
+              <div class="snmp-vis-grid" style="grid-template-columns:1fr 1fr;">
+                <button type="button" class="snmp-vis-card ${timeoutInit === 30 ? "active" : ""}" data-sm-timeout="30" onclick="selectSnmpModalTimeout(30)">
+                  <div>
+                    <div style="font-size:13.5px;color:var(--text-primary);">30 Seconds</div>
+                    <div style="font-size:12px;color:#16a34a;">Recommended</div>
+                  </div>
+                </button>
+                <button type="button" class="snmp-vis-card ${timeoutInit === 60 ? "active" : ""}" data-sm-timeout="60" onclick="selectSnmpModalTimeout(60)">
+                  <div>
+                    <div style="font-size:13.5px;color:var(--text-primary);">60 Seconds</div>
+                    <div style="font-size:12px;color:var(--text-muted);">Extended (Slow / WAN Agents)</div>
+                  </div>
+                </button>
+              </div>
             </div>
 
             <div id="smV2Wrap" style="display:${ver === "v2c" ? "block" : "none"};">
@@ -14369,6 +15813,7 @@
         use_global_defaults: !!document.getElementById("smUseGlobal")?.checked,
         required_services: svcs,
         required_ports: ports,
+        request_timeout_sec: Number(document.getElementById("smTimeoutSec")?.value) === 60 ? 60 : 30,
         enabled: !!document.getElementById("smEnabled")?.checked
       };
     }
@@ -14386,13 +15831,25 @@
         if (errEl) { errEl.textContent = "Target IP Address or FQDN is required before testing."; errEl.style.display = "block"; }
         return;
       }
-      if (prevEl) { prevEl.style.display = "block"; prevEl.innerHTML = `<span class="snmp-spin" style="color:#0284c7;">↻</span> Testing SNMP authentication &amp; polling MIBs...`; }
-      if (btn) { btn.disabled = true; btn.innerHTML = `<span class="snmp-spin">↻</span> Testing...`; }
+      const timeoutSec = payload.request_timeout_sec || 30;
+      let elapsed = 0;
+      const updateStatus = () => {
+        if (prevEl) {
+          prevEl.style.display = "block";
+          prevEl.innerHTML = `<span class="snmp-spin" style="color:#0284c7;">↻</span> Testing SNMP authentication &amp; polling MIBs (timeout: <strong>${timeoutSec}s</strong> · ${elapsed}s elapsed)...`;
+        }
+      };
+      updateStatus();
+      const tickTimer = setInterval(() => { elapsed++; updateStatus(); }, 1000);
+      const ctrl = new AbortController();
+      const abortTimer = setTimeout(() => ctrl.abort(), (timeoutSec + 4) * 1000);
+      if (btn) { btn.disabled = true; btn.innerHTML = `<span class="snmp-spin">↻</span> Testing (${timeoutSec}s)...`; }
       try {
         const res = await fetch(`${API_BASE}/snmp/test`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload)
+          body: JSON.stringify(payload),
+          signal: ctrl.signal
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -14404,9 +15861,21 @@
         if (saveBtn) saveBtn.style.display = "inline-flex";
         if (prevEl) {
           prevEl.dataset.passed = "1";
-          prevEl.innerHTML = `<div style="color:var(--status-enabled-text);"><strong>Auth Verified &amp; Connected:</strong> ${escapeHtml(d.sys_name)} | Uptime: ${escapeHtml(d.uptime)} | CPU: ${d.cpu_percent}% | RAM: ${d.memory_percent}% | Sessions: ${d.sessions_established} | Disks: ${(d.disks || []).length}</div>`;
+          const instTag = d.instance_id ? ` (${escapeHtml(d.instance_id)})` : "";
+          const zoneTag = d.availability_zone || d.region ? ` | Zone: ${escapeHtml(d.availability_zone || d.region)}` : "";
+          prevEl.innerHTML = `<div style="color:var(--status-enabled-text);"><strong>Auth Verified &amp; Connected:</strong> ${escapeHtml(d.name || d.sys_name)}${instTag}${zoneTag} | IP: ${escapeHtml(d.host)} | Uptime: ${escapeHtml(d.uptime)} | CPU: ${d.cpu_percent}% | RAM: ${d.memory_percent}% | Sessions: ${d.sessions_established} | Disks: ${(d.disks || []).length}</div>`;
+        }
+      } catch (err) {
+        if (prevEl) prevEl.style.display = "none";
+        if (errEl) {
+          errEl.textContent = err && err.name === "AbortError"
+            ? `SNMP test timed out after ${timeoutSec}s. Verify UDP ${payload.port}, firewall rules, or switch timeout to 60 Seconds.`
+            : "SNMP test request failed due to network interruption.";
+          errEl.style.display = "block";
         }
       } finally {
+        clearInterval(tickTimer);
+        clearTimeout(abortTimer);
         if (btn) { btn.disabled = false; btn.textContent = "Test SNMP Auth"; }
       }
     }
@@ -14423,12 +15892,16 @@
         if (errEl) { errEl.textContent = "Please click Test SNMP Auth and verify connection before saving."; errEl.style.display = "block"; }
         return;
       }
-      if (btn) { btn.disabled = true; btn.textContent = targetId ? "Saving..." : "Saving & Polling..."; }
+      const timeoutSec = payload.request_timeout_sec || 30;
+      const ctrl = new AbortController();
+      const abortTimer = setTimeout(() => ctrl.abort(), (timeoutSec + 4) * 1000);
+      if (btn) { btn.disabled = true; btn.textContent = targetId ? `Saving (${timeoutSec}s max)...` : `Saving & Polling (${timeoutSec}s max)...`; }
       try {
         const res = await fetch(targetId ? `${API_BASE}/snmp/targets/${encodeURIComponent(targetId)}` : `${API_BASE}/snmp/targets`, {
           method: targetId ? "PUT" : "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload)
+          body: JSON.stringify(payload),
+          signal: ctrl.signal
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -14438,7 +15911,15 @@
         closeSnmpModal();
         await fetchSnmpData(true);
         showFwToast(targetId ? "SNMP endpoint updated" : "SNMP endpoint added & polled");
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = err && err.name === "AbortError"
+            ? `Save & initial poll timed out after ${timeoutSec}s. Try 60 Seconds timeout or check UDP ${payload.port}.`
+            : "Failed to save SNMP endpoint due to network interruption.";
+          errEl.style.display = "block";
+        }
       } finally {
+        clearTimeout(abortTimer);
         if (btn) { btn.disabled = false; btn.textContent = targetId ? "Save Endpoint" : "Save & Poll Now"; }
       }
     }
@@ -14544,11 +16025,15 @@
       }
     }
 
+    // Immediately show login gate on new tab / reopened browser when no per-tab token exists
+    if (!authToken) {
+      openAuthModal(true);
+    }
     // Load local cached data once on page open (never triggers OCI/AWS Cloud API)
     updateTopbarUserBadge();
     if (typeof updateCloudProviderChrome === "function") updateCloudProviderChrome();
     renderPage(false);
-    Promise.allSettled([fetchAuthSession(), fetchUsersList(false), fetchSnmpData(false), fetchTenancies(false), fetchNetworkData(false), fetchComputeData(false), fetchStorageData(false), fetchLbData(false), fetchCcData(false), fetchAwsAccounts(false), fetchAwsVpcData(false), fetchAwsComputeData(false), fetchNotificationsConfig(false)]).then(() => {
+    Promise.allSettled([fetchAuthSession(), fetchUsersList(false), fetchSnmpData(false), fetchTenancies(false), fetchNetworkData(false), fetchComputeData(false), fetchStorageData(false), fetchLbData(false), fetchCcData(false), fetchAwsAccounts(false), fetchAwsVpcData(false), fetchAwsComputeData(false), fetchAwsStorageData(false), fetchAwsLbData(false), fetchAwsDbData(false), fetchAwsCcData(false), fetchFirewallsFleet(false), fetchNotificationsConfig(false)]).then(() => {
       updateTopbarUserBadge();
       if (typeof updateCloudProviderChrome === "function") updateCloudProviderChrome();
       renderPage(false);
@@ -14557,7 +16042,7 @@
     // Background local-cache refresh every 60s (reads compute_cache.json / aws_compute_cache.json; never triggers Cloud API directly from browser)
     setInterval(() => {
       if (currentPage === "Dashboard") {
-        Promise.allSettled([fetchSnmpData(false), fetchNetworkData(false), fetchComputeData(false), fetchStorageData(false), fetchLbData(false), fetchCcData(false), fetchAwsVpcData(false), fetchAwsComputeData(false)]).then(() => {
+        Promise.allSettled([fetchSnmpData(false), fetchNetworkData(false), fetchComputeData(false), fetchStorageData(false), fetchLbData(false), fetchCcData(false), fetchAwsVpcData(false), fetchAwsComputeData(false), fetchAwsStorageData(false), fetchAwsLbData(false), fetchAwsDbData(false), fetchAwsCcData(false), fetchFirewallsFleet(false)]).then(() => {
           if (currentPage === "Dashboard") renderPage(false);
         });
       } else if (currentPage === "Instances") {

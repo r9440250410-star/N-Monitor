@@ -19,6 +19,16 @@ let notifConfig = {
   subscriptions: []
 };
 let notifLogs = [];
+let notifDynamicCatalog = {
+  oci: { accounts: [], resources: [] },
+  aws: { accounts: [], resources: [] },
+  snmp: { accounts: [], resources: [] },
+  firewalls: { accounts: [], resources: [] },
+  item_counts: {},
+  group_counts: {}
+};
+let notifCatalogLoaded = false;
+let notifLogsRefreshing = false;
 let notifSenderValidated = false;
 let notifSubBusy = false;
 let notifErr = "";
@@ -36,7 +46,7 @@ const NOTIF_CLOUD_CATALOG = [
         label: "VCN & Networking",
         pill: "pill-vcn",
         items: [
-          { key: "oci_vcn", label: "VCN (Virtual Cloud Network)", desc: "Created, Modified, CIDR/DNS changed, or Deleted" },
+          { key: "oci_vcn", label: "VCN (Virtual Cloud Network)", desc: "Grouped alert on Create/Delete (auto-bundles Default Route Table, Security List, DHCP Options & DNS Resolver) + CIDR/DNS updates" },
           { key: "oci_subnet", label: "Subnets", desc: "Created, Modified, CIDR/Public-Private/Route Table changed, or Deleted" },
           { key: "oci_route_table", label: "Route Tables & Rules", desc: "Route table or route destination/target added, modified, or removed" },
           { key: "oci_security_list", label: "Security Lists", desc: "Ingress/Egress rules added, modified, or removed" },
@@ -49,7 +59,7 @@ const NOTIF_CLOUD_CATALOG = [
         label: "Compute & Performance",
         pill: "pill-rt",
         items: [
-          { key: "oci_instance_changes", label: "Compute Instances", desc: "Instance Created, Modified, Shape/IP changed, Terminated, or Deleted" },
+          { key: "oci_instance_changes", label: "Compute Instances", desc: "Grouped provisioning alert (Instance + Primary VNIC, Private/Public IP, Boot/Block Volumes, Metadata & Agent) + Shape/State updates" },
           { key: "oci_instance_cpu", label: "Instance High CPU", desc: "OCI Monitoring CPU Utilization >= CPU Threshold %" },
           { key: "oci_instance_mem", label: "Instance High Memory", desc: "OCI Monitoring Memory Utilization >= Memory Threshold %" },
           { key: "oci_dedicated_host", label: "Dedicated VM Hosts", desc: "Dedicated host created, modified, or deleted" },
@@ -115,13 +125,52 @@ const NOTIF_CLOUD_CATALOG = [
         label: "EC2 Compute & CloudWatch",
         pill: "pill-rt",
         items: [
-          { key: "aws_ec2_changes", label: "EC2 Instances", desc: "Instance launched, state changed (running/stopped/terminated), IP/type changed, or deleted" },
+          { key: "aws_ec2_changes", label: "EC2 Instances, RIs, EIPs & ENIs", desc: "Instance launched/state/IP/type changed, Reserved Instances, Elastic IPs, or Network Interfaces changed" },
           { key: "aws_ec2_cpu", label: "EC2 High CPU (CloudWatch)", desc: "AWS/EC2 CPUUtilization >= CPU Threshold %" },
-          { key: "aws_launch_template", label: "Launch Templates", desc: "Launch template created, versioned, or deleted" },
+          { key: "aws_launch_template", label: "Launch Configurations", desc: "Launch configuration or launch template created, versioned, or deleted" },
           { key: "aws_asg", label: "Auto Scaling Groups (ASG)", desc: "ASG min/desired/max capacity or lifecycle changes" },
           { key: "aws_dedicated_host", label: "Dedicated Hosts", desc: "EC2 Dedicated Host allocated, modified, or released" },
           { key: "aws_capacity_reservation", label: "Capacity Reservations & Placement", desc: "Capacity reservation or placement group changes" },
           { key: "aws_ami", label: "Owned AMIs", desc: "AMI created, modified, or deregistered" }
+        ]
+      },
+      {
+        key: "aws_storage",
+        label: "EBS Storage & Lifecycle Manager",
+        pill: "pill-subnet",
+        items: [
+          { key: "aws_ebs_volume", label: "EBS Volumes", desc: "EBS Volume created, resized, attached/detached, state changed, or deleted" },
+          { key: "aws_ebs_snapshot", label: "EBS Snapshots", desc: "EBS Snapshot created, state changed, or deleted" },
+          { key: "aws_dlm_policy", label: "DLM Lifecycle Policies", desc: "Data Lifecycle Manager policy created, modified, enabled/disabled, or deleted" }
+        ]
+      },
+      {
+        key: "aws_lb",
+        label: "Load Balancing (ELBv2)",
+        pill: "pill-vcn",
+        items: [
+          { key: "aws_elbv2_lb", label: "Load Balancers (ALB / NLB / GWLB)", desc: "Load Balancer created, state/DNS changed, listeners updated, or deleted" },
+          { key: "aws_elbv2_tg", label: "Target Groups & Health", desc: "Target Group created, targets changed, or deleted" },
+          { key: "aws_elbv2_ts", label: "Trust Stores (mTLS)", desc: "ELBv2 Trust Store created, CA/revocations changed, or deleted" }
+        ]
+      },
+      {
+        key: "aws_db",
+        label: "RDS & Aurora Databases",
+        pill: "pill-nsg",
+        items: [
+          { key: "aws_rds_cluster", label: "Aurora DB Clusters", desc: "Aurora Cluster created, status/role/failover changed, or deleted" },
+          { key: "aws_rds_instance", label: "RDS & Aurora DB Instances", desc: "DB Instance created, role (Writer/Reader) changed, class/Multi-AZ updated, or deleted" },
+          { key: "aws_rds_snapshot", label: "RDS & Aurora Snapshots", desc: "DB Cluster or Instance Snapshot created, completed, or deleted" }
+        ]
+      },
+      {
+        key: "aws_connectivity",
+        label: "Customer Connectivity (VPN & TGW)",
+        pill: "pill-gw",
+        items: [
+          { key: "aws_vpn_s2s", label: "Site-to-Site & Client VPN", desc: "CGW, VGW, VPN Concentrator, Site-to-Site VPN tunnel UP/DOWN, or Client VPN changes" },
+          { key: "aws_tgw", label: "Transit Gateways & Routes", desc: "Transit Gateway, Attachments, Policy/Route Tables, Multicast, or Metering Policy changes" }
         ]
       }
     ]
@@ -162,6 +211,41 @@ const NOTIF_CLOUD_CATALOG = [
         ]
       }
     ]
+  },
+  {
+    cloudKey: "fw_enabled",
+    title: "Firewalls & Threat Security",
+    accent: "#be123f",
+    cardClass: "inst-card-sec",
+    groups: [
+      {
+        key: "fw_threats_security",
+        label: "Threat Intel & Security Flags",
+        pill: "pill-sec",
+        items: [
+          { key: "fw_threat_hit", label: "Threat Intel Intercepts (THREAT_HIT)", desc: "Blocked / malicious public IP & FQDN matches from traffic logs & syslog" },
+          { key: "fw_security_flag", label: "Admin Security Audit Flags (SECURITY_FLAG)", desc: "Untrusted admin IP, unauthorized login user, or intrusion attempts" }
+        ]
+      },
+      {
+        key: "fw_lifecycle",
+        label: "Firewall Onboarding & Changes",
+        pill: "pill-vcn",
+        items: [
+          { key: "fw_onboarding_changes", label: "Onboarded, Modified & Removed Firewalls", desc: "Alert immediately when a FortiGate, Palo Alto, or Check Point firewall is added, updated, or deleted" }
+        ]
+      },
+      {
+        key: "fw_health",
+        label: "Appliance Health, Interfaces & HA",
+        pill: "pill-gw",
+        items: [
+          { key: "fw_down", label: "Firewall Unreachable / Recovery", desc: "Appliance API unreachable, timeout, or connection loss" },
+          { key: "fw_interface_down", label: "Interface Link Loss & Admin Down", desc: "Operational carrier drop or administratively disabled port" },
+          { key: "fw_high_resources", label: "High CPU / Memory & HA Split-Brain", desc: "Critical CPU/RAM load or HA cluster split-brain flag" }
+        ]
+      }
+    ]
   }
 ];
 
@@ -178,7 +262,62 @@ const NOTIF_DEFAULT_RULES = (() => {
 })();
 
 let notifSubDraftRules = { ...NOTIF_DEFAULT_RULES };
+let notifSubDraftScope = {
+  oci: { accounts: [], resources: [] },
+  aws: { accounts: [], resources: [] },
+  snmp: { accounts: [], resources: [] },
+  firewalls: { accounts: [], resources: [] }
+};
+let notifSubDraftRuleName = "";
+let notifModalResSearch = { oci: "", aws: "", snmp: "", firewalls: "" };
 let notifExpandedGroups = new Set();
+
+function _emptyNotifScope() {
+  return {
+    oci: { accounts: [], resources: [] },
+    aws: { accounts: [], resources: [] },
+    snmp: { accounts: [], resources: [] },
+    firewalls: { accounts: [], resources: [] }
+  };
+}
+
+function _cloneNotifScope(raw) {
+  const out = _emptyNotifScope();
+  if (!raw || typeof raw !== "object") return out;
+  ["oci", "aws", "snmp", "firewalls"].forEach(slot => {
+    const s = raw[slot];
+    if (s && typeof s === "object") {
+      out[slot] = {
+        accounts: Array.isArray(s.accounts) ? [...s.accounts] : [],
+        resources: Array.isArray(s.resources) ? [...s.resources] : []
+      };
+    }
+  });
+  return out;
+}
+
+async function fetchNotificationsCatalog(reRenderModal = false) {
+  try {
+    const res = await fetch(`${API_BASE}/notifications/catalog`);
+    if (res.ok) {
+      const data = await res.json();
+      if (data && typeof data === "object") {
+        notifDynamicCatalog = {
+          oci: data.oci || { accounts: [], resources: [] },
+          aws: data.aws || { accounts: [], resources: [] },
+          snmp: data.snmp || { accounts: [], resources: [] },
+          firewalls: data.firewalls || { accounts: [], resources: [] },
+          item_counts: data.item_counts || {},
+          group_counts: data.group_counts || {}
+        };
+        notifCatalogLoaded = true;
+      }
+    }
+  } catch (err) {}
+  if (reRenderModal && document.getElementById("notifSubModal")?.classList.contains("open")) {
+    renderNotifSubModalBody();
+  }
+}
 
 async function fetchNotificationsConfig(reRender = false) {
   try {
@@ -192,6 +331,49 @@ async function fetchNotificationsConfig(reRender = false) {
     // Handled cleanly in UI banner
   }
   if (reRender && currentPage === "Settings" && activeSettingsTab === "notifications") {
+    renderPage(false);
+  }
+}
+
+async function refreshNotifAuditLog() {
+  if (notifLogsRefreshing) return;
+  notifLogsRefreshing = true;
+  const btn = document.getElementById("notifAuditRefreshBtn");
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<span class="snmp-spin">↻</span> Refreshing...`;
+  }
+  try {
+    await fetchNotificationsConfig(false);
+  } finally {
+    notifLogsRefreshing = false;
+    if (currentPage === "Settings" && activeSettingsTab === "notifications") {
+      renderPage(false);
+      const wrapAfter = document.getElementById("notifAuditLogWrap");
+      if (wrapAfter) {
+        wrapAfter.classList.remove("notif-audit-flicker");
+        void wrapAfter.offsetWidth;
+        wrapAfter.classList.add("notif-audit-flicker");
+      }
+    }
+  }
+}
+
+async function clearNotifAuditLog() {
+  notifErr = "";
+  notifOk = "";
+  try {
+    const res = await fetch(`${API_BASE}/notifications/logs`, { method: "DELETE" });
+    if (res.ok) {
+      notifLogs = [];
+      notifOk = "Notification Delivery Audit Log history cleared.";
+    } else {
+      notifErr = "Failed to clear notification delivery log.";
+    }
+  } catch (err) {
+    notifErr = "Network error while clearing notification delivery log.";
+  }
+  if (currentPage === "Settings" && activeSettingsTab === "notifications") {
     renderPage(false);
   }
 }
@@ -337,26 +519,88 @@ async function resetNotifSender() {
 let notifModalEditingId = "";
 let notifModalDraftRcpt = "";
 let notifModalDraftEnabled = true;
-let notifModalSelectedCloud = null; // null | "OCI" | "AWS" | "AZURE" | "GCP"
+let notifModalSelectedCloud = null; // null | "OCI" | "AWS" | "AZURE" | "GCP" | "SNMP" | "FIREWALLS"
+
+function _slotForCloudKey(cloudKey) {
+  if (cloudKey === "oci_enabled") return "oci";
+  if (cloudKey === "aws_enabled") return "aws";
+  if (cloudKey === "snmp_enabled") return "snmp";
+  if (cloudKey === "fw_enabled") return "firewalls";
+  return "";
+}
 
 function selectNotifModalCloud(cloudCode) {
   _syncModalDraftInputs();
   notifModalSelectedCloud = cloudCode;
-  if (!notifModalEditingId) {
-    // When creating a new rule, enable the cloud the user picked
-    if (cloudCode === "OCI") notifSubDraftRules.oci_enabled = true;
-    if (cloudCode === "AWS") notifSubDraftRules.aws_enabled = true;
+  if (cloudCode === "OCI" || cloudCode === "AWS" || cloudCode === "SNMP" || cloudCode === "FIREWALLS") {
+    if (!notifModalEditingId) {
+      // Strictly enable ONLY the clicked cloud/module (never mix with other clouds)
+      notifSubDraftRules.oci_enabled = (cloudCode === "OCI");
+      notifSubDraftRules.aws_enabled = (cloudCode === "AWS");
+      notifSubDraftRules.snmp_enabled = (cloudCode === "SNMP");
+      notifSubDraftRules.fw_enabled = (cloudCode === "FIREWALLS");
+    } else {
+      // If editing, ensure clicked cloud is enabled
+      if (cloudCode === "OCI") notifSubDraftRules.oci_enabled = true;
+      else if (cloudCode === "AWS") notifSubDraftRules.aws_enabled = true;
+      else if (cloudCode === "SNMP") notifSubDraftRules.snmp_enabled = true;
+      else if (cloudCode === "FIREWALLS") notifSubDraftRules.fw_enabled = true;
+    }
   }
+  renderNotifSubModalBody();
+}
+
+function toggleNotifScopeAccount(slot, acctId, checked) {
+  _syncModalDraftInputs();
+  const list = notifSubDraftScope[slot].accounts;
+  const idx = list.indexOf(acctId);
+  if (checked && idx === -1) list.push(acctId);
+  else if (!checked && idx !== -1) list.splice(idx, 1);
+  renderNotifSubModalBody();
+}
+
+function clearNotifScopeAccounts(slot) {
+  _syncModalDraftInputs();
+  notifSubDraftScope[slot].accounts = [];
+  renderNotifSubModalBody();
+}
+
+function toggleNotifScopeResource(slot, resId, checked) {
+  _syncModalDraftInputs();
+  const list = notifSubDraftScope[slot].resources;
+  const idx = list.indexOf(resId);
+  if (checked && idx === -1) list.push(resId);
+  else if (!checked && idx !== -1) list.splice(idx, 1);
+  renderNotifSubModalBody();
+}
+
+function clearNotifScopeResources(slot) {
+  _syncModalDraftInputs();
+  notifSubDraftScope[slot].resources = [];
+  renderNotifSubModalBody();
+}
+
+function addCustomNotifResourceFilter(slot) {
+  _syncModalDraftInputs();
+  const inp = document.getElementById(`notifCustomRes_${slot}`);
+  const val = (inp?.value || "").trim();
+  if (!val) return;
+  if (!notifSubDraftScope[slot].resources.includes(val)) {
+    notifSubDraftScope[slot].resources.push(val);
+  }
+  if (inp) inp.value = "";
   renderNotifSubModalBody();
 }
 
 function _syncModalDraftInputs() {
   const rcptEl = document.getElementById("subRcptEmail");
+  const ruleNameEl = document.getElementById("subRuleName");
   const enEl = document.getElementById("subEnabled");
   const cpuEl = document.getElementById("sub_cpu_thresh");
   const memEl = document.getElementById("sub_mem_thresh");
   const cdEl = document.getElementById("sub_cooldown");
   if (rcptEl) notifModalDraftRcpt = rcptEl.value;
+  if (ruleNameEl) notifSubDraftRuleName = ruleNameEl.value;
   if (enEl) notifModalDraftEnabled = !!enEl.checked;
   if (cpuEl) notifSubDraftRules.cpu_threshold_pct = Number(cpuEl.value) || 85;
   if (memEl) notifSubDraftRules.memory_threshold_pct = Number(memEl.value) || 85;
@@ -365,8 +609,20 @@ function _syncModalDraftInputs() {
 
 function toggleNotifGroupExpand(groupKey) {
   _syncModalDraftInputs();
-  if (notifExpandedGroups.has(groupKey)) notifExpandedGroups.delete(groupKey);
+  const isOpen = notifExpandedGroups.has(groupKey);
+  if (isOpen) notifExpandedGroups.delete(groupKey);
   else notifExpandedGroups.add(groupKey);
+  const nextOpen = !isOpen;
+  const el = document.querySelector(`[data-notif-grp="${groupKey}"]`);
+  if (el) {
+    el.classList.toggle("expanded", nextOpen);
+    const hintEl = el.querySelector("[data-notif-hint]");
+    if (hintEl) {
+      const cnt = hintEl.getAttribute("data-cnt") || "0";
+      hintEl.textContent = `${cnt} resource type(s) under this service (click row to ${nextOpen ? "collapse" : "expand"})`;
+    }
+    return;
+  }
   renderNotifSubModalBody();
 }
 
@@ -375,12 +631,38 @@ function expandAllNotifGroups() {
   const visibleClouds = _getVisibleNotifClouds();
   visibleClouds.forEach(c => c.groups.forEach(g => notifExpandedGroups.add(g.key)));
   notifExpandedGroups.add("alert_thresholds");
+  const groups = document.querySelectorAll("[data-notif-grp]");
+  if (groups && groups.length > 0) {
+    groups.forEach(el => {
+      const gk = el.getAttribute("data-notif-grp");
+      if (gk && gk.startsWith("scope_acct_")) return;
+      el.classList.add("expanded");
+      const hintEl = el.querySelector("[data-notif-hint]");
+      if (hintEl) {
+        const cnt = hintEl.getAttribute("data-cnt") || "0";
+        hintEl.textContent = `${cnt} resource type(s) under this service (click row to collapse)`;
+      }
+    });
+    return;
+  }
   renderNotifSubModalBody();
 }
 
 function collapseAllNotifGroups() {
   _syncModalDraftInputs();
   notifExpandedGroups.clear();
+  const groups = document.querySelectorAll("[data-notif-grp]");
+  if (groups && groups.length > 0) {
+    groups.forEach(el => {
+      el.classList.remove("expanded");
+      const hintEl = el.querySelector("[data-notif-hint]");
+      if (hintEl) {
+        const cnt = hintEl.getAttribute("data-cnt") || "0";
+        hintEl.textContent = `${cnt} resource type(s) under this service (click row to expand)`;
+      }
+    });
+    return;
+  }
   renderNotifSubModalBody();
 }
 
@@ -399,10 +681,16 @@ function setAllNotifAlerts(val) {
 
 function _getVisibleNotifClouds() {
   if (notifModalSelectedCloud === "OCI") {
-    return NOTIF_CLOUD_CATALOG.filter(c => c.cloudKey === "oci_enabled" || c.cloudKey === "snmp_enabled");
+    return NOTIF_CLOUD_CATALOG.filter(c => c.cloudKey === "oci_enabled");
   }
   if (notifModalSelectedCloud === "AWS") {
-    return NOTIF_CLOUD_CATALOG.filter(c => c.cloudKey === "aws_enabled" || c.cloudKey === "snmp_enabled");
+    return NOTIF_CLOUD_CATALOG.filter(c => c.cloudKey === "aws_enabled");
+  }
+  if (notifModalSelectedCloud === "SNMP") {
+    return NOTIF_CLOUD_CATALOG.filter(c => c.cloudKey === "snmp_enabled");
+  }
+  if (notifModalSelectedCloud === "FIREWALLS") {
+    return NOTIF_CLOUD_CATALOG.filter(c => c.cloudKey === "fw_enabled");
   }
   return [];
 }
@@ -452,11 +740,13 @@ function toggleNotifLeafItem(cloudKey, groupKey, itemKey, checked) {
 function _renderNotif4CloudLogosHtml() {
   const isOci = notifModalSelectedCloud === "OCI";
   const isAws = notifModalSelectedCloud === "AWS";
+  const isFw = notifModalSelectedCloud === "FIREWALLS";
+  const isSnmp = notifModalSelectedCloud === "SNMP";
   const isAz = notifModalSelectedCloud === "AZURE";
   const isGcp = notifModalSelectedCloud === "GCP";
 
   return `
-    <div class="notif-cloud-logo-grid" role="group" aria-label="Select Cloud Provider">
+    <div class="notif-cloud-logo-grid" role="group" aria-label="Select Cloud or Monitor">
       <button type="button" class="notif-cloud-logo-btn cloud-tile-oci ${isOci ? "active" : ""}" onclick="selectNotifModalCloud('OCI')" title="Click Oracle Cloud logo to select OCI notifications">
         <span class="cloud-neon-logo">
           <svg width="48" height="28" viewBox="0 0 64 36" fill="none" aria-label="Oracle logo">
@@ -477,6 +767,27 @@ function _renderNotif4CloudLogosHtml() {
         </span>
         <span class="notif-cloud-title">AWS</span>
         ${isAws ? `<span class="badge-active" style="font-size:11.5px;">Selected</span>` : ""}
+      </button>
+
+      <button type="button" class="notif-cloud-logo-btn cloud-tile-fw ${isFw ? "active" : ""}" onclick="selectNotifModalCloud('FIREWALLS')" title="Select Firewalls & Threat Intel notifications">
+        <span class="cloud-neon-logo">
+          <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#e11d48" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Firewalls logo">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="M9 12l2 2 4-4"/>
+          </svg>
+        </span>
+        <span class="notif-cloud-title">Firewalls</span>
+        ${isFw ? `<span class="badge-active" style="font-size:11.5px;">Selected</span>` : ""}
+      </button>
+
+      <button type="button" class="notif-cloud-logo-btn cloud-tile-snmp ${isSnmp ? "active" : ""}" onclick="selectNotifModalCloud('SNMP')" title="Select SNMP & Host notifications">
+        <span class="cloud-neon-logo">
+          <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#14b8a6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="SNMP logo">
+            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+          </svg>
+        </span>
+        <span class="notif-cloud-title">SNMP Hosts</span>
+        ${isSnmp ? `<span class="badge-active" style="font-size:11.5px;">Selected</span>` : ""}
       </button>
 
       <button type="button" class="notif-cloud-logo-btn cloud-tile-azure ${isAz ? "active" : ""}" onclick="selectNotifModalCloud('AZURE')" title="Azure notifications — Coming Soon">
@@ -507,6 +818,59 @@ function _renderNotif4CloudLogosHtml() {
   `;
 }
 
+function _renderNotifScopeSelectorHtml(cloud) {
+  const slot = _slotForCloudKey(cloud.cloudKey);
+  if (!slot) return "";
+  const cat = notifDynamicCatalog[slot] || { accounts: [], resources: [] };
+  const accounts = Array.isArray(cat.accounts) ? cat.accounts : [];
+  if (accounts.length === 0) return "";
+  const selAccts = notifSubDraftScope[slot]?.accounts || [];
+
+  const acctGroupKey = `scope_acct_${slot}`;
+  const acctOpen = notifExpandedGroups.has(acctGroupKey);
+
+  const acctTableRows = accounts.map(a => {
+    const checked = selAccts.includes(a.id);
+    return `
+      <tr>
+        <td style="width:42px;text-align:center;"><input type="checkbox" ${checked ? "checked" : ""} onchange="toggleNotifScopeAccount('${slot}', '${escapeAttr(a.id)}', this.checked)" /></td>
+        <td><strong>${escapeHtml(a.label)}</strong></td>
+        <td style="font-family:monospace;font-size:12px;">${escapeHtml(a.id)}</td>
+        <td>${escapeHtml(a.region || "-")}</td>
+      </tr>
+    `;
+  }).join("");
+
+  return `
+    <div style="margin-bottom:10px;">
+      <div class="sub-group-card notif-smooth-card ${acctOpen ? "expanded" : ""}" data-notif-grp="${acctGroupKey}" style="border-radius:8px;overflow:hidden;">
+        <div class="sub-group-header" style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;padding:8px 12px;" onclick="toggleNotifGroupExpand('${acctGroupKey}')">
+          <div style="display:flex;align-items:center;gap:8px;">
+            ${chevronSvg()}
+            <span class="color-pill pill-neutral">Configured Accounts / Locations Scope (${accounts.length})</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;" onclick="event.stopPropagation();">
+            <span class="color-pill ${selAccts.length ? "pill-vcn" : "pill-neutral"}">${selAccts.length ? `${selAccts.length} Selected` : "All Accounts"}</span>
+            ${selAccts.length ? `<button type="button" class="btn-secondary" style="padding:2px 8px;font-size:11.5px;" onclick="clearNotifScopeAccounts('${slot}')">Reset to All</button>` : ""}
+          </div>
+        </div>
+        <div class="notif-smooth-body">
+          <div class="notif-smooth-body-inner">
+            <div style="padding:10px;background:var(--bg-subtle);border-top:1px solid var(--border-color);">
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th style="width:42px;text-align:center;">✓</th><th>Account / Tenancy / Site</th><th>Identifier</th><th>Region</th></tr></thead>
+                  <tbody>${acctTableRows}</tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderNotifSubModalBody() {
   const existing = notifModalEditingId
     ? (notifConfig.subscriptions || []).find(s => s.id === notifModalEditingId)
@@ -515,11 +879,28 @@ function renderNotifSubModalBody() {
   const logosHtml = _renderNotif4CloudLogosHtml();
   const visibleClouds = _getVisibleNotifClouds();
 
-  if (!notifModalSelectedCloud) {
+  if (!notifModalSelectedCloud || visibleClouds.length === 0) {
+    if (notifModalSelectedCloud === "AZURE" || notifModalSelectedCloud === "GCP") {
+      const label = notifModalSelectedCloud === "AZURE" ? "Microsoft Azure" : "Google Cloud (GCP)";
+      document.getElementById("notifSubModalBody").innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:14px;">
+          ${logosHtml}
+          <div class="coming-soon-box" style="margin:6px 0;">
+            <h3>${escapeHtml(label)} Notifications — Coming Soon</h3>
+            <p>${escapeHtml(label)} collectors and alerts are not active yet. Please select <strong>Oracle Cloud</strong>, <strong>AWS</strong>, <strong>Firewalls</strong>, or <strong>SNMP Hosts</strong> above.</p>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn-secondary" onclick="closeNotifSubModal()">Cancel</button>
+        </div>
+      `;
+      return;
+    }
+
     document.getElementById("notifSubModalBody").innerHTML = `
       <div id="notifSubErr" class="alert-error" style="display:none;margin-bottom:12px;"></div>
       <div style="display:flex;flex-direction:column;gap:14px;">
-        <div style="font-size:13.5px;color:var(--text-secondary);">Click a cloud provider logo below to view its configured services and select notification alerts for your recipient email.</div>
+        <div style="font-size:13.5px;color:var(--text-secondary);">Click a logo below to select its configured alerts and add a recipient email.</div>
         ${logosHtml}
       </div>
       <div class="modal-footer">
@@ -529,104 +910,97 @@ function renderNotifSubModalBody() {
     return;
   }
 
-  if (notifModalSelectedCloud === "AZURE" || notifModalSelectedCloud === "GCP") {
-    const label = notifModalSelectedCloud === "AZURE" ? "Microsoft Azure" : "Google Cloud (GCP)";
-    document.getElementById("notifSubModalBody").innerHTML = `
-      <div style="display:flex;flex-direction:column;gap:14px;">
-        ${logosHtml}
-        <div class="coming-soon-box" style="margin:6px 0;">
-          <h3>${escapeHtml(label)} Notifications — Coming Soon</h3>
-          <p>${escapeHtml(label)} collectors and alerts are not active yet. Please select <strong>Oracle Cloud</strong> or <strong>AWS</strong> above.</p>
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button type="button" class="btn-secondary" onclick="closeNotifSubModal()">Cancel</button>
-      </div>
-    `;
-    return;
-  }
+  const cloud = visibleClouds[0];
+  const cloudEnabled = !!notifSubDraftRules[cloud.cloudKey];
+  const totalLeaf = cloud.groups.reduce((s, g) => s + g.items.length, 0);
+  const activeLeaf = cloud.groups.reduce((s, g) => s + g.items.filter(it => notifSubDraftRules[it.key]).length, 0);
+  const scopeHtml = _renderNotifScopeSelectorHtml(cloud);
+  const groupCounts = notifDynamicCatalog.group_counts || {};
+  const itemCounts = notifDynamicCatalog.item_counts || {};
 
-  const columnsHtml = visibleClouds.map(cloud => {
-    const cloudEnabled = !!notifSubDraftRules[cloud.cloudKey];
-    const totalLeaf = cloud.groups.reduce((s, g) => s + g.items.length, 0);
-    const activeLeaf = cloud.groups.reduce((s, g) => s + g.items.filter(it => notifSubDraftRules[it.key]).length, 0);
+  const serviceTableRows = cloud.groups.map(g => {
+    const isOpen = notifExpandedGroups.has(g.key);
+    const selCount = g.items.filter(it => notifSubDraftRules[it.key]).length;
+    const gChecked = selCount > 0 && !!notifSubDraftRules[g.key];
+    const gTotal = Number(groupCounts[g.key] ?? 0);
 
-    const groupsHtml = cloud.groups.map(g => {
-      const isOpen = notifExpandedGroups.has(g.key);
-      const selCount = g.items.filter(it => notifSubDraftRules[it.key]).length;
-      const gChecked = selCount > 0 && !!notifSubDraftRules[g.key];
-
-      const itemsHtml = g.items.map(it => `
-        <label class="checkbox-inline" style="padding:7px 10px;border:1px solid var(--border-color);border-radius:7px;background:var(--bg-surface);width:100%;align-items:flex-start;">
-          <input type="checkbox" ${notifSubDraftRules[it.key] ? "checked" : ""} onchange="toggleNotifLeafItem('${cloud.cloudKey}', '${g.key}', '${it.key}', this.checked)" style="margin-top:2px;" />
-          <span style="display:flex;flex-direction:column;gap:2px;">
-            <span style="font-size:13.5px;color:var(--text-primary);">${escapeHtml(it.label)}</span>
-            <span style="font-size:11.5px;color:var(--text-muted);line-height:1.3;">${escapeHtml(it.desc)}</span>
-          </span>
-        </label>
-      `).join("");
-
+    const childRows = g.items.map(it => {
+      const checked = !!notifSubDraftRules[it.key];
+      const iTotal = Number(itemCounts[it.key] ?? 0);
       return `
-        <div class="sub-group-card ${isOpen ? "expanded" : ""}" style="border-radius:8px;overflow:hidden;">
-          <div class="sub-group-header" style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;padding:8px 10px;" onclick="toggleNotifGroupExpand('${g.key}')">
-            <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-              ${chevronSvg()}
-              <input type="checkbox" ${gChecked ? "checked" : ""} onclick="event.stopPropagation();" onchange="toggleNotifGroupMaster('${cloud.cloudKey}', '${g.key}', this.checked)" />
-              <span class="color-pill ${g.pill}">${escapeHtml(g.label)}</span>
-            </div>
-            <span class="color-pill pill-neutral" style="font-size:11.5px;">${selCount}/${g.items.length}</span>
+        <div class="notif-tbl-cols notif-tbl-child">
+          <div style="text-align:center;border-left:4px solid transparent;">
+            <input type="checkbox" ${checked ? "checked" : ""} onchange="toggleNotifLeafItem('${cloud.cloudKey}', '${g.key}', '${it.key}', this.checked)" />
           </div>
-          <div class="sub-group-body" style="padding:8px 10px;background:var(--bg-subtle);">
-            <div style="display:flex;flex-direction:column;gap:6px;">
-              ${itemsHtml}
-            </div>
+          <div style="padding-left:34px;">
+            <span style="display:inline-flex;align-items:center;gap:9px;">
+              <span style="width:6px;height:6px;border-radius:50%;background:var(--text-muted);opacity:0.65;flex-shrink:0;"></span>
+              <span style="font-weight:500;font-size:13.5px;color:var(--text-primary);">${escapeHtml(it.label)}</span>
+            </span>
           </div>
+          <div>
+            <span class="color-pill pill-neutral">${iTotal}</span>
+          </div>
+          <div class="notif-trigger-text">${escapeHtml(it.desc)}</div>
+          <div><span class="status-pill ${checked ? "status-enabled" : "status-disabled"}">${checked ? "Enabled" : "Off"}</span></div>
         </div>
       `;
     }).join("");
 
-    const threshOpen = notifExpandedGroups.has("alert_thresholds");
-    const cpuVal = notifSubDraftRules.cpu_threshold_pct ?? 85;
-    const memVal = notifSubDraftRules.memory_threshold_pct ?? 85;
-    const cdVal = notifSubDraftRules.cooldown_minutes ?? 15;
-    const thresholdsBox = cloud.cloudKey === "snmp_enabled" ? `
-      <div class="sub-group-card ${threshOpen ? "expanded" : ""}" style="border-radius:8px;overflow:hidden;margin-top:8px;">
-        <div class="sub-group-header" style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;padding:8px 10px;" onclick="toggleNotifGroupExpand('alert_thresholds')">
-          <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-            ${chevronSvg()}
-            <span class="color-pill pill-rt">Alert Thresholds (OCI, AWS &amp; SNMP)</span>
-          </div>
-          <span class="color-pill pill-neutral" style="font-size:11.5px;">CPU ${cpuVal}% · Mem ${memVal}% · ${cdVal}m</span>
-        </div>
-        <div class="sub-group-body" style="padding:10px;background:var(--bg-subtle);">
-          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
-            <div><label class="fw-label">CPU %</label><input type="text" id="sub_cpu_thresh" value="${escapeAttr(String(cpuVal))}" /></div>
-            <div><label class="fw-label">Memory %</label><input type="text" id="sub_mem_thresh" value="${escapeAttr(String(memVal))}" /></div>
-            <div><label class="fw-label">Cooldown (m)</label><input type="text" id="sub_cooldown" value="${escapeAttr(String(cdVal))}" /></div>
-          </div>
-        </div>
-      </div>
-    ` : "";
-
     return `
-      <div class="line-section ${cloud.cardClass}" style="padding:12px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--border-color);">
-          <div>
-            <div style="font-size:15px;color:${cloud.accent};">${escapeHtml(cloud.title)}</div>
-            <div style="font-size:11.5px;color:var(--text-muted);">${activeLeaf} of ${totalLeaf} triggers enabled</div>
+      <div class="notif-tbl-group ${isOpen ? "expanded" : ""}" data-notif-grp="${g.key}">
+        <div class="notif-tbl-cols notif-tbl-parent" onclick="toggleNotifGroupExpand('${g.key}')">
+          <div style="text-align:center;border-left:4px solid ${cloud.accent || "#2563eb"};" onclick="event.stopPropagation();">
+            <input type="checkbox" ${gChecked ? "checked" : ""} onchange="toggleNotifGroupMaster('${cloud.cloudKey}', '${g.key}', this.checked)" />
           </div>
-          <label class="checkbox-inline" style="padding:4px 9px;border:1px solid var(--border-color);border-radius:6px;background:var(--bg-card-tint);">
-            <input type="checkbox" ${cloudEnabled ? "checked" : ""} onchange="toggleNotifCloudMaster('${cloud.cloudKey}', this.checked)" />
-            <span style="font-size:12.5px;">All</span>
-          </label>
+          <div>
+            <span style="display:inline-flex;align-items:center;gap:8px;font-weight:700;font-size:13.5px;">
+              <span class="notif-tbl-chevron">${chevronSvg()}</span>
+              <span class="color-pill ${g.pill}" style="font-weight:700;">${escapeHtml(g.label)}</span>
+              <span style="font-size:11px;text-transform:uppercase;letter-spacing:0.4px;color:var(--text-muted);font-weight:600;">Service</span>
+            </span>
+          </div>
+          <div>
+            <span class="color-pill pill-neutral" style="font-weight:700;">${gTotal} Total</span>
+          </div>
+          <div class="notif-trigger-hint" data-notif-hint data-cnt="${g.items.length}">${g.items.length} resource type(s) under this service (click row to ${isOpen ? "collapse" : "expand"})</div>
+          <div>
+            <span class="status-pill ${selCount > 0 ? "status-enabled" : "status-disabled"}">${selCount}/${g.items.length} Active</span>
+          </div>
         </div>
-        <div class="sub-group-list" style="display:flex;flex-direction:column;gap:8px;">
-          ${groupsHtml}
+        <div class="notif-tbl-collapse">
+          <div class="notif-tbl-collapse-inner">${childRows}</div>
         </div>
-        ${thresholdsBox}
       </div>
     `;
   }).join("");
+
+  const threshOpen = notifExpandedGroups.has("alert_thresholds");
+  const cpuVal = notifSubDraftRules.cpu_threshold_pct ?? 85;
+  const memVal = notifSubDraftRules.memory_threshold_pct ?? 85;
+  const cdVal = notifSubDraftRules.cooldown_minutes ?? 15;
+  const thresholdsBox = `
+    <div class="sub-group-card notif-smooth-card ${threshOpen ? "expanded" : ""}" data-notif-grp="alert_thresholds" style="border-radius:8px;overflow:hidden;margin-top:10px;">
+      <div class="sub-group-header" style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;padding:8px 12px;" onclick="toggleNotifGroupExpand('alert_thresholds')">
+        <div style="display:flex;align-items:center;gap:8px;">
+          ${chevronSvg()}
+          <span class="color-pill pill-rt">Alert Thresholds (${escapeHtml(cloud.title)})</span>
+        </div>
+        <span class="color-pill pill-neutral" style="font-size:11.5px;">CPU ${cpuVal}% · Mem ${memVal}% · Cooldown ${cdVal}m</span>
+      </div>
+      <div class="notif-smooth-body">
+        <div class="notif-smooth-body-inner">
+          <div style="padding:10px;background:var(--bg-subtle);border-top:1px solid var(--border-color);">
+            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
+              <div><label class="fw-label">CPU Threshold (%)</label><input type="text" id="sub_cpu_thresh" value="${escapeAttr(String(cpuVal))}" /></div>
+              <div><label class="fw-label">Memory Threshold (%)</label><input type="text" id="sub_mem_thresh" value="${escapeAttr(String(memVal))}" /></div>
+              <div><label class="fw-label">Cooldown (Minutes)</label><input type="text" id="sub_cooldown" value="${escapeAttr(String(cdVal))}" /></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
 
   document.getElementById("notifSubModalBody").innerHTML = `
     <div id="notifSubErr" class="alert-error" style="display:none;margin-bottom:12px;"></div>
@@ -640,7 +1014,7 @@ function renderNotifSubModalBody() {
           <span class="status-pill status-enabled">Authenticated</span>
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <button type="button" class="btn-secondary" onclick="expandAllNotifGroups()">Expand All Services</button>
+          <button type="button" class="btn-secondary" onclick="expandAllNotifGroups()">Expand All</button>
           <button type="button" class="btn-secondary" onclick="collapseAllNotifGroups()">Collapse All</button>
           <button type="button" class="btn-secondary" onclick="setAllNotifAlerts(true)">Select All</button>
           <button type="button" class="btn-secondary" onclick="setAllNotifAlerts(false)">Clear All</button>
@@ -660,8 +1034,32 @@ function renderNotifSubModalBody() {
         </div>
       </div>
 
-      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(360px, 1fr));gap:14px;align-items:start;">
-        ${columnsHtml}
+      <div class="line-section ${cloud.cardClass}" style="padding:14px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--border-color);flex-wrap:wrap;">
+          <div>
+            <div style="font-size:15.5px;font-weight:600;color:${cloud.accent};">${escapeHtml(cloud.title)} — Configured Services &amp; Resources</div>
+            <div style="font-size:12px;color:var(--text-muted);">Only ${escapeHtml(cloud.title)} alerts selected below will be sent to this receiver (${activeLeaf} of ${totalLeaf} triggers enabled)</div>
+          </div>
+          <label class="checkbox-inline" style="padding:4px 10px;border:1px solid var(--border-color);border-radius:6px;background:var(--bg-card-tint);">
+            <input type="checkbox" ${cloudEnabled ? "checked" : ""} onchange="toggleNotifCloudMaster('${cloud.cloudKey}', this.checked)" />
+            <span style="font-size:12.5px;">Select All ${escapeHtml(cloud.title)}</span>
+          </label>
+        </div>
+
+        ${scopeHtml}
+
+        <div class="notif-tbl-wrap">
+          <div class="notif-tbl-cols notif-tbl-head">
+            <div style="text-align:center;">✓</div>
+            <div>Service / Resource Component</div>
+            <div>Existed Resources</div>
+            <div>Alert Trigger Condition</div>
+            <div>Status</div>
+          </div>
+          <div>${serviceTableRows}</div>
+        </div>
+
+        ${thresholdsBox}
       </div>
     </div>
     <div class="modal-footer">
@@ -676,21 +1074,37 @@ function openNotifSubModal(subId = "") {
     openNotifSenderModal();
     return;
   }
+  fetchNotificationsCatalog(true);
   const existing = subId ? (notifConfig.subscriptions || []).find(s => s.id === subId) : null;
   notifModalEditingId = subId || "";
   notifModalDraftRcpt = existing ? existing.recipient_email : "";
+  notifSubDraftRuleName = existing ? (existing.rule_name || "") : "";
   notifModalDraftEnabled = existing ? !!existing.enabled : true;
+  notifModalResSearch = { oci: "", aws: "", snmp: "", firewalls: "" };
   if (existing) {
     notifSubDraftRules = { ...NOTIF_DEFAULT_RULES, ...(existing.rules || {}) };
-    notifModalSelectedCloud = existing.rules?.aws_enabled && !existing.rules?.oci_enabled ? "AWS" : "OCI";
+    notifSubDraftScope = _cloneNotifScope(existing.scope);
+    if (existing.rules?.aws_enabled) notifModalSelectedCloud = "AWS";
+    else if (existing.rules?.oci_enabled) notifModalSelectedCloud = "OCI";
+    else if (existing.rules?.fw_enabled) notifModalSelectedCloud = "FIREWALLS";
+    else if (existing.rules?.snmp_enabled) notifModalSelectedCloud = "SNMP";
+    else notifModalSelectedCloud = "OCI";
   } else {
-    notifSubDraftRules = { ...NOTIF_DEFAULT_RULES, oci_enabled: false, aws_enabled: false };
+    // New rules start strictly isolated: no cloud/module pre-enabled until chosen
+    notifSubDraftRules = {
+      ...NOTIF_DEFAULT_RULES,
+      oci_enabled: false,
+      aws_enabled: false,
+      snmp_enabled: false,
+      fw_enabled: false
+    };
+    notifSubDraftScope = _emptyNotifScope();
     notifModalSelectedCloud = null;
   }
   notifExpandedGroups.clear();
 
   document.getElementById("notifSubModalTitle").textContent = existing
-    ? `Edit Notification Email: ${existing.recipient_email}`
+    ? `Edit Notification Rule: ${existing.recipient_email}`
     : "Add Notification Email & Select Alerts";
 
   renderNotifSubModalBody();
@@ -713,10 +1127,18 @@ async function saveNotifSubscription(subId = "") {
     return;
   }
 
+  const anyModuleEnabled = ["oci_enabled", "aws_enabled", "snmp_enabled", "fw_enabled"].some(k => !!notifSubDraftRules[k]);
+  if (!anyModuleEnabled) {
+    if (errEl) { errEl.textContent = "Select at least one cloud or module (Oracle Cloud, AWS, SNMP, or Firewalls) for this rule."; errEl.style.display = "block"; }
+    return;
+  }
+
   const payload = {
     recipient_email,
+    rule_name: (notifSubDraftRuleName || "").trim(),
     enabled: !!notifModalDraftEnabled,
-    rules: { ...notifSubDraftRules }
+    rules: { ...notifSubDraftRules },
+    scope: _cloneNotifScope(notifSubDraftScope)
   };
 
   if (btn) { btn.disabled = true; btn.textContent = "Saving..."; }
@@ -775,16 +1197,21 @@ async function deleteNotifSub(subId, rcpt) {
   }
 }
 
-async function sendTestToSub(rcpt) {
+let notifTestingTargetKey = "";
+let notifExpandedRecipients = new Set();
+
+async function sendTestToSub(rcpt, subId = "") {
   notifErr = "";
   notifOk = "";
-  notifSubBusy = true;
+  const targetKey = subId ? `sub:${subId}` : `rcpt:${String(rcpt || "").trim().toLowerCase()}`;
+  notifTestingTargetKey = targetKey;
   renderPage(false);
   try {
+    const payload = subId ? { recipient_email: rcpt, sub_id: subId } : { recipient_email: rcpt };
     const res = await fetch(`${API_BASE}/notifications/test`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ recipient_email: rcpt })
+      body: JSON.stringify(payload)
     });
     const d = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -797,15 +1224,33 @@ async function sendTestToSub(rcpt) {
   } catch (err) {
     notifErr = `Cannot reach backend API at ${API_BASE}.`;
   } finally {
-    notifSubBusy = false;
+    notifTestingTargetKey = "";
     renderPage(false);
   }
 }
 
+function toggleNotifRecipientExpand(rcptKey) {
+  if (notifExpandedRecipients.has(rcptKey)) notifExpandedRecipients.delete(rcptKey);
+  else notifExpandedRecipients.add(rcptKey);
+  const rowEl = document.querySelector(`.notif-tbl-group[data-notif-rcpt="${CSS.escape(rcptKey)}"]`);
+  if (rowEl) {
+    const isOpen = notifExpandedRecipients.has(rcptKey);
+    rowEl.classList.toggle("expanded", isOpen);
+    const hintEl = rowEl.querySelector("[data-rcpt-hint]");
+    if (hintEl) {
+      const cnt = hintEl.getAttribute("data-cnt") || "0";
+      hintEl.textContent = `${cnt} rule(s) configured — click to ${isOpen ? "collapse" : "expand"} details`;
+    }
+    return;
+  }
+  renderPage(false);
+}
+
 // ==================== SETTINGS -> NOTIFICATIONS VIEW ====================
 
-function _buildSubAlertPills(rules) {
+function _buildSubAlertPills(rules, scope) {
   const r = rules || {};
+  const sc = scope || {};
   const pills = [];
   NOTIF_CLOUD_CATALOG.forEach(cloud => {
     if (r[cloud.cloudKey] === false) return;
@@ -818,12 +1263,22 @@ function _buildSubAlertPills(rules) {
     });
     if (!enabledNames.length) return;
     const total = cloud.groups.reduce((s, g) => s + g.items.length, 0);
-    const shortTag = cloud.cloudKey === "oci_enabled" ? "OCI" : (cloud.cloudKey === "aws_enabled" ? "AWS" : "SNMP");
-    const cls = cloud.cloudKey === "oci_enabled" ? "pill-vcn" : (cloud.cloudKey === "aws_enabled" ? "pill-sec" : "pill-subnet");
+    const shortTag = cloud.cloudKey === "oci_enabled"
+      ? "OCI"
+      : (cloud.cloudKey === "aws_enabled" ? "AWS" : (cloud.cloudKey === "fw_enabled" ? "Firewalls" : "SNMP"));
+    const cls = cloud.cloudKey === "oci_enabled"
+      ? "pill-vcn"
+      : (cloud.cloudKey === "aws_enabled" ? "pill-sec" : (cloud.cloudKey === "fw_enabled" ? "pill-sec" : "pill-subnet"));
     const summary = enabledNames.length === total
       ? `All (${total})`
       : `${enabledNames.slice(0, 3).join(", ")}${enabledNames.length > 3 ? ` +${enabledNames.length - 3}` : ""}`;
-    pills.push(`<span class="color-pill ${cls}" title="${escapeAttr(enabledNames.join(", "))}">${shortTag}: ${escapeHtml(summary)}</span>`);
+    const slot = _slotForCloudKey(cloud.cloudKey);
+    const sAccts = sc[slot]?.accounts || [];
+    const sRes = sc[slot]?.resources || [];
+    let scopeSuffix = "";
+    if (sAccts.length > 0) scopeSuffix += ` · Acct: ${sAccts.length}`;
+    if (sRes.length > 0) scopeSuffix += ` · Res: ${sRes.length}`;
+    pills.push(`<span class="color-pill ${cls}" title="${escapeAttr(enabledNames.join(", ") + (sRes.length ? " | Resources: " + sRes.join(", ") : ""))}">${shortTag}: ${escapeHtml(summary)}${escapeHtml(scopeSuffix)}</span>`);
   });
   pills.push(`<span class="color-pill pill-neutral">CPU≥${r.cpu_threshold_pct ?? 85}% · Mem≥${r.memory_threshold_pct ?? 85}%</span>`);
   return pills.join(" ");
@@ -836,55 +1291,177 @@ function renderNotificationsSettingsTab(settingsTabsHtml, stageClass) {
   const errHtml = notifErr ? `<div class="alert-error"><span>${escapeHtml(notifErr)}</span></div>` : "";
   const okHtml = notifOk ? `<div class="alert-success"><span>${escapeHtml(notifOk)}</span></div>` : "";
 
-  const subsRowsHtml = subs.length === 0
-    ? `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:20px;">
+  // Group configured subscriptions by Recipient Email (collapsed by default)
+  const rcptGroups = [];
+  const rcptMap = new Map();
+  subs.forEach(s => {
+    const emailRaw = String(s.recipient_email || "").trim();
+    const key = emailRaw.toLowerCase();
+    if (!rcptMap.has(key)) {
+      const grp = { key, email: emailRaw, items: [] };
+      rcptMap.set(key, grp);
+      rcptGroups.push(grp);
+    }
+    rcptMap.get(key).items.push(s);
+  });
+
+  const subsRowsHtml = rcptGroups.length === 0
+    ? `<div style="text-align:center;color:var(--text-muted);padding:20px;">
         ${isAuthed
           ? "No notification recipient emails configured yet. Click <strong>+ Add Notification Email</strong> to choose which alerts to send to an email address."
           : "Authenticate Gmail Sender above first, then click <strong>+ Add Notification Email</strong> to configure per-email alert rules."}
-      </td></tr>`
-    : subs.map(s => `
-        <tr>
-          <td>
-            <div style="display:flex;align-items:center;gap:8px;">
-              <span class="color-pill" style="background:rgba(234,67,53,0.12);color:#ea4335;">Gmail</span>
+      </div>`
+    : rcptGroups.map(grp => {
+        const isOpen = notifExpandedRecipients.has(grp.key);
+        const activeItems = grp.items.filter(it => !!it.enabled);
+        const activeCount = activeItems.length;
+        const totalCount = grp.items.length;
+        const rcptTargetKey = `rcpt:${grp.key}`;
+        const isRcptTesting = notifTestingTargetKey === rcptTargetKey;
+
+        // Combined cloud summary pills for the collapsed recipient header
+        const summaryPills = [];
+        grp.items.forEach(s => {
+          const r = s.rules || {};
+          NOTIF_CLOUD_CATALOG.forEach(cloud => {
+            if (r[cloud.cloudKey] === false) return;
+            const enabledCount = cloud.groups.reduce((acc, g) => {
+              if (r[g.key] === false) return acc;
+              return acc + g.items.filter(it => r[it.key] !== false).length;
+            }, 0);
+            if (!enabledCount) return;
+            const shortTag = cloud.cloudKey === "oci_enabled"
+              ? "OCI"
+              : (cloud.cloudKey === "aws_enabled" ? "AWS" : (cloud.cloudKey === "fw_enabled" ? "Firewalls" : "SNMP"));
+            const cls = s.enabled
+              ? (cloud.cloudKey === "oci_enabled" ? "pill-vcn" : (cloud.cloudKey === "aws_enabled" ? "pill-sec" : (cloud.cloudKey === "fw_enabled" ? "pill-sec" : "pill-subnet")))
+              : "pill-neutral";
+            summaryPills.push(`<span class="color-pill ${cls}" style="${s.enabled ? "" : "opacity:0.65;"}">${shortTag} (${enabledCount})${s.enabled ? "" : " · Paused"}</span>`);
+          });
+        });
+
+        const statusBadge = activeCount === totalCount
+          ? `<span class="status-pill status-enabled">Enabled (${activeCount}/${totalCount})</span>`
+          : (activeCount > 0
+            ? `<span class="status-pill status-warning">Partial (${activeCount}/${totalCount})</span>`
+            : `<span class="status-pill status-disabled">Paused (0/${totalCount})</span>`);
+
+        const childRuleRows = grp.items.map(s => {
+          const r = s.rules || {};
+          const subTargetKey = `sub:${s.id}`;
+          const isSubTesting = notifTestingTargetKey === subTargetKey;
+          const activeCloud = NOTIF_CLOUD_CATALOG.find(c => r[c.cloudKey] !== false) || NOTIF_CLOUD_CATALOG[0];
+          const shortTag = activeCloud.cloudKey === "oci_enabled"
+            ? "OCI"
+            : (activeCloud.cloudKey === "aws_enabled" ? "AWS" : (activeCloud.cloudKey === "fw_enabled" ? "Firewalls" : "SNMP"));
+          const cloudCls = activeCloud.cloudKey === "oci_enabled"
+            ? "pill-vcn"
+            : (activeCloud.cloudKey === "aws_enabled" ? "pill-sec" : (activeCloud.cloudKey === "fw_enabled" ? "pill-sec" : "pill-subnet"));
+
+          return `
+            <div class="notif-rcpt-child-cols notif-tbl-child">
+              <div style="text-align:center;">
+                <span style="width:7px;height:7px;border-radius:50%;display:inline-block;background:${s.enabled ? "#16a34a" : "#94a3b8"};"></span>
+              </div>
               <div>
-                <div>${escapeHtml(notifConfig.email || "-")}</div>
-                <div style="font-size:11.5px;color:var(--text-muted);">${escapeHtml(notifConfig.sender_name || "N-Monitor Alerts")}</div>
+                <span class="color-pill ${cloudCls}" style="font-weight:700;">${escapeHtml(shortTag)}</span>
+              </div>
+              <div>
+                <div style="display:flex;gap:5px;flex-wrap:wrap;">${_buildSubAlertPills(s.rules, s.scope)}</div>
+              </div>
+              <div>
+                <span class="status-pill ${s.enabled ? "status-enabled" : "status-disabled"}">${s.enabled ? "Enabled" : "Paused"}</span>
+              </div>
+              <div style="white-space:nowrap;">
+                <div class="action-group">
+                  <button type="button" class="btn-secondary" onclick="sendTestToSub('${escapeAttr(s.recipient_email)}', '${escapeAttr(s.id)}')" ${!isAuthed || !s.enabled || isSubTesting ? "disabled" : ""}>${isSubTesting ? "Sending..." : "Test Mail"}</button>
+                  <button type="button" class="btn-secondary" onclick="toggleNotifSub('${escapeAttr(s.id)}')">${s.enabled ? "Pause" : "Enable"}</button>
+                  <button type="button" class="btn-secondary" onclick="openNotifSubModal('${escapeAttr(s.id)}')">Edit</button>
+                  <button type="button" class="btn-danger" onclick="deleteNotifSub('${escapeAttr(s.id)}', '${escapeAttr(s.recipient_email)}')">Delete</button>
+                </div>
               </div>
             </div>
-          </td>
-          <td><strong>${escapeHtml(s.recipient_email)}</strong></td>
-          <td><div style="display:flex;gap:5px;flex-wrap:wrap;">${_buildSubAlertPills(s.rules)}</div></td>
-          <td><span class="status-pill ${s.enabled ? "status-enabled" : "status-disabled"}">${s.enabled ? "Enabled" : "Paused"}</span></td>
-          <td style="white-space:nowrap;">
-            <div class="action-group">
-              <button type="button" class="btn-secondary" onclick="sendTestToSub('${escapeAttr(s.recipient_email)}')" ${!isAuthed || notifSubBusy ? "disabled" : ""}>Test Mail</button>
-              <button type="button" class="btn-secondary" onclick="toggleNotifSub('${escapeAttr(s.id)}')">${s.enabled ? "Pause" : "Enable"}</button>
-              <button type="button" class="btn-secondary" onclick="openNotifSubModal('${escapeAttr(s.id)}')">Edit</button>
-              <button type="button" class="btn-danger" onclick="deleteNotifSub('${escapeAttr(s.id)}', '${escapeAttr(s.recipient_email)}')">Delete</button>
+          `;
+        }).join("");
+
+        return `
+          <div class="notif-tbl-group ${isOpen ? "expanded" : ""}" data-notif-rcpt="${escapeAttr(grp.key)}">
+            <div class="notif-rcpt-cols notif-tbl-parent" onclick="toggleNotifRecipientExpand('${escapeAttr(grp.key)}')">
+              <div style="text-align:center;">
+                <span class="notif-tbl-chevron">${chevronSvg()}</span>
+              </div>
+              <div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span class="color-pill" style="background:rgba(234,67,53,0.12);color:#ea4335;">Gmail</span>
+                  <div>
+                    <div style="font-size:13px;">${escapeHtml(notifConfig.email || "-")}</div>
+                    <div style="font-size:11.5px;color:var(--text-muted);">${escapeHtml(notifConfig.sender_name || "N-Monitor Alerts")}</div>
+                  </div>
+                </div>
+              </div>
+              <div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <strong>${escapeHtml(grp.email)}</strong>
+                  <span class="color-pill pill-neutral" style="font-size:11px;">${totalCount} Rule${totalCount === 1 ? "" : "s"}</span>
+                </div>
+                <div style="font-size:11.5px;color:var(--text-muted);" data-rcpt-hint data-cnt="${totalCount}">${totalCount} rule(s) configured — click to ${isOpen ? "collapse" : "expand"} details</div>
+              </div>
+              <div>
+                <div style="display:flex;gap:5px;flex-wrap:wrap;">${summaryPills.join("") || `<span class="color-pill pill-neutral">No active rules</span>`}</div>
+              </div>
+              <div>${statusBadge}</div>
+              <div style="white-space:nowrap;" onclick="event.stopPropagation();">
+                <div class="action-group">
+                  <button type="button" class="btn-secondary" onclick="sendTestToSub('${escapeAttr(grp.email)}')" ${!isAuthed || activeCount === 0 || isRcptTesting ? "disabled" : ""}>${isRcptTesting ? "Sending..." : "Test Mail"}</button>
+                  <button type="button" class="btn-secondary" onclick="toggleNotifRecipientExpand('${escapeAttr(grp.key)}')">Details</button>
+                </div>
+              </div>
             </div>
-          </td>
-        </tr>
-      `).join("");
+            <div class="notif-tbl-collapse">
+              <div class="notif-tbl-collapse-inner">${childRuleRows}</div>
+            </div>
+          </div>
+        `;
+      }).join("");
 
   const logRowsHtml = notifLogs.length === 0
-    ? `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:16px;">No notification emails dispatched yet.</td></tr>`
+    ? `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:16px;">No notification emails dispatched yet.</td></tr>`
     : notifLogs.map(l => {
         const cloudLabel = String(l.cloud || (Array.isArray(l.clouds) ? l.clouds.join(", ") : "") || "").trim() || "-";
         const acctLabel = String(l.account_name || (Array.isArray(l.account_names) ? l.account_names.join(", ") : "") || "").trim() || "-";
         const cloudU = cloudLabel.toUpperCase();
         const cloudPill = cloudU.includes("AWS")
           ? "pill-sec"
-          : (cloudU.includes("OCI") ? "pill-nsg" : (cloudU.includes("SNMP") ? "pill-subnet" : "pill-neutral"));
+          : (cloudU.includes("OCI") ? "pill-nsg" : (cloudU.includes("FIREWALL") ? "pill-sec" : (cloudU.includes("SNMP") ? "pill-subnet" : "pill-neutral")));
+        const actBadge = String(l.action_badge || "").toUpperCase();
+        const actPill = ["CREATED", "ADDED", "ONBOARDED", "RECREATED", "RECOVERED"].includes(actBadge)
+          ? "status-enabled"
+          : (["DELETED", "REMOVED", "TERMINATED", "DOWN", "ERROR", "THREAT_HIT", "SECURITY_FLAG", "IF_DOWN", "HA_SPLIT", "CRITICAL"].includes(actBadge) ? "status-error" : "status-warning");
+        const gDetails = Array.isArray(l.grouped_details) ? l.grouped_details.filter(Boolean) : [];
+        const chgSummary = String(l.change_summary || "").trim() || "-";
+        const chgParts = chgSummary.split(/\s*;\s*/).filter(Boolean);
+        const chgHtml = chgParts.length > 1
+          ? chgParts.map(p => `<div class="notif-change-item">• ${escapeHtml(p)}</div>`).join("")
+          : `<div class="notif-change-item">${escapeHtml(chgSummary)}</div>`;
+        const bundledPillsHtml = gDetails.length > 0
+          ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:5px;">${gDetails.map(d => `<span class="color-pill pill-neutral" style="font-size:11px;padding:1px 7px;">${escapeHtml(d)}</span>`).join("")}</div>`
+          : "";
+        const rcpts = Array.isArray(l.recipients) ? l.recipients.filter(Boolean).join(", ") : "";
+        const isSent = String(l.status || "").toLowerCase() === "sent";
+        const statusText = isSent
+          ? (rcpts ? `Delivered to ${rcpts}` : (String(l.message || "").replace(/^Notification sent to\s+/i, "Delivered to ") || "Delivered"))
+          : (rcpts ? `Failed to ${rcpts}${l.message ? ` (${l.message})` : ""}` : `Failed${l.message ? ` (${l.message})` : ""}`);
         return `
         <tr>
-          <td>${escapeHtml(formatUtc(l.timestamp))}</td>
-          <td><span class="color-pill ${cloudPill}">${escapeHtml(cloudLabel)}</span></td>
-          <td style="font-weight:500;">${escapeHtml(acctLabel)}</td>
-          <td>${escapeHtml(l.sender || notifConfig.email || "-")}</td>
-          <td>${escapeHtml((l.recipients || []).join(", "))}</td>
-          <td>${escapeHtml(l.subject || "-")}</td>
-          <td><span class="status-pill ${l.status === "Sent" ? "status-enabled" : "status-error"}">${escapeHtml(l.status || "-")}</span> <span style="font-size:11.5px;color:var(--text-muted);">${escapeHtml(l.message || "")}</span></td>
+          <td style="white-space:nowrap;">${escapeHtml(formatUtc(l.timestamp))}</td>
+          <td><span class="color-pill notif-cloud-pill ${cloudPill}">${escapeHtml(cloudLabel)}</span></td>
+          <td><span class="notif-acct-name">${escapeHtml(acctLabel)}</span></td>
+          <td class="notif-change-cell">
+            ${actBadge ? `<div><span class="status-pill ${actPill} notif-change-badge">${escapeHtml(actBadge)}</span></div>` : ""}
+            <div class="notif-change-list">${chgHtml}${bundledPillsHtml}</div>
+          </td>
+          <td style="font-weight:600;color:var(--text-primary);">${escapeHtml(l.subject || "-")}</td>
+          <td><span class="status-pill ${isSent ? "status-enabled" : "status-error"}" style="font-weight:700;font-size:13px;" title="${escapeAttr(l.message || "")}">${escapeHtml(statusText)}</span></td>
         </tr>
       `;
       }).join("");
@@ -944,7 +1521,7 @@ function renderNotificationsSettingsTab(settingsTabsHtml, stageClass) {
       <div class="line-section">
         <div class="line-section-head" style="flex-wrap:wrap;gap:10px;">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-            <span style="color:var(--vcn-accent);">Configured Email Notifications (${subs.length})</span>
+            <span style="color:var(--vcn-accent);">Configured Email Notifications (${rcptGroups.length} Recipient${rcptGroups.length === 1 ? "" : "s"} · ${subs.length} Rule${subs.length === 1 ? "" : "s"})</span>
             ${isAuthed
               ? `<span class="color-pill pill-vcn">Sender: ${escapeHtml(notifConfig.email)}</span>`
               : `<span class="color-pill pill-neutral">Sender Not Authenticated</span>`}
@@ -953,31 +1530,33 @@ function renderNotificationsSettingsTab(settingsTabsHtml, stageClass) {
             + Add Notification Email
           </button>
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Configured Sender</th>
-                <th>Recipient Email</th>
-                <th>Subscribed Alerts &amp; Services</th>
-                <th>Status</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>${subsRowsHtml}</tbody>
-          </table>
+        <div class="notif-tbl-wrap" style="overflow-x:auto;">
+          <div style="min-width:1010px;">
+            <div class="notif-rcpt-cols notif-tbl-head">
+              <div></div>
+              <div>Configured Sender</div>
+              <div>Recipient Email</div>
+              <div>Subscribed Alerts &amp; Services</div>
+              <div>Status</div>
+              <div>Actions</div>
+            </div>
+            <div>${subsRowsHtml}</div>
+          </div>
         </div>
       </div>
 
       <!-- Real Notification Delivery Log -->
-      <div class="line-section">
+      <div class="line-section" id="notifAuditLogWrap">
         <div class="line-section-head">
           <span style="color:var(--subnet-accent);">Notification Delivery Audit Log (${notifLogs.length})</span>
-          <button type="button" class="btn-secondary" style="padding:3px 10px;font-size:12.5px;" onclick="fetchNotificationsConfig(true)">Refresh</button>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <button type="button" id="notifAuditRefreshBtn" class="btn-secondary" style="padding:3px 10px;font-size:12.5px;display:inline-flex;align-items:center;gap:5px;" onclick="refreshNotifAuditLog()">Refresh</button>
+            <button type="button" class="btn-danger" style="padding:3px 10px;font-size:12.5px;" onclick="clearNotifAuditLog()" ${notifLogs.length === 0 ? "disabled" : ""}>Clear History</button>
+          </div>
         </div>
         <div class="table-wrap">
-          <table>
-            <thead><tr><th>Time</th><th>Cloud / Source</th><th>Cloud Account / Tenancy</th><th>Sender</th><th>Recipient</th><th>Subject</th><th>Status</th></tr></thead>
+          <table class="notif-audit-table">
+            <thead><tr><th>Time</th><th>Cloud / Source</th><th>Cloud Account / Tenancy</th><th>Triggered Change</th><th>Subject</th><th>Status</th></tr></thead>
             <tbody>${logRowsHtml}</tbody>
           </table>
         </div>

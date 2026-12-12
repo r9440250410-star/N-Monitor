@@ -2803,12 +2803,90 @@ def sync_tenancy_connectivity(tenancy: dict) -> Dict[str, Any]:
             pass
 
         vcn_map: Dict[str, str] = {}
+        rt_name_map: Dict[str, str] = {}
+        rpc_name_map: Dict[str, str] = {}
+        rpc_info_map: Dict[str, dict] = {}
+        vc_name_map: Dict[str, str] = {}
+        vc_info_map: Dict[str, dict] = {}
+        ipsec_name_map: Dict[str, str] = {}
+        ipsec_tun_name_map: Dict[str, str] = {}
         for comp_id in compartments:
             try:
                 for vcn in _safe_list_all(vnet.list_vcns, compartment_id=comp_id):
                     vcn_map[vcn.id] = vcn.display_name or "VCN"
             except oci.exceptions.ServiceError:
                 pass
+            try:
+                for v_rt in _safe_list_all(vnet.list_route_tables, compartment_id=comp_id):
+                    rt_name_map[v_rt.id] = v_rt.display_name or v_rt.id
+            except oci.exceptions.ServiceError:
+                pass
+            try:
+                for rpc in _safe_list_all(vnet.list_remote_peering_connections, compartment_id=comp_id):
+                    rpc_name_map[rpc.id] = rpc.display_name or "RPC"
+                    rpc_info_map[rpc.id] = {
+                        "peering_status": getattr(rpc, "peering_status", None) or "",
+                        "peer_region_name": getattr(rpc, "peer_region_name", None) or "",
+                        "is_cross_tenancy_peering": bool(getattr(rpc, "is_cross_tenancy_peering", False)),
+                    }
+            except oci.exceptions.ServiceError:
+                pass
+            try:
+                for vc in _safe_list_all(vnet.list_virtual_circuits, compartment_id=comp_id):
+                    vc_name_map[vc.id] = vc.display_name or "Virtual Circuit"
+                    vc_info_map[vc.id] = {
+                        "bandwidth_shape_name": getattr(vc, "bandwidth_shape_name", None) or "",
+                        "type": getattr(vc, "type", None) or "",
+                    }
+            except oci.exceptions.ServiceError:
+                pass
+
+        def _parse_drg_attachment(att: Any) -> dict:
+            nd = getattr(att, "network_details", None)
+            net_type = getattr(nd, "type", None) or ("VCN" if getattr(att, "vcn_id", None) else "-")
+            net_id = getattr(nd, "id", None) or getattr(att, "vcn_id", None) or ""
+            ipsec_conn_id = getattr(nd, "ipsec_connection_id", None) or ""
+            transport_att_id = getattr(nd, "transport_attachment_id", None) or ""
+            loopback_ids = list(getattr(nd, "ids", None) or [])
+            vcn_rt_id = (getattr(nd, "route_table_id", None) if nd else None) or getattr(att, "route_table_id", None) or ""
+            vcn_route_type = getattr(nd, "vcn_route_type", None) or ""
+            transport_only_mode = getattr(nd, "transport_only_mode", None)
+            net_name = (
+                vcn_map.get(net_id)
+                or rpc_name_map.get(net_id)
+                or vc_name_map.get(net_id)
+                or ipsec_tun_name_map.get(net_id)
+                or ipsec_name_map.get(ipsec_conn_id)
+                or net_id
+                or "-"
+            )
+            rpc_meta = rpc_info_map.get(net_id, {})
+            vc_meta = vc_info_map.get(net_id, {})
+            return {
+                "id": att.id,
+                "display_name": att.display_name or "DRG Attachment",
+                "network_type": net_type,
+                "network_id": net_id,
+                "network_name": net_name,
+                "vcn_route_type": vcn_route_type,
+                "ipsec_connection_id": ipsec_conn_id,
+                "ipsec_connection_name": ipsec_name_map.get(ipsec_conn_id, "") if ipsec_conn_id else "",
+                "transport_attachment_id": transport_att_id,
+                "transport_only_mode": transport_only_mode,
+                "loopback_ids": loopback_ids,
+                "peering_status": rpc_meta.get("peering_status", ""),
+                "peer_region_name": rpc_meta.get("peer_region_name", ""),
+                "bandwidth_shape_name": vc_meta.get("bandwidth_shape_name", ""),
+                "drg_route_table_id": getattr(att, "drg_route_table_id", None) or "",
+                "drg_route_table_name": "",
+                "export_drg_route_distribution_id": getattr(att, "export_drg_route_distribution_id", None) or "",
+                "export_drg_route_distribution_name": "",
+                "route_table_id": vcn_rt_id,
+                "route_table_name": rt_name_map.get(vcn_rt_id, "") if vcn_rt_id else "",
+                "is_cross_tenancy": bool(getattr(att, "is_cross_tenancy", False) or rpc_meta.get("is_cross_tenancy_peering")),
+                "lifecycle_state": att.lifecycle_state,
+                "time_created": _serialize_dt(getattr(att, "time_created", None)),
+            }
 
         cpe_map: Dict[str, dict] = {}
         for comp_id, comp_name in compartments.items():
@@ -2839,36 +2917,38 @@ def sync_tenancy_connectivity(tenancy: dict) -> Dict[str, Any]:
                 for drg in _safe_list_all(vnet.list_drgs, compartment_id=comp_id):
                     if drg.lifecycle_state in ("TERMINATED", "TERMINATING"):
                         continue
+                    def_rts_obj = getattr(drg, "default_drg_route_tables", None)
+                    def_rts = {
+                        "vcn": getattr(def_rts_obj, "vcn", None) or "",
+                        "ipsec_tunnel": getattr(def_rts_obj, "ipsec_tunnel", None) or "",
+                        "virtual_circuit": getattr(def_rts_obj, "virtual_circuit", None) or "",
+                        "remote_peering_connection": getattr(def_rts_obj, "remote_peering_connection", None) or "",
+                    } if def_rts_obj else {}
                     drg_obj = {
                         "id": drg.id,
                         "display_name": drg.display_name or "DRG",
                         "lifecycle_state": drg.lifecycle_state,
+                        "time_created": _serialize_dt(getattr(drg, "time_created", None)),
+                        "default_drg_route_tables": def_rts,
+                        "default_export_drg_route_distribution_id": getattr(drg, "default_export_drg_route_distribution_id", None) or "",
                         "compartment_id": comp_id,
                         "compartment_name": comp_name,
                         "region": region,
+                        "tenancy_id": t_id,
+                        "tenancy_name": t_name,
+                        "attachments": [],
+                        "route_tables": [],
+                        "route_distributions": [],
                     }
                     drg_map[drg.id] = drg_obj
                     drgs_list.append(drg_obj)
             except oci.exceptions.ServiceError:
                 pass
             try:
-                for att in _safe_list_all(vnet.list_drg_attachments, compartment_id=comp_id):
+                for att in _safe_list_all(vnet.list_drg_attachments, compartment_id=comp_id, attachment_type="ALL"):
                     if att.lifecycle_state in ("DETACHED", "DETACHING"):
                         continue
-                    nd = getattr(att, "network_details", None)
-                    net_type = getattr(nd, "type", None) or ("VCN" if getattr(att, "vcn_id", None) else "-")
-                    net_id = getattr(nd, "id", None) or getattr(att, "vcn_id", None) or ""
-                    net_name = vcn_map.get(net_id, net_id) if net_id else "-"
-                    att_item = {
-                        "id": att.id,
-                        "display_name": att.display_name or "DRG Attachment",
-                        "network_type": net_type,
-                        "network_id": net_id,
-                        "network_name": net_name,
-                        "drg_route_table_id": getattr(att, "drg_route_table_id", None) or "",
-                        "lifecycle_state": att.lifecycle_state,
-                    }
-                    drg_att_by_drg.setdefault(att.drg_id, []).append(att_item)
+                    drg_att_by_drg.setdefault(att.drg_id, []).append(_parse_drg_attachment(att))
             except oci.exceptions.ServiceError:
                 pass
 
@@ -2877,6 +2957,7 @@ def sync_tenancy_connectivity(tenancy: dict) -> Dict[str, Any]:
                 for ipsc in _safe_list_all(vnet.list_ip_sec_connections, compartment_id=comp_id):
                     if ipsc.lifecycle_state in ("TERMINATED", "TERMINATING"):
                         continue
+                    ipsec_name_map[ipsc.id] = ipsc.display_name or "IPSec Connection"
 
                     cpe_info = cpe_map.get(ipsc.cpe_id)
                     if not cpe_info and ipsc.cpe_id:
@@ -2912,6 +2993,8 @@ def sync_tenancy_connectivity(tenancy: dict) -> Dict[str, Any]:
                         tunnels_raw = []
 
                     for tun in tunnels_raw:
+                        if getattr(tun, "id", None):
+                            ipsec_tun_name_map[tun.id] = f"{ipsc.display_name or 'IPSec'} / {tun.display_name or 'Tunnel'}"
                         p1 = getattr(tun, "phase_one_details", None)
                         p2 = getattr(tun, "phase_two_details", None)
                         bgp = getattr(tun, "bgp_session_info", None)
@@ -3002,8 +3085,185 @@ def sync_tenancy_connectivity(tenancy: dict) -> Dict[str, Any]:
             except oci.exceptions.ServiceError:
                 pass
 
+        # Enrich each DRG in this region with full Attachments, DRG Route Tables + Rules, Route Distributions + Statements, and Redundancy
+        for drg_id, drg_obj in drg_map.items():
+            try:
+                red_resp = vnet.get_drg_redundancy_status(drg_id=drg_id).data
+                drg_obj["redundancy_status"] = getattr(red_resp, "status", None) or ""
+            except Exception:
+                drg_obj["redundancy_status"] = ""
+
+            # 1. All DRG attachments (including cross-compartment & IPSec/VC/RPC/VCN/Loopback) via get_all_drg_attachments
+            atts_final = list(drg_att_by_drg.get(drg_id, []))
+            try:
+                all_att_infos = _safe_list_all(vnet.get_all_drg_attachments, drg_id=drg_id)
+                seen_att_ids = {a["id"] for a in atts_final}
+                for ainfo in all_att_infos:
+                    aid = getattr(ainfo, "id", None)
+                    if not aid or aid in seen_att_ids:
+                        continue
+                    try:
+                        att = vnet.get_drg_attachment(drg_attachment_id=aid).data
+                        if att.lifecycle_state in ("DETACHED", "DETACHING"):
+                            continue
+                        atts_final.append(_parse_drg_attachment(att))
+                        seen_att_ids.add(aid)
+                    except oci.exceptions.ServiceError:
+                        pass
+            except oci.exceptions.ServiceError:
+                pass
+
+            # Re-resolve tunnel/IPSec/VC/RPC/transport names now that all maps are populated
+            att_name_map: Dict[str, str] = {}
+            for a in atts_final:
+                nid = a.get("network_id") or ""
+                if nid and (not a.get("network_name") or a["network_name"] == nid):
+                    a["network_name"] = (
+                        vcn_map.get(nid)
+                        or rpc_name_map.get(nid)
+                        or vc_name_map.get(nid)
+                        or ipsec_tun_name_map.get(nid)
+                        or nid
+                    )
+                if a.get("ipsec_connection_id") and not a.get("ipsec_connection_name"):
+                    a["ipsec_connection_name"] = ipsec_name_map.get(a["ipsec_connection_id"], "")
+                att_name_map[a["id"]] = a.get("display_name") or a.get("network_name") or a["id"]
+            for a in atts_final:
+                if a.get("transport_attachment_id"):
+                    a["transport_attachment_name"] = att_name_map.get(a["transport_attachment_id"], "")
+                if a.get("loopback_ids"):
+                    a["loopback_names"] = [att_name_map.get(lid, "") for lid in a["loopback_ids"] if att_name_map.get(lid, "")]
+
+            # 2. DRG Route Distributions (IMPORT / EXPORT) + Statements
+            dist_list: List[dict] = []
+            dist_name_map: Dict[str, str] = {}
+            def_export_id = drg_obj.get("default_export_drg_route_distribution_id") or ""
+            try:
+                for dist in _safe_list_all(vnet.list_drg_route_distributions, drg_id=drg_id):
+                    if dist.lifecycle_state in ("TERMINATED", "TERMINATING"):
+                        continue
+                    dist_name = dist.display_name or "Route Distribution"
+                    dist_name_map[dist.id] = dist_name
+                    stmts_list: List[dict] = []
+                    try:
+                        for st in _safe_list_all(vnet.list_drg_route_distribution_statements, drg_route_distribution_id=dist.id):
+                            criteria_out: List[dict] = []
+                            for mc in (getattr(st, "match_criteria", None) or []):
+                                mtype = getattr(mc, "match_type", None) or "-"
+                                att_t = getattr(mc, "attachment_type", None) or ""
+                                mc_att_id = getattr(mc, "drg_attachment_id", None) or ""
+                                criteria_out.append({
+                                    "match_type": mtype,
+                                    "attachment_type": att_t,
+                                    "drg_attachment_id": mc_att_id,
+                                    "drg_attachment_name": att_name_map.get(mc_att_id, mc_att_id) if mc_att_id else "",
+                                })
+                            stmts_list.append({
+                                "id": getattr(st, "id", None) or "",
+                                "priority": getattr(st, "priority", None),
+                                "action": getattr(st, "action", None) or "ACCEPT",
+                                "match_criteria": criteria_out,
+                            })
+                        stmts_list.sort(key=lambda x: (x["priority"] is None, x["priority"] or 0))
+                    except oci.exceptions.ServiceError:
+                        pass
+                    dist_list.append({
+                        "id": dist.id,
+                        "display_name": dist_name,
+                        "distribution_type": getattr(dist, "distribution_type", None) or "IMPORT",
+                        "lifecycle_state": dist.lifecycle_state,
+                        "is_default_export": dist.id == def_export_id,
+                        "time_created": _serialize_dt(getattr(dist, "time_created", None)),
+                        "statements": stmts_list,
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+            # 3. DRG Route Tables + Route Rules (Static & Dynamically Learned)
+            rt_list: List[dict] = []
+            drg_rt_name_map: Dict[str, str] = {}
+            def_rts = drg_obj.get("default_drg_route_tables") or {}
+            try:
+                for rt in _safe_list_all(vnet.list_drg_route_tables, drg_id=drg_id):
+                    if rt.lifecycle_state in ("TERMINATED", "TERMINATING"):
+                        continue
+                    rt_name = rt.display_name or "DRG Route Table"
+                    drg_rt_name_map[rt.id] = rt_name
+                    imp_dist_id = getattr(rt, "import_drg_route_distribution_id", None) or ""
+                    default_for = [k.upper() for k, v in def_rts.items() if v == rt.id]
+                    rules_list: List[dict] = []
+                    try:
+                        for rr in _safe_list_all(vnet.list_drg_route_rules, drg_route_table_id=rt.id):
+                            nh_id = getattr(rr, "next_hop_drg_attachment_id", None) or ""
+                            rules_list.append({
+                                "id": getattr(rr, "id", None) or "",
+                                "destination": getattr(rr, "destination", None) or "-",
+                                "destination_type": getattr(rr, "destination_type", None) or "CIDR_BLOCK",
+                                "route_type": getattr(rr, "route_type", None) or "-",
+                                "route_provenance": getattr(rr, "route_provenance", None) or "-",
+                                "next_hop_drg_attachment_id": nh_id,
+                                "next_hop_attachment_name": att_name_map.get(nh_id, nh_id) if nh_id else "-",
+                                "is_conflict": bool(getattr(rr, "is_conflict", False)),
+                                "is_blackhole": bool(getattr(rr, "is_blackhole", False)),
+                            })
+                    except oci.exceptions.ServiceError:
+                        pass
+                    rt_list.append({
+                        "id": rt.id,
+                        "display_name": rt_name,
+                        "lifecycle_state": rt.lifecycle_state,
+                        "is_ecmp_enabled": bool(getattr(rt, "is_ecmp_enabled", False)),
+                        "import_drg_route_distribution_id": imp_dist_id,
+                        "import_drg_route_distribution_name": dist_name_map.get(imp_dist_id, imp_dist_id) if imp_dist_id else "",
+                        "is_default_for": default_for,
+                        "time_created": _serialize_dt(getattr(rt, "time_created", None)),
+                        "route_rules": rules_list,
+                    })
+            except oci.exceptions.ServiceError:
+                pass
+
+            # Link route table & export distribution names back onto attachments + map usage
+            rt_used_by: Dict[str, List[str]] = {}
+            dist_used_by_rt: Dict[str, List[str]] = {}
+            dist_used_by_att: Dict[str, List[str]] = {}
+            for a in atts_final:
+                aname = a.get("display_name") or a.get("network_name") or "-"
+                drt_id = a.get("drg_route_table_id") or ""
+                if drt_id:
+                    a["drg_route_table_name"] = drg_rt_name_map.get(drt_id, "")
+                    rt_used_by.setdefault(drt_id, []).append(aname)
+                exp_id = a.get("export_drg_route_distribution_id") or ""
+                if exp_id:
+                    a["export_drg_route_distribution_name"] = dist_name_map.get(exp_id, "")
+                    dist_used_by_att.setdefault(exp_id, []).append(aname)
+
+            for r in rt_list:
+                r["assigned_attachments"] = rt_used_by.get(r["id"], [])
+                r["is_autogenerated"] = bool(r.get("is_default_for")) or str(r.get("display_name", "")).startswith("Autogenerated")
+                imp_id = r.get("import_drg_route_distribution_id") or ""
+                if imp_id:
+                    dist_used_by_rt.setdefault(imp_id, []).append(r["display_name"])
+
+            for ds in dist_list:
+                ds["is_autogenerated"] = bool(ds.get("is_default_export")) or str(ds.get("display_name", "")).startswith("Autogenerated")
+                ds["used_by_route_tables"] = dist_used_by_rt.get(ds["id"], [])
+                ds["used_by_attachments"] = dist_used_by_att.get(ds["id"], [])
+
+            drg_att_by_drg[drg_id] = atts_final
+            drg_obj["attachments"] = atts_final
+            drg_obj["route_tables"] = rt_list
+            drg_obj["route_distributions"] = dist_list
+            drg_obj["default_drg_route_tables_named"] = {
+                k: drg_rt_name_map.get(v, v) for k, v in def_rts.items() if v
+            }
+            drg_obj["attachments_count"] = len(atts_final)
+            drg_obj["route_tables_count"] = len(rt_list)
+            drg_obj["route_distributions_count"] = len(dist_list)
+            drg_obj["total_route_rules_count"] = sum(len(r["route_rules"]) for r in rt_list)
+
     for d_item in drgs_list:
-        d_item["attachments"] = drg_att_by_drg.get(d_item["id"], [])
+        if "attachments" not in d_item or not d_item["attachments"]:
+            d_item["attachments"] = drg_att_by_drg.get(d_item["id"], [])
 
     return {
         "regions": regions,

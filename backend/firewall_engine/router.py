@@ -18,7 +18,11 @@ import io
 import zipfile
 from pydantic import BaseModel
 import ipaddress
-from .threat_intel import threat_router, hourly_sync_scheduler, init_db as init_threat_db, threat_matcher, record_interface_state, get_down_interface_alerts
+from .threat_intel import (
+    threat_router, hourly_sync_scheduler, init_db as init_threat_db, threat_matcher,
+    record_interface_state, prune_removed_interfaces, delete_firewall_interface_states,
+    get_down_interface_alerts
+)
 from .alert_db import (
     init_alert_db, load_processed_event_ids, is_event_processed,
     record_processed_event, save_security_flag, get_active_security_flags,
@@ -27,7 +31,8 @@ from .alert_db import (
 from .email_notifier import (
     load_email_config, get_masked_config, save_email_config, send_test_email,
     notify_firewall_unreachable, notify_interface_down, notify_interface_admin_down,
-    notify_high_resources, notify_threat_intercept, notify_untrusted_admin_access, notify_firewall_change,
+    notify_high_resources, notify_threat_intercept, notify_untrusted_admin_access,
+    notify_firewall_change, notify_firewall_flag,
     clear_alert_state, clear_alert_prefix
 )
 from .vendor_adapters import poll_palo_alto, poll_check_point
@@ -39,10 +44,8 @@ from .checklist_service import (
     send_daily_checklist_report
 )
 
-# Default Authorized Management Subnets & User Admin Egress Range
+# Default Authorized Management Subnets (Loopback only; configure firewall Trusted Hosts in UI or FortiOS CMDB)
 DEFAULT_TRUSTED_HOSTS = [
-    "115.98.158.153/32", # Fleet Monitor Egress Public IP
-    "49.200.53.170/32",  # User Administrator Public IP
     "127.0.0.1/32"       # Localhost Management Loopback
 ]
 
@@ -575,7 +578,12 @@ class FirewallFleetMonitor:
                             if "recent_threat_hits" not in self.live_data[fw_id]:
                                 self.live_data[fw_id]["recent_threat_hits"] = []
                             self.live_data[fw_id]["recent_threat_hits"].insert(0, threat_hit)
-                            notify_threat_intercept(fw_id, fw["name"], fw.get("host", ""), threat_hit, datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+                            notify_threat_intercept(
+                                fw_id, fw["name"], fw.get("host", ""), threat_hit,
+                                datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                                vendor=fw.get("vendor", "fortinet"),
+                                location=fw.get("location", ""),
+                            )
 
     def measure_latency(self, host: str, port: int) -> Optional[float]:
         if not host:
@@ -655,7 +663,7 @@ class FirewallFleetMonitor:
             r_status = session.get(f"{base_url}/monitor/system/status", headers=headers, params={"vdom": vdom}, timeout=4.0)
             if r_status.status_code != 200:
                 if r_status.status_code == 401:
-                    err_msg = "HTTP 401 (Unauthorized): FortiOS REST API token rejected. Please update API token or verify monitor egress IP (115.98.158.153) is allowed in FortiGate 'Trusted Hosts'."
+                    err_msg = "HTTP 401 (Unauthorized): FortiOS REST API token rejected. Please update API token or verify this monitor server's egress IP is allowed in FortiGate 'Trusted Hosts'."
                 elif r_status.status_code == 403:
                     err_msg = f"HTTP 403 (Forbidden): REST API user lacks permissions for /monitor/system/status."
                 elif r_status.status_code == 404:
@@ -943,6 +951,10 @@ class FirewallFleetMonitor:
             except Exception:
                 pass
 
+            sys_if_ok = False
+            vpn_if_ok = False
+            ssl_if_ok = False
+
             try:
                 avail_meta_map = {}
                 try:
@@ -956,6 +968,7 @@ class FirewallFleetMonitor:
 
                 r_if = session.get(f"{base_url}/monitor/system/interface", headers=headers, params={"vdom": vdom}, timeout=3.0)
                 if r_if.status_code == 200:
+                    sys_if_ok = True
                     ifdata = r_if.json().get("results", {})
                     now = time.time()
                     for if_name, if_obj in (ifdata.items() if isinstance(ifdata, dict) else []):
@@ -1045,6 +1058,7 @@ class FirewallFleetMonitor:
                 try:
                     r_vpn = session.get(f"{base_url}/monitor/vpn/ipsec", headers=headers, params={"vdom": vdom}, timeout=3.0)
                     if r_vpn.status_code == 200:
+                        vpn_if_ok = True
                         vpn_list = r_vpn.json().get("results", [])
                         if isinstance(vpn_list, list):
                             for vpn in vpn_list:
@@ -1077,6 +1091,7 @@ class FirewallFleetMonitor:
                 try:
                     r_ssl = session.get(f"{base_url}/monitor/vpn/ssl", headers=headers, params={"vdom": vdom}, timeout=3.0)
                     if r_ssl.status_code == 200:
+                        ssl_if_ok = True
                         ssl_list = r_ssl.json().get("results", [])
                         if isinstance(ssl_list, list):
                             for s_entry in ssl_list:
@@ -1108,6 +1123,19 @@ class FirewallFleetMonitor:
                 parsed_interfaces.sort(key=lambda x: (x["status"] == "UP", not x["is_wan"], x["name"]))
             except Exception:
                 pass
+
+            # Prune deleted interfaces / IPsec / SSL VPN tunnels from SQLite before evaluating down alerts
+            present_if_names = {i.get("name") for i in parsed_interfaces if i.get("name")}
+            removed_ifaces = prune_removed_interfaces(
+                fw_id,
+                present_if_names,
+                check_system=sys_if_ok,
+                check_ipsec=vpn_if_ok,
+                check_ssl=ssl_if_ok,
+            )
+            for rem_if in removed_ifaces:
+                clear_alert_state(f"if_down:{fw_id}:{rem_if}")
+                clear_alert_state(f"if_admin_down:{fw_id}:{rem_if}")
 
             # Active Interface Down Notifications (retrieved directly from SQLite database persistence)
             down_interfaces_flagged = get_down_interface_alerts(fw_id)
@@ -1343,34 +1371,66 @@ class FirewallFleetMonitor:
                 if ip_raw and ip_raw != "Unassigned":
                     appliance_self_ips.add(ip_raw.split("/")[0].strip())
 
-            # Combine default and configured trusted hosts (both private & public IPs/CIDRs)
+            # Combine configured and live FortiOS CMDB trusted hosts & admin users (zero hardcoded IPs or accounts)
             configured_trusted = [str(h).strip() for h in (fw.get("trusted_hosts") or []) if str(h).strip()]
+            local_admins = {str(u).strip().lower() for u in (fw.get("local_admins") or fw.get("admin_users") or []) if str(u).strip()}
+            remote_admins = {str(u).strip().lower() for u in (fw.get("remote_admins") or []) if str(u).strip()}
+            api_users = {str(u).strip().lower() for u in (fw.get("api_users") or []) if str(u).strip()}
+
+            cmdb_trusted: List[str] = []
+            if not configured_trusted or not local_admins or not api_users:
+                try:
+                    r_admins = session.get(f"{base_url}/cmdb/system/admin", headers=headers, timeout=2.5)
+                    if r_admins.status_code == 200:
+                        for adm in (r_admins.json().get("results") or []):
+                            aname = str(adm.get("name") or "").strip().lower()
+                            if aname and not (fw.get("local_admins") or fw.get("admin_users")):
+                                if adm.get("remote-auth") == "enable":
+                                    remote_admins.add(aname)
+                                else:
+                                    local_admins.add(aname)
+                            for th_idx in range(1, 11):
+                                th_val = str(adm.get(f"trusthost{th_idx}") or "").strip()
+                                if th_val and th_val not in ("0.0.0.0 0.0.0.0", "0.0.0.0/0", "::/0"):
+                                    parts = th_val.split()
+                                    if len(parts) == 2:
+                                        try:
+                                            net = ipaddress.IPv4Network(f"{parts[0]}/{parts[1]}", strict=False)
+                                            cmdb_trusted.append(str(net))
+                                        except Exception:
+                                            pass
+                                    elif "/" in th_val:
+                                        cmdb_trusted.append(th_val)
+                except Exception:
+                    pass
+                try:
+                    r_api_u = session.get(f"{base_url}/cmdb/system/api-user", headers=headers, timeout=2.5)
+                    if r_api_u.status_code == 200:
+                        for au in (r_api_u.json().get("results") or []):
+                            auname = str(au.get("name") or "").strip().lower()
+                            if auname and not fw.get("api_users"):
+                                api_users.add(auname)
+                            for th in (au.get("trusthost") or []):
+                                ipv4 = str(th.get("ipv4-trusthost") or "").strip()
+                                if ipv4 and ipv4 not in ("0.0.0.0 0.0.0.0", "0.0.0.0/0"):
+                                    parts = ipv4.split()
+                                    if len(parts) == 2:
+                                        try:
+                                            cmdb_trusted.append(str(ipaddress.IPv4Network(f"{parts[0]}/{parts[1]}", strict=False)))
+                                        except Exception:
+                                            pass
+                except Exception:
+                    pass
+
             if configured_trusted:
                 trusted_list = list(configured_trusted)
-                for def_ip in ["115.98.158.153/32", "127.0.0.1/32"]:
-                    if def_ip not in trusted_list and def_ip.split("/")[0] not in trusted_list:
-                        trusted_list.append(def_ip)
+            elif cmdb_trusted:
+                trusted_list = list(dict.fromkeys(cmdb_trusted))
             else:
-                trusted_list = list(DEFAULT_TRUSTED_HOSTS)
+                trusted_list = []
 
-            # Categorize the 3 administrator classes: Local Admins, Remote Admins, and API Users
-            local_admins = {"admin"}
-            for u in (fw.get("local_admins") or fw.get("admin_users") or []):
-                u_str = str(u).strip().lower()
-                if u_str:
-                    local_admins.add(u_str)
-
-            remote_admins = set()
-            for u in (fw.get("remote_admins") or []):
-                u_str = str(u).strip().lower()
-                if u_str:
-                    remote_admins.add(u_str)
-
-            api_users = {"api", "fleet_api"}
-            for u in (fw.get("api_users") or []):
-                u_str = str(u).strip().lower()
-                if u_str:
-                    api_users.add(u_str)
+            if "127.0.0.1/32" not in trusted_list and "127.0.0.1" not in trusted_list:
+                trusted_list.append("127.0.0.1/32")
 
             active_admin_set = local_admins | remote_admins | api_users
 
@@ -1431,8 +1491,12 @@ class FirewallFleetMonitor:
                         continue
 
                     clean_user = str(user).strip().lower() if user else ""
-                    is_user_exist = bool(clean_user and clean_user in active_admin_set)
-                    is_trusted_host = is_ip_in_trusted_hosts(srcip, trusted_list)
+                    if active_admin_set:
+                        is_user_exist = bool(clean_user and clean_user in active_admin_set)
+                    else:
+                        is_user_exist = not (st == "failed" or "failed" in msg)
+                    has_explicit_trusted = len([x for x in trusted_list if x not in ("127.0.0.1/32", "127.0.0.1")]) > 0
+                    is_trusted_host = is_ip_in_trusted_hosts(srcip, trusted_list) if has_explicit_trusted else True
 
                     # 2-WAY AUDIT RULE:
                     # Check 1: User must exist (Local Admin, Remote Admin, or API User)
@@ -1525,9 +1589,11 @@ class FirewallFleetMonitor:
 
             # Send email notifications for newly detected security violations
             now_iso = datetime.fromtimestamp(now_ts).strftime("%Y-%m-%d %H:%M:%S")
+            fw_vendor = fw.get("vendor", "fortinet")
+            fw_loc = fw.get("location", "Datacenter")
             if cycle_new_sec_flags:
                 for new_flag in cycle_new_sec_flags[:5]:
-                    notify_untrusted_admin_access(fw_id, appliance_hostname, host, new_flag, now_iso)
+                    notify_untrusted_admin_access(fw_id, appliance_hostname, host, new_flag, now_iso, vendor=fw_vendor, location=fw_loc)
 
             critical_reasons = []
             if mem_pct >= 76:
@@ -1582,24 +1648,34 @@ class FirewallFleetMonitor:
 
             # 2. Resource utilization monitoring & alert resolution
             if cpu_pct >= 76 or mem_pct >= 76:
-                notify_high_resources(fw_id, appliance_hostname, host, cpu_pct, mem_pct, f"{cur_sess:,}", "CRITICAL", now_iso)
+                notify_high_resources(fw_id, appliance_hostname, host, cpu_pct, mem_pct, f"{cur_sess:,}", "CRITICAL", now_iso, vendor=fw_vendor, location=fw_loc)
             elif cpu_pct >= 66 or mem_pct >= 66:
-                notify_high_resources(fw_id, appliance_hostname, host, cpu_pct, mem_pct, f"{cur_sess:,}", "WARNING", now_iso)
+                notify_high_resources(fw_id, appliance_hostname, host, cpu_pct, mem_pct, f"{cur_sess:,}", "WARNING", now_iso, vendor=fw_vendor, location=fw_loc)
                 clear_alert_state(f"high_res:{fw_id}:CRITICAL")
             else:
                 clear_alert_state(f"high_res:{fw_id}:CRITICAL")
                 clear_alert_state(f"high_res:{fw_id}:WARNING")
 
+            # 2b. HA Cluster Split-Brain Flag
+            if is_ha_split:
+                notify_firewall_flag(
+                    fw_id, appliance_hostname, host,
+                    "HA_SPLIT", "CRITICAL",
+                    "HA Cluster Out-of-Sync / Split-Brain",
+                    f"Cluster synchronization split-brain or node mismatch detected on {appliance_hostname} ({host})",
+                    vendor=fw_vendor, location=fw_loc,
+                )
+
             # 3. Operational link drops & recovery
             for op_down in operational_down_interfaces:
-                notify_interface_down(fw_id, appliance_hostname, host, op_down["name"], op_down.get("type", "Physical"), op_down.get("ip", "Unassigned"), now_iso)
+                notify_interface_down(fw_id, appliance_hostname, host, op_down["name"], op_down.get("type", "Physical"), op_down.get("ip", "Unassigned"), now_iso, vendor=fw_vendor, location=fw_loc)
             for iface in parsed_interfaces:
                 if iface.get("status") == "UP":
                     clear_alert_state(f"if_down:{fw_id}:{iface['name']}")
 
             # 4. Administrative state changes & recovery
             for adm in admin_down_interfaces:
-                notify_interface_admin_down(fw_id, appliance_hostname, host, adm["name"], adm.get("type", "Physical"), adm.get("ip", "Unassigned"), now_iso)
+                notify_interface_admin_down(fw_id, appliance_hostname, host, adm["name"], adm.get("type", "Physical"), adm.get("ip", "Unassigned"), now_iso, vendor=fw_vendor, location=fw_loc)
             for iface in parsed_interfaces:
                 if not iface.get("is_admin_down"):
                     clear_alert_state(f"if_admin_down:{fw_id}:{iface['name']}")
@@ -1620,7 +1696,7 @@ class FirewallFleetMonitor:
                     if target_ind and target_ind not in seen_notified_targets:
                         seen_notified_targets.add(target_ind)
                         hit_time_iso = new_threat.get("log_time") or new_threat.get("time_str") or now_iso
-                        notify_threat_intercept(fw_id, appliance_hostname, host, new_threat, hit_time_iso)
+                        notify_threat_intercept(fw_id, appliance_hostname, host, new_threat, hit_time_iso, vendor=fw_vendor, location=fw_loc)
 
             if has_threat and matched_threats:
                 first_hit = matched_threats[0]
@@ -1649,17 +1725,20 @@ class FirewallFleetMonitor:
             else:
                 device_status_str = f"{mode_column_val} | {fw_version}"
 
-            existing_hits = self.live_data.get(fw_id, {}).get("quarantined_hits", 0)
-            existing_drops = self.live_data.get(fw_id, {}).get("recent_drops", [])
-            if 'real_drops' in locals() and real_drops:
-                seen_drops = set()
-                combined_drops = []
-                for dr in real_drops + existing_drops:
-                    dr_key = f"{dr.get('src_ip')}_{dr.get('dst_ip')}_{dr.get('dst_port')}_{dr.get('timestamp')}"
-                    if dr_key not in seen_drops:
-                        seen_drops.add(dr_key)
-                        combined_drops.append(dr)
-                existing_drops = combined_drops[:40]
+            # Keep only live drops from this poll plus syslog drops within the last 10 minutes (avoid unbounded sticky counts)
+            cutoff_10m = now_ts - 600
+            prev_drops = [
+                d for d in (self.live_data.get(fw_id, {}).get("recent_drops") or [])
+                if (int(d.get("timestamp") or 0) >= cutoff_10m)
+            ]
+            seen_drops = set()
+            combined_drops = []
+            for dr in (real_drops if 'real_drops' in locals() and real_drops else []) + prev_drops:
+                dr_key = f"{dr.get('src_ip')}_{dr.get('dst_ip')}_{dr.get('dst_port')}_{dr.get('timestamp')}"
+                if dr_key not in seen_drops:
+                    seen_drops.add(dr_key)
+                    combined_drops.append(dr)
+            existing_drops = combined_drops[:40]
 
             return {
                 "id": fw_id,
@@ -1680,8 +1759,8 @@ class FirewallFleetMonitor:
                 "cpu": cpu_pct,
                 "cpu_breakdown": {
                     "total": cpu_pct,
-                    "user": cpu_user if (cpu_user > 0 or cpu_system > 0) else round(cpu_pct * 0.7, 1),
-                    "system": cpu_system if (cpu_user > 0 or cpu_system > 0) else round(cpu_pct * 0.3, 1),
+                    "user": cpu_user if (cpu_user > 0 or cpu_system > 0) else None,
+                    "system": cpu_system if (cpu_user > 0 or cpu_system > 0) else None,
                     "idle": cpu_idle,
                     "cores": cpu_cores
                 },
@@ -1691,9 +1770,9 @@ class FirewallFleetMonitor:
                     "total_bytes": mem_total_bytes,
                     "used_bytes": mem_used_bytes,
                     "free_bytes": mem_free_bytes,
-                    "total_gb": round(mem_total_bytes / (1024**3), 2) if mem_total_bytes > 0 else 2.0,
-                    "used_gb": round(mem_used_bytes / (1024**3), 2) if mem_total_bytes > 0 else round(mem_pct * 0.02, 2),
-                    "free_gb": round(mem_free_bytes / (1024**3), 2) if mem_total_bytes > 0 else round((100 - mem_pct) * 0.02, 2),
+                    "total_gb": round(mem_total_bytes / (1024**3), 2) if mem_total_bytes > 0 else None,
+                    "used_gb": round(mem_used_bytes / (1024**3), 2) if mem_total_bytes > 0 else None,
+                    "free_gb": round(mem_free_bytes / (1024**3), 2) if mem_total_bytes > 0 else None,
                     "used_percent": mem_pct,
                     "free_percent": round(max(0.0, 100.0 - mem_pct), 1)
                 },
@@ -1719,7 +1798,7 @@ class FirewallFleetMonitor:
                 "uptime": uptime_str,
                 "status": overall_status,
                 "device_status": device_status_str,
-                "quarantined_hits": max(existing_hits, len(quarantine_items), len(matched_threats)),
+                "quarantined_hits": max(len(quarantine_items), len(matched_threats)),
                 "latency_ms": latency,
                 "error": None,
                 "last_polled_ts": now_ts,
@@ -1796,7 +1875,11 @@ class FirewallFleetMonitor:
                 err_summary = "Polling Exception"
 
             try:
-                notify_firewall_unreachable(fw_id, fw.get("name", host), host, clean_err, down_since_iso)
+                notify_firewall_unreachable(
+                    fw_id, fw.get("name", host), host, clean_err, down_since_iso,
+                    vendor=fw.get("vendor", "fortinet"),
+                    location=fw.get("location", "Datacenter"),
+                )
             except Exception:
                 pass
 
@@ -2238,15 +2321,34 @@ async def add_firewall(fw: FirewallConfig):
     fleet.firewall_configs = fws
 
     for entry in added_entries:
-        try:
-            notify_firewall_change("added", entry["name"], entry["host"], f"Onboarded firewall {entry['name']} ({entry['host']})")
-        except Exception:
-            pass
+        res = None
         try:
             res = fleet.poll_single_firewall(entry)
             fleet.live_data[entry["id"]] = res
             if first_res is None:
                 first_res = res
+        except Exception:
+            pass
+        try:
+            fw_disp_name = (res or {}).get("hostname") or entry["name"]
+            fw_serial = (res or {}).get("serial") or "N/A"
+            fw_ver = (res or {}).get("firmware") or "N/A"
+            fw_stat = (res or {}).get("status") or "Onboarded"
+            if_cnt = len((res or {}).get("interfaces") or [])
+            onboard_details = (
+                f"+ Onboarded Firewall '{fw_disp_name}' ({entry['host']}:{entry['port']}); "
+                f"+ Vendor: {entry['vendor']} | Location: {entry.get('location', 'Datacenter')} | Status: {fw_stat}; "
+                f"+ Firmware: {fw_ver} | Serial: {fw_serial} | Interfaces: {if_cnt}"
+            )
+            notify_firewall_change(
+                "added",
+                fw_disp_name,
+                entry["host"],
+                onboard_details,
+                fw_id=entry["id"],
+                vendor=entry.get("vendor", "fortinet"),
+                location=entry.get("location", "Datacenter"),
+            )
         except Exception:
             pass
 
@@ -2334,7 +2436,7 @@ async def test_firewall_connection(fw: FirewallConfig):
                     "success": False,
                     "status_code": 401,
                     "latency_ms": latency_ms,
-                    "message": f"HTTP 401 (Unauthorized): FortiGate at {host}:{port} was reached ({latency_ms}ms), but rejected this API Token. Verify token is active and monitor egress IP (115.98.158.153) is allowed in FortiGate 'Trusted Hosts'."
+                    "message": f"HTTP 401 (Unauthorized): FortiGate at {host}:{port} was reached ({latency_ms}ms), but rejected this API Token. Verify token is active and this monitor server's egress IP is allowed in FortiGate 'Trusted Hosts'."
                 }
             elif r.status_code == 403:
                 return {
@@ -2417,7 +2519,15 @@ async def update_firewall(fw_id: str, fw: FirewallConfig):
     save_firewalls(fws)
     fleet.firewall_configs = fws
     try:
-        notify_firewall_change("updated", updated_entry["name"] or "Firewall", updated_entry["host"], f"Configuration updated for {updated_entry['name']} ({updated_entry['host']}:{updated_entry['port']})")
+        notify_firewall_change(
+            "updated",
+            updated_entry["name"] or "Firewall",
+            updated_entry["host"],
+            f"Configuration updated for {updated_entry['name']} ({updated_entry['host']}:{updated_entry['port']}); Location: {updated_entry.get('location', 'Datacenter')}",
+            fw_id=fw_id,
+            vendor=updated_entry.get("vendor", "fortinet"),
+            location=updated_entry.get("location", "Datacenter"),
+        )
     except Exception:
         pass
     res = fleet.poll_single_firewall(updated_entry)
@@ -2554,12 +2664,21 @@ async def delete_firewall(fw_id: str):
         raise HTTPException(status_code=404, detail="Firewall not found")
     save_firewalls(filtered)
     fleet.firewall_configs = filtered
+    delete_firewall_interface_states(fw_id)
     if fw_id in fleet.live_data:
         del fleet.live_data[fw_id]
         save_cached_telemetry(fleet.live_data)
     if deleted_target:
         try:
-            notify_firewall_change("deleted", deleted_target.get("name", fw_id), deleted_target.get("host", ""), f"Removed firewall {deleted_target.get('name', fw_id)} ({deleted_target.get('host', '')}) from monitor fleet")
+            notify_firewall_change(
+                "deleted",
+                deleted_target.get("name", fw_id),
+                deleted_target.get("host", ""),
+                f"- Removed firewall {deleted_target.get('name', fw_id)} ({deleted_target.get('host', '')}) from monitor fleet",
+                fw_id=fw_id,
+                vendor=deleted_target.get("vendor", "fortinet"),
+                location=deleted_target.get("location", "Datacenter"),
+            )
         except Exception:
             pass
     return {"message": f"Firewall {fw_id} deleted successfully"}

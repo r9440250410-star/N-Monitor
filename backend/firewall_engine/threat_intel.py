@@ -300,12 +300,12 @@ class FastThreatMatcher:
         if "eventtime" in entry:
             try:
                 raw_ev = int(entry["eventtime"])
-                if raw_ev > 1_000_000_000_000_000:
+                if raw_ev > 1_000_000_000_000_000_000:
                     log_ts = int(raw_ev / 1_000_000_000)
-                elif raw_ev > 1_000_000_000_000:
+                elif raw_ev > 1_000_000_000_000_000:
                     log_ts = int(raw_ev / 1_000_000)
-                elif raw_ev > 1_000_000_000:
-                    log_ts = int(raw_ev / 1000)
+                elif raw_ev > 1_000_000_000_000:
+                    log_ts = int(raw_ev / 1_000)
                 else:
                     log_ts = raw_ev
             except Exception:
@@ -664,6 +664,61 @@ def record_interface_state(fw_id: str, fw_name: str, if_name: str, if_type: str,
                 """, (fw_id, fw_name, if_name, if_type, ip, status, is_admin_val, now_ts, now_ts, is_down_val))
     except Exception as e:
         print(f"[InterfaceTracker] Error recording state for {fw_id}:{if_name}: {e}")
+
+
+def prune_removed_interfaces(
+    fw_id: str,
+    present_names: Set[str],
+    check_system: bool = False,
+    check_ipsec: bool = False,
+    check_ssl: bool = False,
+) -> List[str]:
+    """
+    Removes stale interface/tunnel rows from SQLite interface_states once they
+    no longer exist on the live firewall so deleted tunnels/ports never remain
+    stuck as 'DOWN' / Critical alerts.
+    Returns list of pruned interface names.
+    """
+    removed: List[str] = []
+    if not (check_system or check_ipsec or check_ssl):
+        return removed
+    try:
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT interface_name, interface_type FROM interface_states WHERE firewall_id = ?",
+                (fw_id,),
+            ).fetchall()
+            for r in rows:
+                name = r["interface_name"]
+                itype = (r["interface_type"] or "").strip()
+                if name in present_names:
+                    continue
+                should_prune = (
+                    (itype == "IPsec VPN" and check_ipsec)
+                    or (itype == "SSL VPN" and check_ssl)
+                    or (itype not in ("IPsec VPN", "SSL VPN") and check_system)
+                )
+                if should_prune:
+                    conn.execute(
+                        "DELETE FROM interface_states WHERE firewall_id = ? AND interface_name = ?",
+                        (fw_id, name),
+                    )
+                    removed.append(name)
+            if removed:
+                print(f"[InterfaceTracker] Pruned removed interface/tunnel state(s) for {fw_id}: {removed}")
+    except Exception as e:
+        print(f"[InterfaceTracker] Error pruning interfaces for {fw_id}: {e}")
+    return removed
+
+
+def delete_firewall_interface_states(fw_id: str) -> None:
+    """Deletes all interface_states rows belonging to a deleted firewall."""
+    try:
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute("DELETE FROM interface_states WHERE firewall_id = ?", (fw_id,))
+    except Exception as e:
+        print(f"[InterfaceTracker] Error deleting interface states for {fw_id}: {e}")
 
 
 def get_down_interface_alerts(fw_id: str) -> List[Dict[str, Any]]:

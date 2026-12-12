@@ -140,6 +140,12 @@ OID_SYS_LOCATION = "1.3.6.1.2.1.1.6.0"
 OID_UCD_CPU_USER = "1.3.6.1.4.1.2021.11.9.0"
 OID_UCD_CPU_SYS = "1.3.6.1.4.1.2021.11.10.0"
 OID_UCD_CPU_IDLE = "1.3.6.1.4.1.2021.11.11.0"
+OID_UCD_CPU_RAW_USER = "1.3.6.1.4.1.2021.11.50.0"
+OID_UCD_CPU_RAW_NICE = "1.3.6.1.4.1.2021.11.51.0"
+OID_UCD_CPU_RAW_SYS = "1.3.6.1.4.1.2021.11.52.0"
+OID_UCD_CPU_RAW_IDLE = "1.3.6.1.4.1.2021.11.53.0"
+OID_UCD_CPU_RAW_WAIT = "1.3.6.1.4.1.2021.11.54.0"
+OID_UCD_CPU_RAW_SOFTIRQ = "1.3.6.1.4.1.2021.11.61.0"
 OID_UCD_LOAD_1 = "1.3.6.1.4.1.2021.10.1.3.1"
 OID_UCD_LOAD_5 = "1.3.6.1.4.1.2021.10.1.3.2"
 OID_UCD_LOAD_15 = "1.3.6.1.4.1.2021.10.1.3.3"
@@ -431,6 +437,66 @@ def _to_float(val: Any) -> Optional[float]:
         return None
 
 
+def _match_local_cloud_instance(host: str, sys_name: str = "") -> Dict[str, str]:
+    """Match an SNMP target locally against N-Monitor's cached AWS EC2 instances (no API calls)."""
+    h_l = str(host or "").strip().lower()
+    s_l = str(sys_name or "").strip().lower()
+    needles = {x for x in (h_l, s_l) if x and x != "-"}
+    if not needles:
+        return {}
+    aws_cache_path = os.path.join(BASE_DIR, "aws_compute_cache.json")
+    try:
+        if os.path.exists(aws_cache_path):
+            with open(aws_cache_path, "r", encoding="utf-8") as f:
+                data = json.load(f) or {}
+            for inst in data.get("instances") or []:
+                cands = {
+                    str(inst.get(k) or "").strip().lower()
+                    for k in ("instance_id", "private_ip", "public_ip", "private_dns_name", "public_dns_name")
+                }
+                cands.discard("")
+                cands.discard("-")
+                if needles & cands:
+                    return {
+                        "instance_id": str(inst.get("instance_id") or ""),
+                        "instance_name": str(inst.get("display_name") or ""),
+                        "region": str(inst.get("region") or ""),
+                        "availability_zone": str(inst.get("availability_zone") or ""),
+                        "os_name": str(inst.get("platform_details") or ""),
+                        "account_id": str(inst.get("account_id") or ""),
+                        "account_name": str(inst.get("account_label") or ""),
+                    }
+    except Exception:
+        pass
+    return {}
+
+
+def _calc_raw_cpu_pct(prev_raw: Dict[str, Any], cur_raw: Dict[str, int]) -> Optional[Tuple[float, Optional[float], Optional[float]]]:
+    """Compute real interval CPU% from Net-SNMP ssCpuRaw* tick counter deltas."""
+    if not prev_raw or not cur_raw or "idle" not in cur_raw or "idle" not in prev_raw:
+        return None
+    keys = ("user", "nice", "sys", "idle", "wait", "softirq")
+    deltas: Dict[str, int] = {}
+    for k in keys:
+        cur_v = cur_raw.get(k)
+        prev_v = prev_raw.get(k)
+        if cur_v is not None and prev_v is not None:
+            d = int(cur_v) - int(prev_v)
+            if d < 0:
+                d = (2 ** 32) + d if int(prev_v) < 2 ** 32 else 0
+            deltas[k] = max(0, d)
+        else:
+            deltas[k] = 0
+    total = sum(deltas.values())
+    if total <= 0:
+        return None
+    used = total - deltas["idle"]
+    cpu_pct = round(max(0.0, min(100.0, (used / total) * 100.0)), 1)
+    user_pct = round(((deltas["user"] + deltas["nice"]) / total) * 100.0, 1)
+    sys_pct = round(((deltas["sys"] + deltas["softirq"]) / total) * 100.0, 1)
+    return (cpu_pct, user_pct, sys_pct)
+
+
 def _to_str(val: Any) -> str:
     s = str(val) if val is not None else ""
     if "No Such" in s:
@@ -547,6 +613,107 @@ async def poll_single_snmp_target(
     global_cfg: Optional[Dict[str, Any]] = None,
     is_probe: bool = False,
 ) -> Dict[str, Any]:
+    """Poll or probe an SNMP endpoint bounded by its configured timeout (30s recommended, or 60s)."""
+    timeout_sec = max(5, min(120, int(target.get("request_timeout_sec") or 30)))
+    try:
+        return await asyncio.wait_for(
+            _poll_single_snmp_target_impl(
+                target,
+                prev_entry=prev_entry,
+                global_cfg=global_cfg,
+                is_probe=is_probe,
+                timeout_sec=timeout_sec,
+            ),
+            timeout=float(timeout_sec),
+        )
+    except asyncio.TimeoutError:
+        prev = prev_entry or {}
+        t_id = target.get("id") or "test"
+        host = (target.get("host") or "").strip()
+        port = int(target.get("port") or 161)
+        now_ts = int(time.time())
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        env_role = str(target.get("role") or "Production")
+        msg = (
+            f"SNMP authentication / polling timed out after {timeout_sec}s for {host}:{port}. "
+            f"Verify UDP port {port} firewall/reachability and credentials, or try a 60s timeout."
+        )
+        new_events = list(prev.get("events") or [])
+        if prev.get("status") != "Down":
+            new_events.insert(0, {
+                "timestamp": now_ts,
+                "time_iso": now_iso,
+                "type": "UNREACHABLE",
+                "subject": target.get("name") or host,
+                "detail": msg,
+            })
+        if not is_probe:
+            record_monitoring_event(
+                category="SNMP",
+                resource_type="SNMP Host",
+                resource_id=t_id,
+                resource_name=target.get("name") or host,
+                action="DOWN",
+                severity="critical",
+                summary=f"SNMP Host '{target.get('name') or host}' timed out ({timeout_sec}s)",
+                details=msg,
+                source="snmp_poll",
+                ts=now_ts,
+                environment=env_role,
+            )
+        return {
+            "id": t_id,
+            "name": target.get("name") or host,
+            "sys_name": prev.get("sys_name") or target.get("name") or host,
+            "sys_descr": prev.get("sys_descr") or "",
+            "host": host,
+            "port": port,
+            "os_type": target.get("os_type", "Linux"),
+            "snmp_version": target.get("snmp_version", "v2c"),
+            "role": env_role,
+            "enabled": bool(target.get("enabled", True)),
+            "status": "Down",
+            "status_summary": f"SNMP Request Timed Out ({timeout_sec}s)",
+            "error": msg,
+            "timeout_error": True,
+            "uptime": prev.get("uptime") or "N/A",
+            "uptime_ticks": prev.get("uptime_ticks") or 0,
+            "last_reboot_iso": prev.get("last_reboot_iso") or "-",
+            "last_reboot_reason": prev.get("last_reboot_reason") or "",
+            "last_down_reason": msg,
+            "last_down_iso": now_iso,
+            "cpu_percent": 0.0,
+            "memory_percent": 0.0,
+            "memory_used_gb": 0.0,
+            "memory_total_gb": 0.0,
+            "sessions_established": 0,
+            "disks": [],
+            "block_devices": [],
+            "service_checks": prev.get("service_checks") or [],
+            "port_checks": prev.get("port_checks") or [],
+            "discovered_ports": [],
+            "top_processes": [],
+            "total_processes": 0,
+            "interfaces": [],
+            "cpu_time_series": prev.get("cpu_time_series") or [],
+            "mem_time_series": prev.get("mem_time_series") or [],
+            "session_time_series": prev.get("session_time_series") or [],
+            "service_pid_map": prev.get("service_pid_map") or {},
+            "service_state_map": prev.get("service_state_map") or {},
+            "if_counters": prev.get("if_counters") or {},
+            "events": new_events[:60],
+            "last_polled_ts": now_ts,
+            "last_polled_iso": now_iso,
+        }
+
+
+async def _poll_single_snmp_target_impl(
+    target: Dict[str, Any],
+    prev_entry: Optional[Dict[str, Any]] = None,
+    global_cfg: Optional[Dict[str, Any]] = None,
+    is_probe: bool = False,
+    timeout_sec: int = 30,
+) -> Dict[str, Any]:
     gcfg = global_cfg or load_snmp_config()
     prev = prev_entry or {}
     t_id = target.get("id") or "test"
@@ -578,7 +745,8 @@ async def poll_single_snmp_target(
     engine = SnmpEngine()
     auth_data = _build_auth_data(target)
     try:
-        transport = await UdpTransportTarget.create((host, port), timeout=2.5, retries=1)
+        pkt_timeout = 4.0 if timeout_sec >= 60 else 3.0
+        transport = await UdpTransportTarget.create((host, port), timeout=pkt_timeout, retries=1)
         # 1. Core System + UCD Scalars + TCP Established
         err_ind, err_stat, _err_idx, sys_vbs = await get_cmd(
             engine,
@@ -594,6 +762,12 @@ async def poll_single_snmp_target(
             ObjectType(ObjectIdentity(OID_UCD_CPU_IDLE)),
             ObjectType(ObjectIdentity(OID_UCD_CPU_USER)),
             ObjectType(ObjectIdentity(OID_UCD_CPU_SYS)),
+            ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_USER)),
+            ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_NICE)),
+            ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_SYS)),
+            ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_IDLE)),
+            ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_WAIT)),
+            ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_SOFTIRQ)),
             ObjectType(ObjectIdentity(OID_UCD_LOAD_1)),
             ObjectType(ObjectIdentity(OID_UCD_LOAD_5)),
             ObjectType(ObjectIdentity(OID_UCD_LOAD_15)),
@@ -730,17 +904,68 @@ async def poll_single_snmp_target(
         ucd_idle = _to_float(scalars.get(OID_UCD_CPU_IDLE))
         ucd_user = _to_float(scalars.get(OID_UCD_CPU_USER))
         ucd_sys = _to_float(scalars.get(OID_UCD_CPU_SYS))
+        cur_raw_cpu: Dict[str, int] = {}
+        for rk, roid in (
+            ("user", OID_UCD_CPU_RAW_USER),
+            ("nice", OID_UCD_CPU_RAW_NICE),
+            ("sys", OID_UCD_CPU_RAW_SYS),
+            ("idle", OID_UCD_CPU_RAW_IDLE),
+            ("wait", OID_UCD_CPU_RAW_WAIT),
+            ("softirq", OID_UCD_CPU_RAW_SOFTIRQ),
+        ):
+            rv = _to_int(scalars.get(roid))
+            if rv is not None:
+                cur_raw_cpu[rk] = rv
+
+        fg_cpu = _to_float(fg_scalars.get(OID_FG_CPU))
+        # If first poll / probe has raw counters but no previous snapshot, sample a brief 0.35s delta
+        raw_cpu_calc = _calc_raw_cpu_pct(prev.get("cpu_raw_counters") or {}, cur_raw_cpu)
+        if raw_cpu_calc is None and "idle" in cur_raw_cpu and fg_cpu is None:
+            try:
+                await asyncio.sleep(0.35)
+                r_ei, r_es, _ri, r_vbs = await get_cmd(
+                    engine, auth_data, transport, ContextData(),
+                    ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_USER)),
+                    ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_NICE)),
+                    ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_SYS)),
+                    ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_IDLE)),
+                    ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_WAIT)),
+                    ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_SOFTIRQ)),
+                )
+                if not r_ei and not r_es:
+                    r_sc = {str(vb[0]): vb[1] for vb in r_vbs}
+                    cur_raw_2: Dict[str, int] = {}
+                    for rk, roid in (
+                        ("user", OID_UCD_CPU_RAW_USER),
+                        ("nice", OID_UCD_CPU_RAW_NICE),
+                        ("sys", OID_UCD_CPU_RAW_SYS),
+                        ("idle", OID_UCD_CPU_RAW_IDLE),
+                        ("wait", OID_UCD_CPU_RAW_WAIT),
+                        ("softirq", OID_UCD_CPU_RAW_SOFTIRQ),
+                    ):
+                        rv2 = _to_int(r_sc.get(roid))
+                        if rv2 is not None:
+                            cur_raw_2[rk] = rv2
+                    raw_cpu_calc = _calc_raw_cpu_pct(cur_raw_cpu, cur_raw_2)
+                    if cur_raw_2:
+                        cur_raw_cpu = cur_raw_2
+            except Exception:
+                pass
+
         load_1m = _to_float(scalars.get(OID_UCD_LOAD_1))
         load_5m = _to_float(scalars.get(OID_UCD_LOAD_5))
         load_15m = _to_float(scalars.get(OID_UCD_LOAD_15))
-        fg_cpu = _to_float(fg_scalars.get(OID_FG_CPU))
 
         if fg_cpu is not None:
             cpu_pct = round(fg_cpu, 1)
-        elif ucd_idle is not None and 0.0 <= ucd_idle <= 100.0:
-            cpu_pct = round(100.0 - ucd_idle, 1)
+        elif raw_cpu_calc is not None:
+            cpu_pct, r_u, r_s = raw_cpu_calc
+            ucd_user = r_u
+            ucd_sys = r_s
         elif core_loads:
             cpu_pct = round(sum(core_loads) / len(core_loads), 1)
+        elif ucd_idle is not None and 0.0 < ucd_idle <= 100.0:
+            cpu_pct = round(100.0 - ucd_idle, 1)
         else:
             cpu_pct = 0.0
 
@@ -1050,6 +1275,24 @@ async def poll_single_snmp_target(
         service_checks: List[Dict[str, Any]] = []
         new_events: List[Dict[str, Any]] = list(prev.get("events") or [])
 
+        cloud_match = _match_local_cloud_instance(host, sys_name)
+        disp_host_name = cloud_match.get("instance_name") or target.get("name") or sys_name or host
+        cloud_inst_id = cloud_match.get("instance_id") or ""
+        cloud_region = cloud_match.get("region") or ""
+        cloud_az = cloud_match.get("availability_zone") or ""
+        cloud_os = cloud_match.get("os_name") or str(target.get("os_type") or "Linux")
+        cloud_acct_id = cloud_match.get("account_id") or ""
+        cloud_acct_name = cloud_match.get("account_name") or ""
+        snmp_meta = {
+            "raw_resource_id": cloud_inst_id or host,
+            "account_id": cloud_acct_id,
+            "account_name": cloud_acct_name,
+            "region": cloud_region,
+            "availability_zone": cloud_az,
+            "host": host,
+            "os_name": cloud_os,
+        }
+
         def _record_event(ev_type: str, target_label: str, detail: str):
             new_events.insert(0, {
                 "timestamp": now_ts,
@@ -1059,20 +1302,29 @@ async def poll_single_snmp_target(
                 "detail": detail,
             })
             if not is_probe:
-                rtype = "SNMP Port" if "Port " in str(target_label) else ("SNMP Host" if target_label == sys_name else "SNMP Service")
+                is_host_ev = target_label in (sys_name, disp_host_name, host, "Host")
+                rtype = "SNMP Port" if "Port " in str(target_label) else ("SNMP Host" if is_host_ev else "SNMP Service")
                 sev = "critical" if ev_type in ("STOPPED", "HUNG", "UNREACHABLE", "HIGH_CPU", "HIGH_MEM", "DOWN") else ("warning" if ev_type in ("RESTARTED", "HIGH_SESSION") else "info")
+                rname_clean = disp_host_name if is_host_ev else f"{disp_host_name} ({target_label})"
+                act_pretty = ev_type.replace("_", " ").title()
+                sum_clean = (
+                    f"{disp_host_name} ({host}): {act_pretty}"
+                    if is_host_ev
+                    else f"{target_label} on {disp_host_name} ({host}): {act_pretty}"
+                )
                 record_monitoring_event(
                     category="SNMP",
                     resource_type=rtype,
                     resource_id=f"{t_id}:{target_label}",
-                    resource_name=f"{target.get('name') or sys_name} · {target_label}",
+                    resource_name=rname_clean,
                     action=ev_type,
                     severity=sev,
-                    summary=f"{target.get('name') or sys_name}: {target_label} {ev_type.lower()}",
+                    summary=sum_clean,
                     details=detail,
                     source="snmp_poll",
                     ts=now_ts,
                     environment=env_role,
+                    meta=snmp_meta,
                 )
 
         last_reboot_ts = now_ts - int(uptime_ticks // 100) if uptime_ticks > 0 else 0
@@ -1081,7 +1333,10 @@ async def poll_single_snmp_target(
         last_down_reason = prev.get("last_down_reason") or ""
         last_down_iso = prev.get("last_down_iso") or ""
 
-        # Host Reboot / Restart Detection
+        # Host Reboot / Restart / Recovery Detection
+        if prev.get("status") == "Down":
+            _record_event("RECOVERED", disp_host_name, f"Host '{disp_host_name}' ({host}) recovered and is back online")
+
         prev_ticks = _to_int(prev.get("uptime_ticks")) or 0
         host_restarted = False
         if prev_ticks > 0 and uptime_ticks < prev_ticks:
@@ -1284,12 +1539,18 @@ async def poll_single_snmp_target(
 
         return {
             "id": t_id,
-            "name": target.get("name") or sys_name,
+            "name": disp_host_name,
             "sys_name": sys_name,
             "sys_descr": sys_descr,
             "sys_location": sys_location,
             "host": host,
             "port": port,
+            "instance_id": cloud_inst_id,
+            "region": cloud_region,
+            "availability_zone": cloud_az,
+            "os_info": cloud_os,
+            "account_name": cloud_acct_name,
+            "account_id": cloud_acct_id,
             "os_type": target.get("os_type", "Linux"),
             "snmp_version": target.get("snmp_version", "v2c"),
             "role": target.get("role", "Production"),
@@ -1308,6 +1569,7 @@ async def poll_single_snmp_target(
             "cpu_cores": len(core_loads),
             "cpu_user": ucd_user,
             "cpu_sys": ucd_sys,
+            "cpu_raw_counters": cur_raw_cpu,
             "load_avg": {"m1": load_1m, "m5": load_5m, "m15": load_15m},
             "memory_percent": mem_pct,
             "memory_used_gb": mem_used_gb,
@@ -1337,13 +1599,16 @@ async def poll_single_snmp_target(
         }
 
     except Exception as exc:
+        cloud_err = _match_local_cloud_instance(host, target.get("name") or "")
+        err_disp_name = cloud_err.get("instance_name") or target.get("name") or host
+        err_inst_id = cloud_err.get("instance_id") or ""
         new_events = list(prev.get("events") or [])
         if prev.get("status") != "Down":
             new_events.insert(0, {
                 "timestamp": now_ts,
                 "time_iso": now_iso,
                 "type": "UNREACHABLE",
-                "subject": target.get("name") or host,
+                "subject": err_disp_name,
                 "detail": str(exc),
             })
         if not is_probe:
@@ -1351,14 +1616,23 @@ async def poll_single_snmp_target(
                 category="SNMP",
                 resource_type="SNMP Host",
                 resource_id=t_id,
-                resource_name=target.get("name") or host,
+                resource_name=err_disp_name,
                 action="DOWN",
                 severity="critical",
-                summary=f"SNMP Host '{target.get('name') or host}' unreachable",
+                summary=f"{err_disp_name} ({host}): Unreachable / Down",
                 details=str(exc),
                 source="snmp_poll",
                 ts=now_ts,
                 environment=env_role,
+                meta={
+                    "raw_resource_id": err_inst_id or host,
+                    "account_id": cloud_err.get("account_id") or "",
+                    "account_name": cloud_err.get("account_name") or "",
+                    "region": cloud_err.get("region") or "",
+                    "availability_zone": cloud_err.get("availability_zone") or "",
+                    "host": host,
+                    "os_name": cloud_err.get("os_name") or str(target.get("os_type") or "Linux"),
+                },
             )
         return {
             "id": t_id,
@@ -1507,12 +1781,20 @@ def get_snmp_dashboard_payload(window_seconds: int = 86400) -> Dict[str, Any]:
                 if isinstance(live.get(ts_key), list):
                     live[ts_key] = [pt for pt in live[ts_key] if int(pt.get("ts") or 0) >= cutoff]
         svcs, ports = _effective_services_and_ports(t, gcfg)
+        cm = _match_local_cloud_instance(t.get("host", ""), live.get("sys_name") or t.get("name") or "")
+        disp_name = cm.get("instance_name") or live.get("name") or live.get("sys_name") or t.get("name") or t.get("host")
         entry = {
             **live,
             "id": t["id"],
-            "name": live.get("sys_name") or t.get("name") or t.get("host"),
+            "name": disp_name,
             "host": t.get("host", ""),
             "port": t.get("port", 161),
+            "instance_id": cm.get("instance_id") or live.get("instance_id") or "",
+            "region": cm.get("region") or live.get("region") or "",
+            "availability_zone": cm.get("availability_zone") or live.get("availability_zone") or "",
+            "os_info": cm.get("os_name") or live.get("os_info") or t.get("os_type", "Linux"),
+            "account_name": cm.get("account_name") or live.get("account_name") or "",
+            "account_id": cm.get("account_id") or live.get("account_id") or "",
             "os_type": t.get("os_type", "Linux"),
             "snmp_version": t.get("snmp_version", "v2c"),
             "community": "***" if t.get("community") else "",
@@ -1599,6 +1881,7 @@ class SnmpTargetPayload(BaseModel):
     use_global_defaults: bool = True
     required_services: List[str] = []
     required_ports: List[int] = []
+    request_timeout_sec: int = 30
     enabled: bool = True
 
 
@@ -1651,7 +1934,8 @@ def api_toggle_snmp_port_monitor(target_id: str, port: int):
 async def api_test_snmp_target(payload: SnmpTargetPayload):
     res = await poll_single_snmp_target(payload.model_dump(), prev_entry=None, is_probe=True)
     if res.get("status") == "Down":
-        raise HTTPException(status_code=502, detail=res.get("error") or "SNMP endpoint unreachable")
+        code = 504 if res.get("timeout_error") else 502
+        raise HTTPException(status_code=code, detail=res.get("error") or "SNMP endpoint unreachable")
     return res
 
 
@@ -1672,11 +1956,36 @@ async def api_create_snmp_target(payload: SnmpTargetPayload):
     save_snmp_targets(targets)
 
     live = await poll_single_snmp_target(rec, prev_entry=None)
-    if live.get("sys_name"):
+    cm = _match_local_cloud_instance(host, live.get("sys_name") or "")
+    if cm.get("instance_name"):
+        rec["name"] = cm["instance_name"]
+        save_snmp_targets(targets)
+    elif live.get("sys_name"):
         rec["name"] = live["sys_name"]
         save_snmp_targets(targets)
     snmp_live_cache[rec["id"]] = live
     save_snmp_cache(snmp_live_cache)
+    record_monitoring_event(
+        category="SNMP",
+        resource_type="SNMP Host",
+        resource_id=rec["id"],
+        resource_name=rec.get("name") or host,
+        action="CREATED",
+        severity="info",
+        summary=f"{rec.get('name') or host} ({host}): Added to SNMP Monitoring",
+        details=f"Host {host}:{rec.get('port', 161)} added via N-Monitor UI",
+        source="snmp_target_create",
+        environment=str(rec.get("role") or "Production"),
+        meta={
+            "raw_resource_id": cm.get("instance_id") or host,
+            "account_id": cm.get("account_id") or "",
+            "account_name": cm.get("account_name") or "",
+            "region": cm.get("region") or "",
+            "availability_zone": cm.get("availability_zone") or "",
+            "host": host,
+            "os_name": cm.get("os_name") or str(rec.get("os_type") or "Linux"),
+        },
+    )
     return live
 
 
@@ -1701,6 +2010,30 @@ async def api_update_snmp_target(target_id: str, payload: SnmpTargetPayload):
             live = await poll_single_snmp_target(upd, prev_entry=snmp_live_cache.get(target_id))
             snmp_live_cache[target_id] = live
             save_snmp_cache(snmp_live_cache)
+            cm_u = _match_local_cloud_instance(upd.get("host", ""), live.get("sys_name") or upd.get("name") or "")
+            u_name = cm_u.get("instance_name") or upd.get("name") or upd.get("host")
+            u_host = str(upd.get("host") or "-")
+            record_monitoring_event(
+                category="SNMP",
+                resource_type="SNMP Host",
+                resource_id=target_id,
+                resource_name=u_name,
+                action="MODIFIED",
+                severity="info",
+                summary=f"{u_name} ({u_host}): SNMP Endpoint Modified via UI",
+                details=f"Host {u_host}:{upd.get('port', 161)} settings updated via N-Monitor UI",
+                source="snmp_target_update",
+                environment=str(upd.get("role") or "Production"),
+                meta={
+                    "raw_resource_id": cm_u.get("instance_id") or u_host,
+                    "account_id": cm_u.get("account_id") or "",
+                    "account_name": cm_u.get("account_name") or "",
+                    "region": cm_u.get("region") or "",
+                    "availability_zone": cm_u.get("availability_zone") or "",
+                    "host": u_host,
+                    "os_name": cm_u.get("os_name") or str(upd.get("os_type") or "Linux"),
+                },
+            )
             return live
     raise HTTPException(status_code=404, detail="SNMP target not found.")
 
@@ -1716,7 +2049,9 @@ def api_delete_snmp_target(target_id: str):
     snmp_live_cache.pop(target_id, None)
     save_snmp_cache(snmp_live_cache)
     if removed:
-        r_name = str(removed.get("name") or removed.get("host") or target_id)
+        cm_del = _match_local_cloud_instance(removed.get("host", ""), removed.get("name") or "")
+        r_name = cm_del.get("instance_name") or str(removed.get("name") or removed.get("host") or target_id)
+        r_host = str(removed.get("host") or "-")
         record_monitoring_event(
             category="SNMP",
             resource_type="SNMP Host",
@@ -1724,10 +2059,19 @@ def api_delete_snmp_target(target_id: str):
             resource_name=r_name,
             action="REMOVED",
             severity="warning",
-            summary=f"SNMP Host '{r_name}' removed from N-Monitor",
-            details=f"Host {removed.get('host', '-')}:{removed.get('port', 161)} deleted from SNMP monitoring",
+            summary=f"{r_name} ({r_host}): Removed from SNMP Monitoring",
+            details=f"Host {r_host}:{removed.get('port', 161)} deleted from SNMP monitoring",
             source="snmp_target_delete",
             environment=str(removed.get("role") or "Production"),
+            meta={
+                "raw_resource_id": cm_del.get("instance_id") or r_host,
+                "account_id": cm_del.get("account_id") or "",
+                "account_name": cm_del.get("account_name") or "",
+                "region": cm_del.get("region") or "",
+                "availability_zone": cm_del.get("availability_zone") or "",
+                "host": r_host,
+                "os_name": cm_del.get("os_name") or str(removed.get("os_type") or "Linux"),
+            },
         )
     return {"deleted": True, "id": target_id}
 

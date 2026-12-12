@@ -119,7 +119,7 @@ def compile_fleet_checklist(firewalls_data: List[Dict[str, Any]]) -> Dict[str, A
         mode = fw.get("mode") or fw.get("ha_mode") or "Standalone"
         uptime = fw.get("uptime") or "N/A"
         latency = fw.get("ping_latency") or (f"{fw.get('latency_ms')} ms RTT" if fw.get("latency_ms") else "N/A")
-        license_status = fw.get("license") or "Valid"
+        license_status = fw.get("license") or "Unknown"
         vdom = fw.get("vdom") or "root"
         ha_status = fw.get("ha_status") or ("Standalone" if "standalone" in mode.lower() else "In-Sync")
 
@@ -178,7 +178,7 @@ def compile_fleet_checklist(firewalls_data: List[Dict[str, Any]]) -> Dict[str, A
 
         trusted_hosts_list = fw.get("trusted_hosts") or sec_audit.get("trusted_hosts") or []
         trusted_hosts_str = ", ".join(trusted_hosts_list) if trusted_hosts_list else "None Configured"
-        local_admins = fw.get("local_admins") or sec_audit.get("local_admins") or ["admin"]
+        local_admins = fw.get("local_admins") or sec_audit.get("local_admins") or []
         remote_admins = fw.get("remote_admins") or sec_audit.get("remote_admins") or []
         api_users = fw.get("api_users") or sec_audit.get("api_users") or []
         quarantined_ips = fw.get("quarantined_ips") or []
@@ -522,7 +522,11 @@ def _build_dashboard_sheet_xml(checklist_data: Dict[str, Any], tier_counts: Dict
     out.append('      <c r="A22" t="inlineStr" s="10"><is><t>Fleet Aggregates</t></is></c>')
     out.append(f'      <c r="B22" t="inlineStr" s="13"><is><t>Avg: {avg_cpu}% | Peak: {peak_cpu}%</t></is></c>')
     out.append(f'      <c r="C22" t="inlineStr" s="14"><is><t>Avg: {avg_ram}% | Peak: {peak_ram}%</t></is></c>')
-    out.append(f'      <c r="D22" t="inlineStr" s="10"><is><t>{summary["total_active_sessions"]} Active Sessions ({avg_sess_rate}/s flow rate) - Operational SLA Normal</t></is></c>')
+    fleet_sla_label = (
+        f"{critical_count + down_count} Critical/Down" if (critical_count + down_count) > 0
+        else (f"{warning_count} Warning" if warning_count > 0 else "Healthy")
+    )
+    out.append(f'      <c r="D22" t="inlineStr" s="10"><is><t>{summary["total_active_sessions"]} Active Sessions ({avg_sess_rate}/s flow rate) - Fleet Status: {escape(fleet_sla_label)}</t></is></c>')
     out.append('    </row>')
 
     # Rows 23-25: 3 Resource Capacity Notes

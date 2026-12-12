@@ -44,16 +44,34 @@ const AWS_REGIONS_LIST = [
 let activeCloudProvider = sessionStorage.getItem("nmon_cloud_provider") || "OCI";
 let activeAwsNetTab = sessionStorage.getItem("nmon_aws_net_tab") || "vpcs";
 let activeAwsCompTab = sessionStorage.getItem("nmon_aws_comp_tab") || "instances";
+if (activeAwsCompTab === "launch_templates") activeAwsCompTab = "launch_configurations";
+let activeAwsStorageTab = sessionStorage.getItem("nmon_aws_storage_tab") || "volumes";
+let activeAwsLbTab = sessionStorage.getItem("nmon_aws_lb_tab") || "load_balancers";
 
 const AWS_COMPUTE_TABS = [
-  { id: "instances", label: "EC2 Instances" },
+  { id: "instances", label: "Instances" },
+  { id: "reserved_instances", label: "Reserved Instances" },
+  { id: "amis", label: "AMIs" },
+  { id: "elastic_ips", label: "Elastic IPs" },
+  { id: "network_interfaces", label: "Network Interfaces" },
+  { id: "launch_configurations", label: "Launch Configurations" },
+  { id: "auto_scaling_groups", label: "Auto Scaling Groups" },
   { id: "maintenance_events", label: "Scheduled Events" },
   { id: "dedicated_hosts", label: "Dedicated Hosts" },
-  { id: "launch_templates", label: "Launch Templates" },
-  { id: "auto_scaling_groups", label: "Auto Scaling Groups" },
   { id: "placement_groups", label: "Placement Groups" },
-  { id: "capacity_reservations", label: "Capacity Reservations" },
-  { id: "amis", label: "AMIs & Key Pairs" }
+  { id: "capacity_reservations", label: "Capacity Reservations" }
+];
+
+const AWS_STORAGE_TABS = [
+  { id: "volumes", label: "Volumes" },
+  { id: "snapshots", label: "Snapshots" },
+  { id: "lifecycle_policies", label: "Lifecycle Manager" }
+];
+
+const AWS_LB_TABS = [
+  { id: "load_balancers", label: "Load Balancers" },
+  { id: "target_groups", label: "Target Groups" },
+  { id: "trust_stores", label: "Trust Stores" }
 ];
 
 let awsAccounts = [];
@@ -89,19 +107,24 @@ let awsVpcInnerTab = {};
 
 let awsComputeData = {
   summary: {
-    instances: 0, instances_running: 0, maintenance_events: 0,
-    dedicated_hosts: 0, launch_templates: 0, auto_scaling_groups: 0,
-    placement_groups: 0, capacity_reservations: 0, amis: 0, key_pairs: 0
+    instances: 0, instances_running: 0, reserved_instances: 0, amis: 0,
+    elastic_ips: 0, network_interfaces: 0, launch_configurations: 0, launch_templates: 0,
+    auto_scaling_groups: 0, maintenance_events: 0, dedicated_hosts: 0,
+    placement_groups: 0, capacity_reservations: 0, key_pairs: 0
   },
   sync_info: { last_sync_at: null, next_sync_at: null, sync_interval_minutes: 60, last_error: "", account_results: [] },
   instances: [],
-  maintenance_events: [],
-  dedicated_hosts: [],
+  reserved_instances: [],
+  amis: [],
+  elastic_ips: [],
+  network_interfaces: [],
+  launch_configurations: [],
   launch_templates: [],
   auto_scaling_groups: [],
+  maintenance_events: [],
+  dedicated_hosts: [],
   placement_groups: [],
   capacity_reservations: [],
-  amis: [],
   key_pairs: []
 };
 let awsCompAccountFilter = "ALL";
@@ -112,6 +135,31 @@ let awsCompSearchFilter = "";
 let awsCompIsSyncing = false;
 let expandedAwsCompItems = new Set();
 let awsCompInnerTab = {};
+
+let awsStorageData = {
+  summary: { volumes: 0, volumes_total_gb: 0, snapshots: 0, lifecycle_policies: 0 },
+  sync_info: { last_sync_at: null, next_sync_at: null, sync_interval_minutes: 60, last_error: "", account_results: [] },
+  volumes: [],
+  snapshots: [],
+  lifecycle_policies: []
+};
+let awsStorageAccountFilter = "ALL";
+let awsStorageRegionFilter = "ALL";
+let awsStorageSearchFilter = "";
+let awsStorageIsSyncing = false;
+
+let awsLbData = {
+  summary: { load_balancers: 0, target_groups: 0, trust_stores: 0, healthy_targets: 0, unhealthy_targets: 0 },
+  sync_info: { last_sync_at: null, next_sync_at: null, sync_interval_minutes: 60, last_error: "", account_results: [] },
+  load_balancers: [],
+  target_groups: [],
+  trust_stores: []
+};
+let awsLbAccountFilter = "ALL";
+let awsLbRegionFilter = "ALL";
+let awsLbSearchFilter = "";
+let awsLbIsSyncing = false;
+let expandedAwsLbItems = new Set();
 
 function updateCloudProviderChrome() {
   const ociCard = document.getElementById("oracleCloudCard");
@@ -186,6 +234,19 @@ async function fetchAwsAccounts(shouldRender = true) {
     const res = await fetch(`${API_BASE}/aws/accounts`);
     if (!res.ok) throw new Error(`API returned status ${res.status}`);
     awsAccounts = await res.json();
+    const validIds = new Set((awsAccounts || []).map(a => a.id));
+    if (awsAccountFilter !== "ALL" && !validIds.has(awsAccountFilter)) {
+      awsAccountFilter = "ALL"; awsRegionFilter = "ALL"; awsVpcFilter = "ALL";
+    }
+    if (awsCompAccountFilter !== "ALL" && !validIds.has(awsCompAccountFilter)) {
+      awsCompAccountFilter = "ALL"; awsCompRegionFilter = "ALL"; awsCompVpcFilter = "ALL";
+    }
+    if (awsStorageAccountFilter !== "ALL" && !validIds.has(awsStorageAccountFilter)) {
+      awsStorageAccountFilter = "ALL"; awsStorageRegionFilter = "ALL";
+    }
+    if (awsLbAccountFilter !== "ALL" && !validIds.has(awsLbAccountFilter)) {
+      awsLbAccountFilter = "ALL"; awsLbRegionFilter = "ALL";
+    }
   } catch (err) {
     awsApiError = `Failed to load AWS accounts from ${API_BASE}/aws/accounts.`;
   }
@@ -239,7 +300,7 @@ async function fetchAwsComputeData(shouldRender = true) {
   }
   if (shouldRender && activeCloudProvider === "AWS") {
     if (currentPage === "Instances") {
-      const mainEl = document.getElementById("mainContent");
+      const mainEl = document.querySelector(".main-container") || document.getElementById("mainContent");
       const prevScroll = mainEl ? mainEl.scrollTop : 0;
       const bodyEl = document.getElementById("awsCompTabBody");
       if (bodyEl && document.activeElement?.id !== "awsCompSearchBox") {
@@ -247,11 +308,32 @@ async function fetchAwsComputeData(shouldRender = true) {
       } else if (!bodyEl) {
         renderPage(false);
       }
-      if (mainEl) mainEl.scrollTop = prevScroll;
+      if (mainEl) {
+        const prevBehav = mainEl.style.scrollBehavior;
+        mainEl.style.scrollBehavior = "auto";
+        mainEl.scrollTop = prevScroll;
+        mainEl.style.scrollBehavior = prevBehav;
+      }
     } else if (currentPage === "Dashboard") {
       renderPage(false);
     }
   }
+}
+
+if (!window._awsCompLiveTimer) {
+  window._awsCompLiveTimer = setInterval(() => {
+    if (
+      typeof activeCloudProvider !== "undefined" &&
+      activeCloudProvider === "AWS" &&
+      typeof currentPage !== "undefined" &&
+      currentPage === "Instances" &&
+      !awsCompIsSyncing &&
+      !document.hidden &&
+      document.activeElement?.tagName !== "INPUT"
+    ) {
+      fetchAwsComputeData(true);
+    }
+  }, 30000);
 }
 
 async function syncAwsComputeNow() {
@@ -275,8 +357,98 @@ async function syncAwsComputeNow() {
   }
 }
 
+async function fetchAwsStorageData(shouldRender = true) {
+  try {
+    const res = await fetch(`${API_BASE}/aws/storage`);
+    if (res.ok) awsStorageData = await res.json();
+  } catch (err) {
+    // Handled cleanly in UI banner
+  }
+  if (shouldRender && activeCloudProvider === "AWS" && (currentPage === "Storage" || currentPage === "Dashboard")) {
+    renderPage(false);
+  }
+}
+
+async function syncAwsStorageNow() {
+  if (awsStorageIsSyncing) return;
+  awsStorageIsSyncing = true;
+  awsApiError = "";
+  renderPage(false);
+  try {
+    const res = await fetch(`${API_BASE}/aws/storage/sync`, { method: "POST" });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || `AWS Storage sync failed (${res.status})`);
+    }
+    awsStorageData = await res.json();
+    await fetchAwsAccounts(false);
+  } catch (err) {
+    awsApiError = err.message || "Failed to sync AWS Storage resources.";
+  } finally {
+    awsStorageIsSyncing = false;
+    renderPage(false);
+  }
+}
+
+async function fetchAwsLbData(shouldRender = true) {
+  try {
+    const res = await fetch(`${API_BASE}/aws/load-balancing`);
+    if (res.ok) awsLbData = await res.json();
+  } catch (err) {
+    // Handled cleanly in UI banner
+  }
+  if (shouldRender && activeCloudProvider === "AWS" && (currentPage === "Load Balancing" || currentPage === "Dashboard")) {
+    renderPage(false);
+  }
+}
+
+async function syncAwsLbNow() {
+  if (awsLbIsSyncing) return;
+  awsLbIsSyncing = true;
+  awsApiError = "";
+  renderPage(false);
+  try {
+    const res = await fetch(`${API_BASE}/aws/load-balancing/sync`, { method: "POST" });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || `AWS Load Balancing sync failed (${res.status})`);
+    }
+    awsLbData = await res.json();
+    await fetchAwsAccounts(false);
+  } catch (err) {
+    awsApiError = err.message || "Failed to sync AWS Load Balancing resources.";
+  } finally {
+    awsLbIsSyncing = false;
+    renderPage(false);
+  }
+}
+
 async function syncAwsAllNow() {
-  await Promise.all([syncAwsVpcNow(), syncAwsComputeNow()]);
+  await Promise.all([syncAwsVpcNow(), syncAwsComputeNow(), syncAwsStorageNow(), syncAwsLbNow(), syncAwsDbNow(), syncAwsCcNow()]);
+}
+
+if (!window._awsDashLiveTimer) {
+  window._awsDashLiveTimer = setInterval(() => {
+    if (
+      typeof activeCloudProvider !== "undefined" &&
+      activeCloudProvider === "AWS" &&
+      typeof currentPage !== "undefined" &&
+      currentPage === "Dashboard" &&
+      !document.hidden &&
+      !awsIsSyncing && !awsCompIsSyncing
+    ) {
+      Promise.all([
+        fetchAwsVpcData(false),
+        fetchAwsComputeData(false),
+        fetchAwsStorageData(false),
+        fetchAwsLbData(false),
+        fetchAwsDbData(false),
+        fetchAwsCcData(false)
+      ]).then(() => {
+        if (activeCloudProvider === "AWS" && currentPage === "Dashboard") renderPage(false);
+      });
+    }
+  }, 30000);
 }
 
 function setAwsNetTab(tabId) {
@@ -544,7 +716,7 @@ async function saveAwsCredentialsStep() {
       closeAwsModal();
       activeCloudProvider = "AWS";
       sessionStorage.setItem("nmon_cloud_provider", "AWS");
-      await Promise.all([fetchAwsAccounts(false), fetchAwsVpcData(false), fetchAwsComputeData(false)]);
+      await Promise.all([fetchAwsAccounts(false), fetchAwsVpcData(false), fetchAwsComputeData(false), fetchAwsStorageData(false), fetchAwsLbData(false), fetchAwsDbData(false), fetchAwsCcData(false)]);
       updateCloudProviderChrome();
       renderPage(false);
     } else {
@@ -563,7 +735,7 @@ async function toggleAwsAccount(id) {
   try {
     const res = await fetch(`${API_BASE}/aws/accounts/${encodeURIComponent(id)}/toggle`, { method: "PATCH" });
     if (!res.ok) throw new Error("Toggle failed");
-    await Promise.all([fetchAwsAccounts(false), fetchAwsVpcData(false), fetchAwsComputeData(false)]);
+    await Promise.all([fetchAwsAccounts(false), fetchAwsVpcData(false), fetchAwsComputeData(false), fetchAwsStorageData(false), fetchAwsLbData(false), fetchAwsDbData(false)]);
     renderPage(false);
   } catch (err) {
     awsApiError = "Failed to toggle AWS account status.";
@@ -576,7 +748,11 @@ async function deleteAwsAccount(id) {
   try {
     const res = await fetch(`${API_BASE}/aws/accounts/${encodeURIComponent(id)}`, { method: "DELETE" });
     if (!res.ok) throw new Error("Delete failed");
-    await Promise.all([fetchAwsAccounts(false), fetchAwsVpcData(false), fetchAwsComputeData(false)]);
+    if (awsAccountFilter === id) { awsAccountFilter = "ALL"; awsRegionFilter = "ALL"; awsVpcFilter = "ALL"; }
+    if (awsCompAccountFilter === id) { awsCompAccountFilter = "ALL"; awsCompRegionFilter = "ALL"; awsCompVpcFilter = "ALL"; }
+    if (awsStorageAccountFilter === id) { awsStorageAccountFilter = "ALL"; awsStorageRegionFilter = "ALL"; }
+    if (awsLbAccountFilter === id) { awsLbAccountFilter = "ALL"; awsLbRegionFilter = "ALL"; }
+    await Promise.all([fetchAwsAccounts(false), fetchAwsVpcData(false), fetchAwsComputeData(false), fetchAwsStorageData(false), fetchAwsLbData(false), fetchAwsDbData(false)]);
     renderPage(false);
   } catch (err) {
     awsApiError = "Failed to delete AWS account configuration.";
@@ -684,11 +860,14 @@ function selectAwsDashCategory(idx) {
   const item = awsDashRotatorItems[idx];
   const hasSlice = !!(item && item.count > 0);
   const segGrp = document.getElementById("awsDashRotSegGroup");
-  if (segGrp) segGrp.style.display = hasSlice ? "block" : "none";
+  if (segGrp) {
+    segGrp.style.display = "block";
+    segGrp.classList.toggle("has-selection", hasSlice);
+  }
   const orbit = document.getElementById("awsDashRotatorOrbit");
   if (orbit) orbit.style.display = hasSlice ? "block" : "none";
   document.querySelectorAll(".aws-dash-rotator-seg").forEach(el => {
-    el.style.display = Number(el.getAttribute("data-idx")) === idx ? "block" : "none";
+    el.style.display = "block";
   });
   awsDashRotatorHover(idx);
 }
@@ -696,7 +875,10 @@ function selectAwsDashCategory(idx) {
 function clearAwsDashRotatorPreview() {
   awsDashPinnedIdx = -1;
   const segGrp = document.getElementById("awsDashRotSegGroup");
-  if (segGrp) segGrp.style.display = "none";
+  if (segGrp) {
+    segGrp.style.display = "block";
+    segGrp.classList.remove("has-selection");
+  }
   const orbit = document.getElementById("awsDashRotatorOrbit");
   if (orbit) orbit.style.display = "none";
   awsDashRotatorLeave();
@@ -730,17 +912,30 @@ function buildAwsDashboardInventory() {
   const pubSubnets = subnets.filter(s => s.subnet_access === "Public").length;
   const privSubnets = subnets.length - pubSubnets;
 
-  const lts = awsComputeData.launch_templates || [];
+  const lts = awsComputeData.launch_configurations || awsComputeData.launch_templates || [];
   const asgs = awsComputeData.auto_scaling_groups || [];
   const hosts = awsComputeData.dedicated_hosts || [];
   const capRes = awsComputeData.capacity_reservations || [];
   const pgs = awsComputeData.placement_groups || [];
   const amis = awsComputeData.amis || [];
+  const ris = awsComputeData.reserved_instances || [];
+  const eips = awsComputeData.elastic_ips || [];
+  const enis = awsComputeData.network_interfaces || [];
   const kps = awsComputeData.key_pairs || [];
 
-  const compExtrasTotal = lts.length + asgs.length + hosts.length + capRes.length + pgs.length + amis.length + kps.length;
+  const compExtrasTotal = lts.length + asgs.length + hosts.length + capRes.length + pgs.length + amis.length + ris.length + eips.length + enis.length + kps.length;
   const secTotal = sgs.length + nacls.length;
   const gwEpTotal = gws.length + eps.length;
+
+  const vols = awsStorageData.volumes || [];
+  const snaps = awsStorageData.snapshots || [];
+  const dlms = awsStorageData.lifecycle_policies || [];
+  const awsStorTotal = vols.length + snaps.length + dlms.length;
+
+  const lbs = awsLbData.load_balancers || [];
+  const tgs = awsLbData.target_groups || [];
+  const tss = awsLbData.trust_stores || [];
+  const awsLbTotal = lbs.length + tgs.length + tss.length;
 
   const snmpTargets = (typeof snmpData !== "undefined" && snmpData.targets) ? snmpData.targets : [];
   const snmpHealthy = snmpTargets.filter(t => t.status === "Healthy").length;
@@ -753,17 +948,17 @@ function buildAwsDashboardInventory() {
 
   return [
     {
-      id: "AwsVpc", label: "Amazon VPC & Networking", page: "Networking", count: netTotal, color: "#0284c7",
-      pill: "pill-vcn", summary: netParts.join(" · ") || "No VPC resources synced",
+      id: "AwsVpc", label: "Networking (AWS)", page: "Networking", count: netTotal, color: "#0284c7",
+      pill: "pill-vcn", summary: netTotal ? `${vpcs.length} VPC · ${subnets.length} Sub · ${gws.length} GW` : "No VPC resources",
       statusBadges: [
-        { text: `${vpcs.length} VPC(s)`, cls: "pill-vcn" },
-        { text: `${subnets.length} Subnet(s)`, cls: "pill-subnet" },
+        { text: `${vpcs.length} VPC`, cls: "pill-vcn" },
+        { text: `${subnets.length} Subnet`, cls: "pill-subnet" },
         { text: `${gws.length + eps.length} GW/EP`, cls: "pill-gw" }
       ]
     },
     {
-      id: "AwsInstances", label: "EC2 Compute Instances", page: "Instances", count: insts.length, color: "#7c3aed",
-      pill: "pill-rt", summary: insts.length ? `${instRun} Running · ${instStop} Stopped${instWarn ? ` · ${instWarn} Pending` : ""}` : "No EC2 instances synced",
+      id: "AwsInstances", label: "EC2 Instances", page: "Instances", count: insts.length, color: "#7c3aed",
+      pill: "pill-rt", summary: insts.length ? `${instRun} Running · ${instStop} Stopped${instWarn ? ` · ${instWarn} Pending` : ""}` : "No EC2 instances",
       statusBadges: [
         { text: `${instRun} Running`, cls: "status-pill status-enabled" },
         { text: `${instStop} Stopped`, cls: "status-pill status-error" },
@@ -771,41 +966,86 @@ function buildAwsDashboardInventory() {
       ]
     },
     {
-      id: "AwsSubnets", label: "VPC Subnets", page: "Networking", count: subnets.length, color: "#059669",
-      pill: "pill-subnet", summary: subnets.length ? `${pubSubnets} Public · ${privSubnets} Private` : "No subnets synced",
+      id: "AwsSubnets", label: "VPC Subnets", page: "Networking", tab: "subnets", count: subnets.length, color: "#059669",
+      pill: "pill-subnet", summary: subnets.length ? `${pubSubnets} Public · ${privSubnets} Private` : "No subnets",
       statusBadges: [
         { text: `${pubSubnets} Public`, cls: "status-pill status-enabled" },
         { text: `${privSubnets} Private`, cls: "color-pill pill-neutral" }
       ]
     },
     {
-      id: "AwsSecurity", label: "Security Groups & NACLs", page: "Networking", count: secTotal, color: "#e11d48",
-      pill: "pill-nsg", summary: `${sgs.length} Security Group(s) · ${nacls.length} Network ACL(s)`,
+      id: "AwsSecurity", label: "Security & NACLs", page: "Networking", tab: "security_groups", count: secTotal, color: "#e11d48",
+      pill: "pill-nsg", summary: `${sgs.length} SG · ${nacls.length} NACL`,
       statusBadges: [
         { text: `${sgs.length} SG`, cls: "color-pill pill-nsg" },
         { text: `${nacls.length} NACL`, cls: "color-pill pill-sec" }
       ]
     },
     {
-      id: "AwsGateways", label: "Gateways & VPC Endpoints", page: "Networking", count: gwEpTotal, color: "#0d9488",
-      pill: "pill-gw", summary: `${gws.length} Gateway/Peering · ${eps.length} VPC Endpoint(s)`,
+      id: "AwsGateways", label: "Gateways & Endpoints", page: "Networking", tab: "gateways", count: gwEpTotal, color: "#0d9488",
+      pill: "pill-gw", summary: `${gws.length} GW · ${eps.length} Endpoint`,
       statusBadges: [
         { text: `${gws.length} GW`, cls: "color-pill pill-gw" },
         { text: `${eps.length} Endpoint`, cls: "color-pill pill-vcn" }
       ]
     },
     {
-      id: "AwsComputeExtras", label: "Templates, ASGs, Hosts & AMIs", page: "Instances", count: compExtrasTotal, color: "#d97706",
-      pill: "pill-sec", summary: `${lts.length} LT · ${asgs.length} ASG · ${amis.length} AMI · ${kps.length} Key Pair`,
+      id: "AwsComputeExtras", label: "Launch Cfg, ASG & Net", page: "Instances", tab: "launch_configurations", count: compExtrasTotal, color: "#6366f1",
+      pill: "pill-sec",
+      summary: `${(awsComputeData.launch_configurations || lts || []).length} LC · ${asgs.length} ASG · ${(awsComputeData.elastic_ips || []).length} EIP · ${(awsComputeData.network_interfaces || []).length} ENI`,
       statusBadges: [
-        { text: `${lts.length} LT`, cls: "color-pill pill-rt" },
+        { text: `${(awsComputeData.launch_configurations || lts || []).length} LC`, cls: "color-pill pill-rt" },
         { text: `${asgs.length} ASG`, cls: "color-pill pill-vcn" },
-        { text: `${amis.length} AMI`, cls: "color-pill pill-subnet" }
+        { text: `${(awsComputeData.reserved_instances || []).length} RI · ${(awsComputeData.elastic_ips || []).length} EIP`, cls: "color-pill pill-subnet" }
+      ]
+    },
+    {
+      id: "AwsStorage", label: "Storage Resources", page: "Storage",
+      count: (awsStorageData.volumes || []).length + (awsStorageData.snapshots || []).length + (awsStorageData.lifecycle_policies || []).length,
+      color: "#d97706", pill: "pill-subnet",
+      summary: `${(awsStorageData.volumes || []).length} Vol · ${(awsStorageData.snapshots || []).length} Snap · ${(awsStorageData.lifecycle_policies || []).length} DLM`,
+      statusBadges: [
+        { text: `${(awsStorageData.volumes || []).length} Vol`, cls: "color-pill pill-subnet" },
+        { text: `${(awsStorageData.snapshots || []).length} Snap`, cls: "color-pill pill-vcn" },
+        { text: `${(awsStorageData.lifecycle_policies || []).length} DLM`, cls: "color-pill pill-gw" }
+      ]
+    },
+    {
+      id: "AwsLb", label: "Load Balancers", page: "Load Balancing",
+      count: (awsLbData.load_balancers || []).length + (awsLbData.target_groups || []).length + (awsLbData.trust_stores || []).length,
+      color: "#0891b2", pill: "pill-vcn",
+      summary: `${(awsLbData.load_balancers || []).length} LB · ${(awsLbData.target_groups || []).length} TG · ${(awsLbData.trust_stores || []).length} Trust`,
+      statusBadges: [
+        { text: `${(awsLbData.load_balancers || []).length} LB`, cls: "color-pill pill-vcn" },
+        { text: `${(awsLbData.target_groups || []).length} TG`, cls: "color-pill pill-rt" },
+        { text: `${(awsLbData.trust_stores || []).length} Trust`, cls: "color-pill pill-sec" }
+      ]
+    },
+    {
+      id: "AwsDatabases", label: "Databases (RDS & Aurora)", page: "Databases",
+      count: (awsDbData.db_clusters || []).length + (awsDbData.db_instances || []).length + (awsDbData.db_cluster_snapshots || []).length + (awsDbData.db_snapshots || []).length,
+      color: "#9333ea", pill: "pill-nsg",
+      summary: `${(awsDbData.db_clusters || []).length} Cluster · ${(awsDbData.db_instances || []).length} DB · ${(awsDbData.db_cluster_snapshots || []).length + (awsDbData.db_snapshots || []).length} Snap`,
+      statusBadges: [
+        { text: `${(awsDbData.db_clusters || []).length} Cluster`, cls: "color-pill pill-nsg" },
+        { text: `${(awsDbData.db_instances || []).length} DB`, cls: "color-pill pill-vcn" },
+        { text: `${(awsDbData.db_cluster_snapshots || []).length + (awsDbData.db_snapshots || []).length} Snap`, cls: "color-pill pill-rt" }
+      ]
+    },
+    {
+      id: "AwsConnectivity", label: "Customer Connectivity", page: "Customer Connectivity",
+      count: (awsCcData.customer_gateways || []).length + (awsCcData.vpn_gateways || []).length + (awsCcData.vpn_concentrators || []).length + (awsCcData.vpn_connections || []).length + (awsCcData.client_vpn_endpoints || []).length + (awsCcData.transit_gateways || []).length + (awsCcData.tgw_attachments || []).length + (awsCcData.tgw_route_tables || []).length,
+      color: "#2563eb", pill: "pill-gw",
+      summary: `${(awsCcData.vpn_connections || []).length} VPN (${awsCcData.summary?.vpn_tunnels_up || 0}/${awsCcData.summary?.vpn_tunnels_total || 0} UP) · ${(awsCcData.transit_gateways || []).length} TGW`,
+      statusBadges: [
+        { text: `${(awsCcData.vpn_connections || []).length} VPN`, cls: "color-pill pill-vcn" },
+        { text: `${(awsCcData.customer_gateways || []).length} CGW · ${(awsCcData.vpn_gateways || []).length} VGW`, cls: "color-pill pill-subnet" },
+        { text: `${(awsCcData.transit_gateways || []).length} TGW`, cls: "color-pill pill-nsg" }
       ]
     },
     {
       id: "SNMP", label: "SNMP Monitor", page: "SNMP", count: snmpTargets.length, color: "#16a34a",
-      pill: "pill-comp", summary: `${snmpHealthy} Healthy · ${snmpWarn} Warning · ${snmpCrit} Critical/Down`,
+      pill: "pill-comp", summary: `${snmpHealthy} Healthy · ${snmpWarn} Warn · ${snmpCrit} Down`,
       statusBadges: [
         { text: `${snmpHealthy} Healthy`, cls: "status-pill status-enabled" },
         { text: `${snmpWarn} Warning`, cls: "status-pill status-warning" },
@@ -856,8 +1096,8 @@ function renderAwsDashDetailHtml(item) {
             <span class="color-pill pill-gw">Gateways: ${vGws.length}</span>
             <span class="color-pill pill-vcn">Endpoints: ${vEps.length}</span>
           </div>
-          ${vSubs.length ? `<div style="font-size:12.5px;color:var(--text-primary);"><strong>Subnets:</strong> ${vSubs.map(s => `${escapeHtml(s.display_name)} (${escapeHtml(s.cidr_block)} · ${escapeHtml(s.subnet_access)})`).join(", ")}</div>` : ""}
-          ${vGws.length ? `<div style="font-size:12.5px;color:var(--text-primary);"><strong>Gateways:</strong> ${vGws.map(g => `${escapeHtml(g.display_name)} [${escapeHtml(g.gateway_type)}]`).join(", ")}</div>` : ""}
+          ${vSubs.length ? `<div style="font-size:12.5px;color:var(--text-primary);"><span style="color:var(--text-muted);">Subnets:</span> ${vSubs.map(s => `${escapeHtml(s.display_name)} (${escapeHtml(s.cidr_block)} · ${escapeHtml(s.subnet_access)})`).join(", ")}</div>` : ""}
+          ${vGws.length ? `<div style="font-size:12.5px;color:var(--text-primary);"><span style="color:var(--text-muted);">Gateways:</span> ${vGws.map(g => `${escapeHtml(g.display_name)} [${escapeHtml(g.gateway_type)}]`).join(", ")}</div>` : ""}
         </div>
       ` : "";
       return `
@@ -920,9 +1160,13 @@ function renderAwsDashDetailHtml(item) {
       </table></div>
     ` : `<div style="font-size:13px;color:var(--text-muted);">No Gateways or VPC Endpoints synced yet.</div>`;
   } else if (item.id === "AwsComputeExtras") {
+    const lcfgs = awsComputeData.launch_configurations || awsComputeData.launch_templates || [];
     const rows = [
-      { k: "Launch Templates", v: (awsComputeData.launch_templates || []).length },
+      { k: "Launch Configurations", v: lcfgs.length },
       { k: "Auto Scaling Groups", v: (awsComputeData.auto_scaling_groups || []).length },
+      { k: "Reserved Instances", v: (awsComputeData.reserved_instances || []).length },
+      { k: "Elastic IPs", v: (awsComputeData.elastic_ips || []).length },
+      { k: "Network Interfaces", v: (awsComputeData.network_interfaces || []).length },
       { k: "Dedicated Hosts", v: (awsComputeData.dedicated_hosts || []).length },
       { k: "Capacity Reservations", v: (awsComputeData.capacity_reservations || []).length },
       { k: "Placement Groups", v: (awsComputeData.placement_groups || []).length },
@@ -930,6 +1174,59 @@ function renderAwsDashDetailHtml(item) {
       { k: "EC2 Key Pairs", v: (awsComputeData.key_pairs || []).length }
     ];
     bodyHtml = `<div class="line-kv-list">${rows.map(r => `<div class="line-kv-row"><span class="line-kv-label">${escapeHtml(r.k)}</span><span class="line-kv-val">${r.v} item(s)</span></div>`).join("")}</div>`;
+  } else if (item.id === "AwsStorage") {
+    const vols = awsStorageData.volumes || [];
+    const snaps = awsStorageData.snapshots || [];
+    const dlms = awsStorageData.lifecycle_policies || [];
+    bodyHtml = `
+      <div class="line-kv-list">
+        <div class="line-kv-row"><span class="line-kv-label">EBS Volumes</span><span class="line-kv-val">${vols.length} volume(s) (${awsStorageData.summary?.volumes_total_gb || 0} GiB)</span></div>
+        <div class="line-kv-row"><span class="line-kv-label">EBS Snapshots</span><span class="line-kv-val">${snaps.length} snapshot(s)</span></div>
+        <div class="line-kv-row"><span class="line-kv-label">Lifecycle Manager Policies</span><span class="line-kv-val">${dlms.length} policy(s)</span></div>
+      </div>
+    `;
+  } else if (item.id === "AwsLb") {
+    const lbs = awsLbData.load_balancers || [];
+    const tgs = awsLbData.target_groups || [];
+    const tss = awsLbData.trust_stores || [];
+    bodyHtml = (lbs.length || tgs.length || tss.length) ? `
+      <div class="table-wrap"><table>
+        <thead><tr><th>Resource</th><th>Type / Protocol</th><th>DNS / Target Health</th><th>Region</th><th>State</th></tr></thead>
+        <tbody>
+          ${lbs.map(lb => `<tr><td>${escapeHtml(lb.display_name)}</td><td><span class="color-pill pill-vcn">${escapeHtml(lb.lb_type)} (${escapeHtml(lb.scheme)})</span></td><td><code>${escapeHtml(lb.dns_name)}</code></td><td>${escapeHtml(lb.region)}</td><td>${awsStatePill(lb.state)}</td></tr>`).join("")}
+          ${tgs.map(tg => `<tr><td>${escapeHtml(tg.display_name)}</td><td><span class="color-pill pill-subnet">Target Group (${escapeHtml(tg.protocol)}:${tg.port ?? "-"})</span></td><td>${tg.healthy_targets} Healthy / ${tg.unhealthy_targets} Unhealthy</td><td>${escapeHtml(tg.region)}</td><td><span class="color-pill pill-neutral">${tg.total_targets} target(s)</span></td></tr>`).join("")}
+          ${tss.map(ts => `<tr><td>${escapeHtml(ts.display_name)}</td><td><span class="color-pill pill-sec">Trust Store</span></td><td>${ts.number_of_ca_certificates} CA Cert(s) · ${ts.total_revoked_entries} Revoked</td><td>${escapeHtml(ts.region)}</td><td>${awsStatePill(ts.status)}</td></tr>`).join("")}
+        </tbody>
+      </table></div>
+    ` : `<div style="font-size:13px;color:var(--text-muted);">No Load Balancers, Target Groups, or Trust Stores synced yet.</div>`;
+  } else if (item.id === "AwsDatabases") {
+    const dbs = awsDbData.db_instances || [];
+    const cls = awsDbData.db_clusters || [];
+    const snaps = (awsDbData.db_cluster_snapshots || []).concat(awsDbData.db_snapshots || []);
+    bodyHtml = (dbs.length || cls.length || snaps.length) ? `
+      <div class="table-wrap"><table>
+        <thead><tr><th>DB Identifier</th><th>Role</th><th>Engine</th><th>Size</th><th>CPU / Activity</th><th>Status</th></tr></thead>
+        <tbody>
+          ${dbs.map(d => `<tr><td><strong>${escapeHtml(d.db_identifier)}</strong></td><td>${_awsDbRolePill(d.role)}</td><td>${_awsDbEngineLabel(d.engine, d.engine_version)}</td><td>${escapeHtml(d.size_display || d.db_instance_class || "-")}</td><td>${d.cpu_percent !== null && d.cpu_percent !== undefined ? `${d.cpu_percent}%` : "-"} / ${d.current_activity ?? "-"} conn</td><td>${awsStatePill(d.status)}</td></tr>`).join("")}
+        </tbody>
+      </table></div>
+    ` : `<div style="font-size:13px;color:var(--text-muted);">No AWS RDS or Aurora databases synced yet.</div>`;
+  } else if (item.id === "AwsConnectivity") {
+    const vpns = awsCcData.vpn_connections || [];
+    const tgws = awsCcData.transit_gateways || [];
+    const cgws = awsCcData.customer_gateways || [];
+    const vgws = awsCcData.vpn_gateways || [];
+    bodyHtml = (vpns.length || tgws.length || cgws.length || vgws.length) ? `
+      <div class="table-wrap"><table>
+        <thead><tr><th>Resource</th><th>Type</th><th>Details</th><th>Region</th><th>State</th></tr></thead>
+        <tbody>
+          ${vpns.map(v => `<tr><td><strong>${escapeHtml(v.display_name)}</strong></td><td><span class="color-pill pill-vcn">Site-to-Site VPN</span></td><td>${v.tunnels_up}/${v.tunnels_total} Tunnels UP · ${escapeHtml(v.customer_gateway_id)}</td><td>${escapeHtml(v.region)}</td><td>${awsStatePill(v.state)}</td></tr>`).join("")}
+          ${tgws.map(t => `<tr><td><strong>${escapeHtml(t.display_name)}</strong></td><td><span class="color-pill pill-nsg">Transit Gateway</span></td><td>ASN ${escapeHtml(String(t.amazon_side_asn ?? "-"))}</td><td>${escapeHtml(t.region)}</td><td>${awsStatePill(t.state)}</td></tr>`).join("")}
+          ${cgws.map(c => `<tr><td><strong>${escapeHtml(c.display_name)}</strong></td><td><span class="color-pill pill-subnet">Customer Gateway</span></td><td>${escapeHtml(c.ip_address)} (ASN ${escapeHtml(c.bgp_asn || "-")})</td><td>${escapeHtml(c.region)}</td><td>${awsStatePill(c.state)}</td></tr>`).join("")}
+          ${vgws.map(g => `<tr><td><strong>${escapeHtml(g.display_name)}</strong></td><td><span class="color-pill pill-gw">Virtual Private GW</span></td><td>ASN ${escapeHtml(String(g.amazon_side_asn ?? "-"))}</td><td>${escapeHtml(g.region)}</td><td>${awsStatePill(g.state)}</td></tr>`).join("")}
+        </tbody>
+      </table></div>
+    ` : `<div style="font-size:13px;color:var(--text-muted);">No AWS VPN or Transit Gateway resources synced yet.</div>`;
   } else if (item.id === "SNMP") {
     const tgts = (typeof snmpData !== "undefined" && snmpData.targets) ? snmpData.targets : [];
     bodyHtml = tgts.length ? `
@@ -950,10 +1247,10 @@ function renderAwsDashDetailHtml(item) {
 
   return `
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-      <span style="font-size:15.5px;color:${item.color};">${escapeHtml(item.label)}</span>
+      <span style="font-size:15px;font-weight:400;color:${item.color};">${escapeHtml(item.label)}</span>
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
         ${badgesHtml}
-        <button type="button" class="btn-secondary" style="padding:3px 9px;font-size:12.5px;" onclick="dashOpenPage('${escapeAttr(item.page)}')">Open Module →</button>
+        <button type="button" class="btn-secondary" style="padding:3px 9px;font-size:12.5px;font-weight:400;" onclick="event.stopPropagation(); dashOpenPage('${escapeAttr(item.page)}', '${escapeAttr(item.tab || "")}')">Open Module →</button>
       </div>
     </div>
     <div style="display:flex;flex-direction:column;gap:8px;">${bodyHtml}</div>
@@ -1017,14 +1314,17 @@ function renderAwsDashboard(container, stageClass) {
   if (awsDashPinnedIdx >= items.length) awsDashPinnedIdx = -1;
 
   let startDeg = -90;
-  const cx = 130, cy = 130, r = 84;
+  const cx = 130, cy = 130, r = 78;
   const circ = 2 * Math.PI * r;
+  const nonZeroCnt = items.filter(x => x.count > 0).length;
+  const segGap = nonZeroCnt > 1 ? 2.5 : 0;
   awsDashRotatorItems = items.map(it => {
     const frac = total > 0 ? it.count / total : 0;
     const pct = Math.round(frac * 1000) / 10;
     const sweepDeg = frac * 360;
     const midDeg = startDeg + sweepDeg / 2;
-    const dashLen = Math.max(10, frac * circ - 3);
+    const rawLen = frac * circ;
+    const dashLen = nonZeroCnt > 1 ? Math.max(2, rawLen - segGap) : circ;
     const rotDeg = startDeg;
     startDeg += sweepDeg;
     return { ...it, pct, dashLen, rotDeg, midDeg };
@@ -1033,25 +1333,23 @@ function renderAwsDashboard(container, stageClass) {
   const segsSvg = awsDashRotatorItems.map((it, idx) => it.count > 0 ? `
     <g transform="rotate(${it.rotDeg} ${cx} ${cy})">
       <circle class="dash-rotator-seg aws-dash-rotator-seg ${idx === awsDashPinnedIdx ? "active" : ""}" data-idx="${idx}" cx="${cx}" cy="${cy}" r="${r}" fill="none"
-        stroke="${it.color}" stroke-width="26"
-        stroke-dasharray="${it.dashLen} ${circ}"
-        onmouseenter="selectAwsDashCategory(${idx})"
-        onclick="selectAwsDashCategory(${idx})" />
+        stroke="${it.color}" stroke-width="22"
+        stroke-dasharray="${it.dashLen} ${circ}" />
     </g>
   ` : "").join("");
 
   const legendHtml = awsDashRotatorItems.map((it, idx) => `
     <div class="dash-legend-row aws-dash-legend-row ${idx === awsDashPinnedIdx ? "active" : ""}" onmouseenter="selectAwsDashCategory(${idx})" onclick="selectAwsDashCategory(${idx})">
-      <div style="display:flex;align-items:center;gap:9px;min-width:0;">
-        <span style="width:11px;height:11px;border-radius:50%;background:${it.color};flex-shrink:0;"></span>
-        <div style="min-width:0;">
-          <div style="font-size:14px;color:var(--text-primary);">${escapeHtml(it.label)}</div>
-          <div style="font-size:12.5px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(it.summary)}</div>
+      <div style="display:flex;align-items:flex-start;gap:8px;min-width:0;flex:1;">
+        <span style="width:10px;height:10px;border-radius:50%;background:${it.color};flex-shrink:0;margin-top:4px;"></span>
+        <div style="min-width:0;flex:1;">
+          <div style="font-size:13.5px;font-weight:400;color:var(--text-primary);line-height:1.3;word-break:break-word;">${escapeHtml(it.label)}</div>
+          <div style="font-size:11.5px;font-weight:400;color:var(--text-muted);line-height:1.35;margin-top:2px;letter-spacing:-0.01em;">${escapeHtml(it.summary)}</div>
         </div>
       </div>
-      <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-        <span class="color-pill ${it.pill}">${it.count}</span>
-        <span style="font-size:12.5px;color:var(--text-muted);width:42px;text-align:right;">${it.pct}%</span>
+      <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+        <span class="color-pill ${it.pill}" style="font-size:11.5px;padding:2px 8px;">${it.count}</span>
+        <span style="font-size:12px;color:var(--text-muted);min-width:36px;text-align:right;">${it.pct}%</span>
       </div>
     </div>
   `).join("");
@@ -1059,7 +1357,7 @@ function renderAwsDashboard(container, stageClass) {
   const activeItem = awsDashPinnedIdx >= 0 ? awsDashRotatorItems[awsDashPinnedIdx] : null;
   const defaultDetail = activeItem
     ? renderAwsDashDetailHtml(activeItem)
-    : `<div class="empty-state" style="padding:28px 14px;">Click or hover any category in <strong>Dynamic Resource Breakdown &amp; Live Inspector</strong> to view live AWS details and rotate the chart.</div>`;
+    : `<div class="empty-state" style="padding:12px 10px;font-size:13px;font-weight:400;">Hover or click any category in Dynamic Resource Breakdown &amp; Live Inspector to view live AWS details and rotate the chart.</div>`;
 
   const snmpTgts = (typeof snmpData !== "undefined" && snmpData.targets) ? snmpData.targets : [];
   const snmpLive = snmpTgts.filter(t => t.status === "Healthy").length;
@@ -1069,7 +1367,7 @@ function renderAwsDashboard(container, stageClass) {
   const fwOnline = fws.filter(f => ["online", "healthy"].includes(String(f.status || "").toLowerCase())).length;
   const fwCrit = Math.max(0, fws.length - fwOnline);
 
-  const anySyncing = awsIsSyncing || awsCompIsSyncing;
+  const anySyncing = awsIsSyncing || awsCompIsSyncing || awsDbIsSyncing || awsCcIsSyncing;
   const emptyNotice = awsAccounts.length === 0
     ? `<div class="empty-state">No AWS account configured yet. Click <strong>+ Add AWS Account</strong> or the AWS card above to authenticate and sync live Amazon VPC &amp; EC2 resources.</div>`
     : (total === 0
@@ -1090,84 +1388,124 @@ function renderAwsDashboard(container, stageClass) {
         </div>
       </div>
 
-      <div class="fw-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(265px, 1fr));gap:12px;">
-        <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;">
-          ${renderDashMiniRotator(total, 0, 0, "#0284c7", total, "total")}
+      <div class="dash-kpi-grid">
+        <div class="fw-kpi-card dash-kpi-card">
+          <span class="dash-mini-ring">${renderDashMiniRotator(total, 0, 0, "#0284c7", total, "total")}</span>
           <div style="min-width:0;flex:1;">
-            <div class="lb-kpi-label" style="font-size:13.5px;">Total Live Resources</div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
-              <span class="lb-kpi-value" style="font-size:21px;">${total}</span>
+            <div class="lb-kpi-label">Total Live Resources</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+              <span class="lb-kpi-value">${total}</span>
               <span class="color-pill pill-vcn">${awsDashRotatorItems.length} Modules</span>
             </div>
           </div>
         </div>
-        <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Networking')">
-          ${renderDashMiniRotator(vpcs.length, 0, 0, "#0284c7", vpcs.length, "network")}
+        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Networking')">
+          <span class="dash-mini-ring">${renderDashMiniRotator(vpcs.length, 0, 0, "#0284c7", vpcs.length, "network")}</span>
           <div style="min-width:0;flex:1;">
-            <div class="lb-kpi-label" style="font-size:13.5px;">Amazon VPCs</div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
-              <span class="lb-kpi-value" style="font-size:21px;">${vpcs.length}</span>
+            <div class="lb-kpi-label">Amazon VPCs</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+              <span class="lb-kpi-value">${vpcs.length}</span>
               <span class="color-pill pill-vcn">${subnets.length} Sub · ${gwsLenSafe()} GW</span>
             </div>
           </div>
         </div>
-        <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Instances')">
-          ${renderDashMiniRotator(ec2Run, 0, ec2Stopped, "#16a34a", ec2Insts.length, "compute")}
+        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Instances')">
+          <span class="dash-mini-ring">${renderDashMiniRotator(ec2Run, 0, ec2Stopped, "#16a34a", ec2Insts.length, "compute")}</span>
           <div style="min-width:0;flex:1;">
-            <div class="lb-kpi-label" style="font-size:13.5px;">EC2 Compute Instances</div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
-              <span class="lb-kpi-value" style="font-size:21px;">${ec2Insts.length}</span>
-              <div style="display:flex;gap:4px;flex-wrap:wrap;"><span class="status-pill status-enabled">${ec2Run} Running</span><span class="status-pill status-error">${ec2Stopped} Stopped</span></div>
+            <div class="lb-kpi-label">EC2 Compute Instances</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+              <span class="lb-kpi-value">${ec2Insts.length}</span>
+              <div style="display:flex;gap:3px;"><span class="status-pill status-enabled">${ec2Run} Run</span><span class="status-pill status-error">${ec2Stopped} Stop</span></div>
             </div>
           </div>
         </div>
-        <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Networking')">
-          ${renderDashMiniRotator(subnets.length, 0, 0, "#059669", subnets.length, "network")}
+        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Networking')">
+          <span class="dash-mini-ring">${renderDashMiniRotator(subnets.length, 0, 0, "#059669", subnets.length, "network")}</span>
           <div style="min-width:0;flex:1;">
-            <div class="lb-kpi-label" style="font-size:13.5px;">VPC Subnets</div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
-              <span class="lb-kpi-value" style="font-size:21px;">${subnets.length}</span>
+            <div class="lb-kpi-label">VPC Subnets</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+              <span class="lb-kpi-value">${subnets.length}</span>
               <span class="color-pill pill-subnet">${pubSubnets} Pub · ${privSubnets} Priv</span>
             </div>
           </div>
         </div>
-        <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Networking')">
-          ${renderDashMiniRotator((s.security_groups || 0) + (s.network_acls || 0), 0, 0, "#e11d48", (s.security_groups || 0) + (s.network_acls || 0), "ipsec")}
+        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Networking')">
+          <span class="dash-mini-ring">${renderDashMiniRotator((s.security_groups || 0) + (s.network_acls || 0), 0, 0, "#e11d48", (s.security_groups || 0) + (s.network_acls || 0), "ipsec")}</span>
           <div style="min-width:0;flex:1;">
-            <div class="lb-kpi-label" style="font-size:13.5px;">Security Groups &amp; NACLs</div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
-              <span class="lb-kpi-value" style="font-size:21px;">${(s.security_groups || 0) + (s.network_acls || 0)}</span>
+            <div class="lb-kpi-label">Security Groups &amp; NACLs</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+              <span class="lb-kpi-value">${(s.security_groups || 0) + (s.network_acls || 0)}</span>
               <span class="color-pill pill-nsg">${s.security_groups || 0} SG · ${s.network_acls || 0} NACL</span>
             </div>
           </div>
         </div>
-        <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Instances')">
-          ${renderDashMiniRotator((cs.launch_templates || 0) + (cs.auto_scaling_groups || 0), 0, 0, "#8b5cf6", (cs.launch_templates || 0) + (cs.auto_scaling_groups || 0), "fastconnect")}
+        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Instances')">
+          <span class="dash-mini-ring">${renderDashMiniRotator((cs.launch_configurations ?? cs.launch_templates ?? 0) + (cs.auto_scaling_groups || 0), 0, 0, "#8b5cf6", (cs.launch_configurations ?? cs.launch_templates ?? 0) + (cs.auto_scaling_groups || 0), "fastconnect")}</span>
           <div style="min-width:0;flex:1;">
-            <div class="lb-kpi-label" style="font-size:13.5px;">Launch Templates &amp; ASGs</div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
-              <span class="lb-kpi-value" style="font-size:21px;">${(cs.launch_templates || 0) + (cs.auto_scaling_groups || 0)}</span>
-              <span class="color-pill pill-rt">${cs.launch_templates || 0} LT · ${cs.auto_scaling_groups || 0} ASG</span>
+            <div class="lb-kpi-label">Launch Configs &amp; ASGs</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+              <span class="lb-kpi-value">${(cs.launch_configurations ?? cs.launch_templates ?? 0) + (cs.auto_scaling_groups || 0)}</span>
+              <span class="color-pill pill-rt">${cs.launch_configurations ?? cs.launch_templates ?? 0} LC · ${cs.auto_scaling_groups || 0} ASG</span>
             </div>
           </div>
         </div>
-        <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('SNMP')">
-          ${renderDashMiniRotator(snmpLive, snmpWarn, snmpCrit, "#16a34a", snmpTgts.length, "snmp")}
+        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Storage')">
+          <span class="dash-mini-ring">${renderDashMiniRotator((awsStorageData.volumes || []).length + (awsStorageData.snapshots || []).length + (awsStorageData.lifecycle_policies || []).length, 0, 0, "#d97706", (awsStorageData.volumes || []).length + (awsStorageData.snapshots || []).length + (awsStorageData.lifecycle_policies || []).length, "storage")}</span>
           <div style="min-width:0;flex:1;">
-            <div class="lb-kpi-label" style="font-size:13.5px;">SNMP Endpoints</div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
-              <span class="lb-kpi-value" style="font-size:21px;">${snmpTgts.length}</span>
-              <div style="display:flex;gap:4px;flex-wrap:wrap;"><span class="status-pill status-enabled">${snmpLive} Live</span>${snmpWarn ? `<span class="status-pill status-warning">${snmpWarn} Warn</span>` : ""}<span class="status-pill status-error">${snmpCrit} Down</span></div>
+            <div class="lb-kpi-label">EBS Storage &amp; DLM</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+              <span class="lb-kpi-value">${(awsStorageData.volumes || []).length}</span>
+              <span class="color-pill pill-sec">${(awsStorageData.snapshots || []).length} Snap · ${(awsStorageData.lifecycle_policies || []).length} DLM</span>
             </div>
           </div>
         </div>
-        <div class="fw-kpi-card" style="padding:14px 16px;align-items:center;gap:12px;" onclick="dashOpenPage('Firewalls')">
-          ${renderDashMiniRotator(fwOnline, 0, fwCrit, "#ea580c", fws.length, "firewall")}
+        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Load Balancing')">
+          <span class="dash-mini-ring">${renderDashMiniRotator((awsLbData.load_balancers || []).length + (awsLbData.target_groups || []).length + (awsLbData.trust_stores || []).length, 0, 0, "#0d9488", (awsLbData.load_balancers || []).length + (awsLbData.target_groups || []).length + (awsLbData.trust_stores || []).length, "lb")}</span>
           <div style="min-width:0;flex:1;">
-            <div class="lb-kpi-label" style="font-size:13.5px;">Firewalls</div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;">
-              <span class="lb-kpi-value" style="font-size:21px;">${fws.length}</span>
-              <div style="display:flex;gap:4px;flex-wrap:wrap;"><span class="status-pill status-enabled">${fwOnline} Live</span><span class="status-pill status-error">${fwCrit} Down</span></div>
+            <div class="lb-kpi-label">ELB, Targets &amp; Trust</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+              <span class="lb-kpi-value">${(awsLbData.load_balancers || []).length}</span>
+              <span class="color-pill pill-subnet">${(awsLbData.target_groups || []).length} TG · ${(awsLbData.trust_stores || []).length} TS</span>
+            </div>
+          </div>
+        </div>
+        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Databases')">
+          <span class="dash-mini-ring">${renderDashMiniRotator((awsDbData.db_instances || []).length, 0, 0, "#9333ea", (awsDbData.db_clusters || []).length + (awsDbData.db_instances || []).length, "compute")}</span>
+          <div style="min-width:0;flex:1;">
+            <div class="lb-kpi-label">RDS &amp; Aurora DBs</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+              <span class="lb-kpi-value">${(awsDbData.db_instances || []).length}</span>
+              <span class="color-pill pill-nsg">${(awsDbData.db_clusters || []).length} Cl · ${(awsDbData.db_cluster_snapshots || []).length + (awsDbData.db_snapshots || []).length} Snap</span>
+            </div>
+          </div>
+        </div>
+        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Customer Connectivity')">
+          <span class="dash-mini-ring">${renderDashMiniRotator((awsCcData.summary?.vpn_tunnels_up || 0), 0, Math.max(0, (awsCcData.summary?.vpn_tunnels_total || 0) - (awsCcData.summary?.vpn_tunnels_up || 0)), "#2563eb", (awsCcData.vpn_connections || []).length + (awsCcData.transit_gateways || []).length, "ipsec")}</span>
+          <div style="min-width:0;flex:1;">
+            <div class="lb-kpi-label">VPN &amp; Transit GW</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+              <span class="lb-kpi-value">${(awsCcData.vpn_connections || []).length + (awsCcData.transit_gateways || []).length}</span>
+              <span class="color-pill pill-vcn">${(awsCcData.vpn_connections || []).length} VPN · ${(awsCcData.transit_gateways || []).length} TGW</span>
+            </div>
+          </div>
+        </div>
+        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('SNMP')">
+          <span class="dash-mini-ring">${renderDashMiniRotator(snmpLive, snmpWarn, snmpCrit, "#16a34a", snmpTgts.length, "snmp")}</span>
+          <div style="min-width:0;flex:1;">
+            <div class="lb-kpi-label">SNMP Endpoints</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+              <span class="lb-kpi-value">${snmpTgts.length}</span>
+              <div style="display:flex;gap:3px;"><span class="status-pill status-enabled">${snmpLive} Live</span>${snmpWarn ? `<span class="status-pill status-warning">${snmpWarn} Warn</span>` : ""}<span class="status-pill status-error">${snmpCrit} Down</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Firewalls')">
+          <span class="dash-mini-ring">${renderDashMiniRotator(fwOnline, 0, fwCrit, "#ea580c", fws.length, "firewall")}</span>
+          <div style="min-width:0;flex:1;">
+            <div class="lb-kpi-label">Firewalls</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+              <span class="lb-kpi-value">${fws.length}</span>
+              <div style="display:flex;gap:3px;"><span class="status-pill status-enabled">${fwOnline} Live</span><span class="status-pill status-error">${fwCrit} Down</span></div>
             </div>
           </div>
         </div>
@@ -1175,39 +1513,40 @@ function renderAwsDashboard(container, stageClass) {
 
       ${emptyNotice}
 
-      <div class="dash-rotator-layout" onmouseleave="clearAwsDashRotatorPreview()">
+      <div class="dash-rotator-layout">
         <div class="dash-rotator-card">
-          <div style="font-size:15px;color:var(--text-primary);margin-bottom:8px;">Live Resource Distribution Rotator (AWS)</div>
+          <div style="font-size:14px;font-weight:400;color:var(--text-primary);margin-bottom:4px;">Live Resource Distribution Rotator (AWS)</div>
           <div class="dash-rotator-svg-wrap">
-            <svg width="260" height="260" viewBox="0 0 260 260">
-              <circle cx="130" cy="130" r="84" fill="none" stroke="var(--bg-subtle)" stroke-width="26" />
+            <svg width="210" height="210" viewBox="0 0 260 260">
+              <circle cx="130" cy="130" r="78" fill="none" stroke="var(--bg-subtle)" stroke-width="22" />
+              <circle cx="130" cy="130" r="61" fill="none" stroke="var(--border-color)" stroke-width="1" stroke-dasharray="3 3" opacity="0.65" />
               <g class="dash-rotator-orbit" id="awsDashRotatorOrbit" style="${activeItem ? `display:block;transform:rotate(${activeItem.midDeg}deg);` : "display:none;"}">
-                <circle cx="130" cy="130" r="110" fill="none" stroke="var(--border-color)" stroke-width="1.5" stroke-dasharray="6 6" />
-                <circle id="awsDashRotatorOrbitDot" cx="240" cy="130" r="5" fill="${activeItem ? activeItem.color : "#94a3b8"}" />
+                <circle cx="130" cy="130" r="109" fill="none" stroke="var(--border-color)" stroke-width="1.5" stroke-dasharray="5 5" opacity="0.8" />
+                <circle id="awsDashRotatorOrbitDot" cx="239" cy="130" r="5" fill="${activeItem ? activeItem.color : "#94a3b8"}" stroke="var(--bg-surface)" stroke-width="1.5" />
               </g>
-              <g id="awsDashRotSegGroup" style="${activeItem ? "display:block;" : "display:none;"}">
+              <g id="awsDashRotSegGroup" class="${activeItem && activeItem.count > 0 ? "has-selection" : ""}" style="display:block;">
                 ${segsSvg}
               </g>
             </svg>
             <div class="dash-rotator-center">
-              <div id="awsDashRotCenterVal" style="font-size:28px;color:${activeItem ? activeItem.color : "var(--text-muted)"};line-height:1.1;">${activeItem ? activeItem.count : "-"}</div>
-              <div id="awsDashRotCenterLbl" style="font-size:13px;color:var(--text-primary);margin-top:2px;">${activeItem ? escapeHtml(activeItem.label) : "Select Resource"}</div>
-              <div id="awsDashRotCenterSub" style="font-size:11.5px;color:var(--text-muted);">${activeItem ? `${activeItem.pct}% of resources` : "Click Breakdown row"}</div>
+              <div id="awsDashRotCenterVal" style="font-size:24px;font-weight:400;color:${activeItem ? activeItem.color : "var(--text-muted)"};line-height:1.1;">${activeItem ? activeItem.count : "-"}</div>
+              <div id="awsDashRotCenterLbl" style="font-size:12px;font-weight:400;color:var(--text-primary);margin-top:2px;">${activeItem ? escapeHtml(activeItem.label) : "Select Resource"}</div>
+              <div id="awsDashRotCenterSub" style="font-size:11px;font-weight:400;color:var(--text-muted);">${activeItem ? `${activeItem.pct}% of resources` : "Hover Breakdown row"}</div>
             </div>
           </div>
-          <div style="font-size:12px;color:var(--text-muted);margin-top:8px;">Move cursor over any category in Dynamic Resource Breakdown to view</div>
+          <div style="font-size:11.5px;color:var(--text-muted);margin-top:4px;text-align:center;">Hover or click any category to inspect</div>
         </div>
 
-        <div class="fw-panel-card" style="margin-bottom:0;display:flex;flex-direction:column;gap:12px;">
+        <div class="fw-panel-card" style="margin-bottom:0;padding:12px 14px;display:flex;flex-direction:column;gap:8px;">
           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-            <div style="font-size:15.5px;color:var(--text-primary);">Dynamic Resource Breakdown &amp; Live Inspector</div>
-            <span class="sync-chip"><span class="dot-indicator" style="background:#10b981;"></span>Live Dynamic View</span>
+            <div style="font-size:14.5px;font-weight:400;color:var(--text-primary);">Dynamic Resource Breakdown &amp; Live Inspector</div>
+            <span class="sync-chip" style="padding:3px 9px;font-size:12px;"><span class="dot-indicator" style="background:#10b981;"></span>Live Dynamic View</span>
           </div>
-          <div style="display:flex;flex-direction:column;gap:12px;">
-            <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(215px, 1fr));gap:8px;">
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <div class="dash-breakdown-grid">
               ${legendHtml || `<div class="empty-state">No active resources found.</div>`}
             </div>
-            <div id="awsDashRotDetailBox" class="fw-subcard" style="padding:12px 14px;overflow-x:auto;">
+            <div id="awsDashRotDetailBox" class="fw-subcard" style="padding:10px 12px;overflow-x:auto;">
               ${defaultDetail}
             </div>
           </div>
@@ -2209,8 +2548,12 @@ function renderAwsComputeControlsAndBody(animateBody) {
     ];
     const allItems = [
       ...(awsComputeData.instances || []),
+      ...(awsComputeData.reserved_instances || []),
+      ...(awsComputeData.elastic_ips || []),
+      ...(awsComputeData.network_interfaces || []),
+      ...(awsComputeData.launch_configurations || awsComputeData.launch_templates || []),
+      ...(awsComputeData.auto_scaling_groups || []),
       ...(awsComputeData.dedicated_hosts || []),
-      ...(awsComputeData.launch_templates || []),
       ...(awsComputeData.amis || [])
     ];
     const allRegions = Array.from(new Set(allItems.map(x => x.region).filter(Boolean))).sort();
@@ -2231,15 +2574,19 @@ function renderAwsComputeControlsAndBody(animateBody) {
 
   const tabsEl = document.getElementById("awsCompTabsBar");
   if (tabsEl) {
+    const lcList = awsComputeData.launch_configurations || awsComputeData.launch_templates || [];
     const cntMap = {
       instances: summary.instances || 0,
+      reserved_instances: summary.reserved_instances ?? (awsComputeData.reserved_instances || []).length,
+      amis: (summary.amis || 0) + (summary.key_pairs || 0),
+      elastic_ips: summary.elastic_ips ?? (awsComputeData.elastic_ips || []).length,
+      network_interfaces: summary.network_interfaces ?? (awsComputeData.network_interfaces || []).length,
+      launch_configurations: summary.launch_configurations ?? summary.launch_templates ?? lcList.length,
+      auto_scaling_groups: summary.auto_scaling_groups || 0,
       maintenance_events: summary.maintenance_events || 0,
       dedicated_hosts: summary.dedicated_hosts || 0,
-      launch_templates: summary.launch_templates || 0,
-      auto_scaling_groups: summary.auto_scaling_groups || 0,
       placement_groups: summary.placement_groups || 0,
-      capacity_reservations: summary.capacity_reservations || 0,
-      amis: (summary.amis || 0) + (summary.key_pairs || 0)
+      capacity_reservations: summary.capacity_reservations || 0
     };
     tabsEl.innerHTML = AWS_COMPUTE_TABS.map(tab => `
       <button type="button" class="net-tab ${activeAwsCompTab === tab.id ? "active" : ""}" onclick="setAwsCompTab('${tab.id}')">
@@ -2335,13 +2682,16 @@ function renderAwsComputeBodyOnly(animate = false) {
 
   let html = "";
   if (activeAwsCompTab === "instances") html = renderAwsEc2InstancesView();
+  else if (activeAwsCompTab === "reserved_instances") html = renderAwsReservedInstancesView();
+  else if (activeAwsCompTab === "amis") html = renderAwsAmisAndKeyPairsView();
+  else if (activeAwsCompTab === "elastic_ips") html = renderAwsElasticIpsView();
+  else if (activeAwsCompTab === "network_interfaces") html = renderAwsNetworkInterfacesView();
+  else if (activeAwsCompTab === "launch_configurations" || activeAwsCompTab === "launch_templates") html = renderAwsLaunchConfigurationsView();
+  else if (activeAwsCompTab === "auto_scaling_groups") html = renderAwsAsgView();
   else if (activeAwsCompTab === "maintenance_events") html = renderAwsScheduledEventsView();
   else if (activeAwsCompTab === "dedicated_hosts") html = renderAwsDedicatedHostsView();
-  else if (activeAwsCompTab === "launch_templates") html = renderAwsLaunchTemplatesView();
-  else if (activeAwsCompTab === "auto_scaling_groups") html = renderAwsAsgView();
   else if (activeAwsCompTab === "placement_groups") html = renderAwsPlacementGroupsView();
   else if (activeAwsCompTab === "capacity_reservations") html = renderAwsCapacityReservationsView();
-  else if (activeAwsCompTab === "amis") html = renderAwsAmisAndKeyPairsView();
 
   target.innerHTML = `<div class="${animClass}">${html}</div>`;
 }
@@ -2365,8 +2715,56 @@ function renderAwsEc2InstancesView() {
     const tags = inst.tags || {};
 
     const hasCpu = inst.cpu_percent !== null && inst.cpu_percent !== undefined;
+    const hasMem = inst.memory_percent !== null && inst.memory_percent !== undefined;
     const cpuPct = hasCpu ? Math.max(0, Math.min(100, Number(inst.cpu_percent) || 0)) : 0;
+    const memPct = hasMem ? Math.max(0, Math.min(100, Number(inst.memory_percent) || 0)) : 0;
     const cpuColor = !hasCpu ? "#94a3b8" : (cpuPct >= 85 ? "#dc2626" : (cpuPct >= 65 ? "#d97706" : "#0ea5e9"));
+    const memColor = !hasMem ? "#94a3b8" : (memPct >= 85 ? "#dc2626" : (memPct >= 65 ? "#d97706" : "#8b5cf6"));
+
+    // Resolve enriched Security Groups and attached Subnet Network ACLs (NACLs) from awsVpcData
+    const allVpcSgs = awsVpcData.security_groups || [];
+    const allVpcSubnets = awsVpcData.subnets || [];
+    const allVpcNacls = awsVpcData.network_acls || [];
+    const findSgObj = g => allVpcSgs.find(x =>
+      x.group_id === g.group_id &&
+      (!inst.account_id || x.account_id === inst.account_id) &&
+      (!inst.region || x.region === inst.region)
+    ) || g;
+    const instSgs = sgs.map(findSgObj);
+    const findSubnetNacl = sid => {
+      if (!sid || sid === "-") return null;
+      const sub = allVpcSubnets.find(x =>
+        x.subnet_id === sid &&
+        (!inst.account_id || x.account_id === inst.account_id) &&
+        (!inst.region || x.region === inst.region)
+      );
+      if (!sub || !sub.network_acl_id || sub.network_acl_id === "-") return null;
+      return allVpcNacls.find(n =>
+        n.network_acl_id === sub.network_acl_id &&
+        (!inst.account_id || n.account_id === inst.account_id) &&
+        (!inst.region || n.region === inst.region)
+      ) || { network_acl_id: sub.network_acl_id, display_name: sub.network_acl_name || sub.network_acl_id, subnet_name: sub.display_name };
+    };
+    const naclMap = new Map();
+    const attachNaclFromSub = (sid, sname) => {
+      const n = findSubnetNacl(sid);
+      if (n && !naclMap.has(n.network_acl_id)) {
+        naclMap.set(n.network_acl_id, { ...n, matched_subnets: [sname || sid] });
+      } else if (n && sname) {
+        const cur = naclMap.get(n.network_acl_id);
+        if (!cur.matched_subnets.includes(sname)) cur.matched_subnets.push(sname);
+      }
+    };
+    attachNaclFromSub(inst.subnet_id, inst.subnet_name);
+    enis.forEach(e => attachNaclFromSub(e.subnet_id, e.subnet_name));
+    const instNacls = Array.from(naclMap.values());
+
+    const fmtSgPreview = sgObj => {
+      const inR = sgObj.inbound_rules || [];
+      const outR = sgObj.outbound_rules || [];
+      const firstIn = inR.slice(0, 2).map(r => `${r.protocol} ${r.port_range} (${r.target})`).join(", ");
+      return `${inR.length} In / ${outR.length} Out${firstIn ? ` · ${firstIn}` : ""}`;
+    };
 
     const tabBtn = (tId, label, cnt) => `<button type="button" class="inner-tab ${curTab === tId ? "active" : ""}" onclick="setAwsCompInnerTab('${escapeAttr(itemKey)}', '${tId}')">${label}${cnt !== null ? ` <span class="tab-count">${cnt}</span>` : ""}</button>`;
 
@@ -2390,6 +2788,8 @@ function renderAwsEc2InstancesView() {
               ${awsKvRow("Private / Public IPv4", ipText)}
               ${awsKvRow("Private DNS", `<code>${escapeHtml(inst.private_dns_name)}</code>`)}
               ${inst.public_dns_name && inst.public_dns_name !== "-" ? awsKvRow("Public DNS", `<code>${escapeHtml(inst.public_dns_name)}</code>`) : ""}
+              ${awsKvRow("Security Groups", instSgs.length ? instSgs.map(g => `<span class="color-pill pill-nsg">${escapeHtml(g.group_name || g.group_id)}</span>`).join(" ") : "-")}
+              ${awsKvRow("Subnet Network ACL", instNacls.length ? instNacls.map(n => `<span class="color-pill pill-sec">${escapeHtml(n.display_name || n.network_acl_id)}</span>`).join(" ") : "-")}
               ${awsKvRow("Lifecycle / Tenancy", `${escapeHtml(inst.lifecycle)} · ${escapeHtml(inst.tenancy)}`)}
               ${awsKvRow("Launch Time", escapeHtml(formatUtc(inst.launch_time)))}
             </div>
@@ -2419,8 +2819,10 @@ function renderAwsEc2InstancesView() {
       `;
     } else if (curTab === "networking") {
       const eniRows = enis.length === 0
-        ? `<tr><td colspan="9">No Elastic Network Interfaces attached.</td></tr>`
-        : enis.map(e => `
+        ? `<tr><td colspan="10">No Elastic Network Interfaces attached.</td></tr>`
+        : enis.map(e => {
+            const eniNacl = findSubnetNacl(e.subnet_id);
+            return `
             <tr>
               <td><code>${escapeHtml(e.eni_id)}</code> ${e.is_primary ? `<span class="color-pill pill-vcn">eth${e.device_index}</span>` : `eth${e.device_index}`}</td>
               <td>${escapeHtml(e.vpc_name)}</td>
@@ -2428,22 +2830,67 @@ function renderAwsEc2InstancesView() {
               <td><span class="color-pill pill-neutral">${escapeHtml(e.private_ip)}</span></td>
               <td>${e.public_ip ? `<span class="color-pill pill-gw">${escapeHtml(e.public_ip)}</span>` : "-"}</td>
               <td>${(e.security_groups || []).map(g => `<span class="color-pill pill-nsg">${escapeHtml(g.group_name || g.group_id)}</span>`).join(" ") || "-"}</td>
+              <td>${eniNacl ? `<span class="color-pill pill-sec">${escapeHtml(eniNacl.display_name || eniNacl.network_acl_id)}</span>` : "-"}</td>
               <td><code>${escapeHtml(e.mac_address)}</code></td>
               <td>${e.source_dest_check ? "Enabled" : "Disabled"}</td>
               <td>${awsStatePill(e.status)}</td>
             </tr>
-          `).join("");
+          `;
+          }).join("");
       panelHtml = `
-        <div class="line-section inst-card-net">
-          <div class="line-section-head">
-            <span style="color:var(--vcn-accent);">Elastic Network Interfaces (ENIs)</span>
-            <span class="color-pill pill-vcn">${enis.length} ENI(s)</span>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>ENI ID</th><th>VPC</th><th>Subnet</th><th>Private IP</th><th>Public IP</th><th>Security Groups</th><th>MAC</th><th>Src/Dst Check</th><th>Status</th></tr></thead>
-              <tbody>${eniRows}</tbody>
-            </table>
+        <div class="line-stack">
+          <div class="line-section inst-card-net">
+            <div class="line-section-head">
+              <span style="color:var(--vcn-accent);">Attached ENIs — VPC, Subnet, Security Groups &amp; Network ACLs</span>
+              <span class="color-pill pill-vcn">${enis.length} ENI(s)</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>ENI ID</th><th>VPC</th><th>Subnet</th><th>Private IP</th><th>Public IP</th><th>Security Groups</th><th>Network ACL</th><th>MAC</th><th>Src/Dst Check</th><th>State</th></tr></thead>
+                <tbody>${eniRows}</tbody>
+              </table>
+            </div>
+            <div style="border-top:1px solid var(--border-color);padding:8px 12px;background:var(--nsg-bg);display:flex;align-items:center;justify-content:space-between;">
+              <span style="color:var(--nsg-accent);font-size:14.5px;">Attached Security Groups</span>
+              <span class="color-pill pill-nsg">${instSgs.length} Group(s)</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Security Group</th><th>Group ID</th><th>Inbound Rules</th><th>Outbound Rules</th><th>Rule Summary</th></tr></thead>
+                <tbody>
+                  ${instSgs.length ? instSgs.map(g => `
+                    <tr>
+                      <td><span class="color-pill pill-nsg">${escapeHtml(g.group_name || g.group_id)}</span></td>
+                      <td><code>${escapeHtml(g.group_id)}</code></td>
+                      <td>${(g.inbound_rules || []).length}</td>
+                      <td>${(g.outbound_rules || []).length}</td>
+                      <td style="font-size:12.5px;color:var(--text-secondary);">${escapeHtml(fmtSgPreview(g))}</td>
+                    </tr>
+                  `).join("") : `<tr><td colspan="5">No Security Groups attached.</td></tr>`}
+                </tbody>
+              </table>
+            </div>
+            <div style="border-top:1px solid var(--border-color);padding:8px 12px;background:var(--sec-bg);display:flex;align-items:center;justify-content:space-between;">
+              <span style="color:var(--sec-accent);font-size:14.5px;">Attached Subnet Network ACLs (NACLs)</span>
+              <span class="color-pill pill-sec">${instNacls.length} NACL(s)</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>NACL Name</th><th>NACL ID</th><th>Subnet(s)</th><th>Inbound Rules</th><th>Outbound Rules</th><th>Default</th></tr></thead>
+                <tbody>
+                  ${instNacls.length ? instNacls.map(n => `
+                    <tr>
+                      <td><span class="color-pill pill-sec">${escapeHtml(n.display_name || n.network_acl_id)}</span></td>
+                      <td><code>${escapeHtml(n.network_acl_id)}</code></td>
+                      <td>${escapeHtml((n.matched_subnets || []).join(", ") || "-")}</td>
+                      <td>${(n.inbound_rules || []).length}</td>
+                      <td>${(n.outbound_rules || []).length}</td>
+                      <td>${n.is_default ? "Yes (Default)" : "Custom"}</td>
+                    </tr>
+                  `).join("") : `<tr><td colspan="6">Sync Amazon VPC to resolve attached Subnet NACLs.</td></tr>`}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       `;
@@ -2480,30 +2927,56 @@ function renderAwsEc2InstancesView() {
       `;
     } else if (curTab === "security") {
       panelHtml = `
-        <div class="inst-detail-grid">
-          <div class="line-section inst-card-agent">
-            <div class="line-section-head">
-              <span style="color:var(--nsg-accent);">IAM, IMDSv2 &amp; Access Security</span>
-              <span class="color-pill pill-nsg">IMDSv2: ${escapeHtml(inst.imdsv2_http_tokens)}</span>
+        <div class="line-stack">
+          <div class="inst-detail-grid">
+            <div class="line-section inst-card-agent">
+              <div class="line-section-head">
+                <span style="color:var(--nsg-accent);">IAM, IMDSv2 &amp; Access Security</span>
+                <span class="color-pill pill-nsg">IMDSv2: ${escapeHtml(inst.imdsv2_http_tokens)}</span>
+              </div>
+              <div class="line-kv-list">
+                ${awsKvRow("IAM Instance Profile", inst.iam_instance_profile_arn ? `<code>${escapeHtml(inst.iam_instance_profile_arn)}</code>` : "None attached")}
+                ${awsKvRow("SSH Key Pair", escapeHtml(inst.key_name))}
+                ${awsKvRow("IMDS HTTP Tokens (IMDSv2)", `<span class="status-pill ${inst.imdsv2_http_tokens === "required" ? "status-enabled" : "status-warning"}">${escapeHtml(inst.imdsv2_http_tokens)}</span>`)}
+                ${awsKvRow("IMDS HTTP Endpoint", escapeHtml(inst.imds_http_endpoint))}
+                ${awsKvRow("IMDS Hop Limit", inst.imds_hop_limit ?? "-")}
+              </div>
             </div>
-            <div class="line-kv-list">
-              ${awsKvRow("IAM Instance Profile", inst.iam_instance_profile_arn ? `<code>${escapeHtml(inst.iam_instance_profile_arn)}</code>` : "None attached")}
-              ${awsKvRow("SSH Key Pair", escapeHtml(inst.key_name))}
-              ${awsKvRow("IMDS HTTP Tokens (IMDSv2)", `<span class="status-pill ${inst.imdsv2_http_tokens === "required" ? "status-enabled" : "status-warning"}">${escapeHtml(inst.imdsv2_http_tokens)}</span>`)}
-              ${awsKvRow("IMDS HTTP Endpoint", escapeHtml(inst.imds_http_endpoint))}
-              ${awsKvRow("IMDS Hop Limit", inst.imds_hop_limit ?? "-")}
+            <div class="line-section inst-card-net">
+              <div class="line-section-head">
+                <span style="color:var(--vcn-accent);">Attached Security Groups</span>
+                <span class="color-pill pill-nsg">${instSgs.length} Group(s)</span>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Security Group Name</th><th>Group ID</th><th>Rules (In / Out)</th></tr></thead>
+                  <tbody>
+                    ${instSgs.length ? instSgs.map(g => `<tr><td><span class="color-pill pill-nsg">${escapeHtml(g.group_name || g.group_id)}</span></td><td><code>${escapeHtml(g.group_id)}</code></td><td>${(g.inbound_rules || []).length} / ${(g.outbound_rules || []).length}</td></tr>`).join("") : `<tr><td colspan="3">No security groups attached.</td></tr>`}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
-          <div class="line-section inst-card-net">
+
+          <div class="line-section inst-card-vol">
             <div class="line-section-head">
-              <span style="color:var(--vcn-accent);">Attached Security Groups</span>
-              <span class="color-pill pill-nsg">${sgs.length} Group(s)</span>
+              <span style="color:var(--sec-accent);">Attached Subnet Network ACLs (NACLs)</span>
+              <span class="color-pill pill-sec">${instNacls.length} NACL(s)</span>
             </div>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>Security Group Name</th><th>Group ID</th></tr></thead>
+                <thead><tr><th>NACL Name</th><th>NACL ID</th><th>Subnet(s)</th><th>Inbound Rules</th><th>Outbound Rules</th><th>Default</th></tr></thead>
                 <tbody>
-                  ${sgs.length ? sgs.map(g => `<tr><td>${escapeHtml(g.group_name)}</td><td><code>${escapeHtml(g.group_id)}</code></td></tr>`).join("") : `<tr><td colspan="2">No security groups attached.</td></tr>`}
+                  ${instNacls.length ? instNacls.map(n => `
+                    <tr>
+                      <td><span class="color-pill pill-sec">${escapeHtml(n.display_name || n.network_acl_id)}</span></td>
+                      <td><code>${escapeHtml(n.network_acl_id)}</code></td>
+                      <td>${escapeHtml((n.matched_subnets || []).join(", ") || "-")}</td>
+                      <td>${(n.inbound_rules || []).length}</td>
+                      <td>${(n.outbound_rules || []).length}</td>
+                      <td>${n.is_default ? "Yes" : "Custom"}</td>
+                    </tr>
+                  `).join("") : `<tr><td colspan="6">Sync Amazon VPC to inspect attached Subnet NACLs.</td></tr>`}
                 </tbody>
               </table>
             </div>
@@ -2553,12 +3026,13 @@ function renderAwsEc2InstancesView() {
       panelHtml = `
         <div class="line-section inst-card-net">
           <div class="line-section-head">
-            <span style="color:var(--vcn-accent);">Amazon CloudWatch Telemetry (AWS/EC2 · 60s Live Poll)</span>
+            <span style="color:var(--vcn-accent);">Amazon CloudWatch Telemetry (AWS/EC2 &amp; CWAgent · 60s Live Poll)</span>
             <span class="color-pill pill-vcn">Last Poll: ${inst.metrics_updated_at ? escapeHtml(formatUtc(inst.metrics_updated_at)) : "Pending"}</span>
           </div>
           <div class="line-kv-list">
             ${awsKvRow("CloudWatch Monitoring Tier", escapeHtml(inst.monitoring_state))}
             ${awsKvRow("CPUUtilization (Average)", hasCpu ? `<span class="color-pill pill-vcn">${cpuPct}%</span>` : "-")}
+            ${awsKvRow("Memory Utilization (CWAgent mem_used_percent)", hasMem ? `<span class="color-pill pill-sec">${memPct}%</span>` : "<span class='field-hint'>- (Install/enable CloudWatch Agent mem_used_percent if needed)</span>")}
             ${awsKvRow("NetworkIn / NetworkOut (5m Sum)", `${awsFmtBytes(inst.network_in_bytes)} / ${awsFmtBytes(inst.network_out_bytes)}`)}
             ${awsKvRow("DiskReadBytes / DiskWriteBytes", `${awsFmtBytes(inst.disk_read_bytes)} / ${awsFmtBytes(inst.disk_write_bytes)}`)}
             ${awsKvRow("StatusCheckFailed", inst.status_check_failed !== null && inst.status_check_failed !== undefined ? String(inst.status_check_failed) : "-")}
@@ -2598,11 +3072,20 @@ function renderAwsEc2InstancesView() {
             <span class="color-pill pill-rt">${escapeHtml(inst.instance_type)}</span>
             ${inst.vcpus ? `<span class="color-pill pill-neutral">${inst.vcpus} vCPU · ${inst.memory_gb ?? "-"} GiB</span>` : ""}
           </div>
+          <div class="inst-center-metrics">
+            <div class="fw-mini-meter">
+              <div class="fw-mini-meter-top"><span>CPU</span><span>${hasCpu ? `${cpuPct}%` : "-"}</span></div>
+              <div class="fw-mini-track"><div class="fw-mini-fill" style="width:${hasCpu ? Math.max(4, cpuPct) : 0}%;background:${cpuColor};"></div></div>
+            </div>
+            <div class="fw-mini-meter" title="${hasMem ? `CloudWatch Agent mem_used_percent: ${memPct}%` : "CloudWatch Agent (mem_used_percent) not installed on this EC2 instance"}">
+              <div class="fw-mini-meter-top"><span>Memory</span><span>${hasMem ? `${memPct}%` : "N/A"}</span></div>
+              <div class="fw-mini-track"><div class="fw-mini-fill" style="width:${hasMem ? Math.max(4, memPct) : 0}%;background:${memColor};"></div></div>
+            </div>
+          </div>
           <div class="vcn-group-right">
             <span class="color-pill pill-neutral">${escapeHtml(inst.private_ip)}${inst.public_ip ? ` / ${escapeHtml(inst.public_ip)}` : ""}</span>
             <span class="color-pill pill-vcn">${escapeHtml(inst.vpc_name)}</span>
             <span class="color-pill pill-subnet">${escapeHtml(inst.availability_zone)}</span>
-            <span class="color-pill" style="background:rgba(14,165,233,0.12);color:${cpuColor};">CPU ${hasCpu ? `${cpuPct}%` : "-"}</span>
             ${awsStatePill(inst.state)}
           </div>
         </button>
@@ -2611,7 +3094,7 @@ function renderAwsEc2InstancesView() {
             ${tabBtn("details", "Details", null)}
             ${tabBtn("networking", "Networking", enis.length)}
             ${tabBtn("storage", "Storage", vols.length)}
-            ${tabBtn("security", "Security", sgs.length)}
+            ${tabBtn("security", "Security", `${instSgs.length} SG · ${instNacls.length} NACL`)}
             ${tabBtn("status", "Status Checks", evs.length || null)}
             ${tabBtn("monitoring", "Monitoring", null)}
             ${tabBtn("tags", "Tags", Object.keys(tags).length)}
@@ -2675,22 +3158,24 @@ function renderAwsDedicatedHostsView() {
   `;
 }
 
-function renderAwsLaunchTemplatesView() {
-  const items = filterAwsComputeList(awsComputeData.launch_templates, lt => `${lt.image_id} ${lt.instance_type} ${lt.created_by}`);
-  if (!items.length) return `<div class="empty-state">No EC2 Launch Templates found in the selected scope.</div>`;
+function renderAwsLaunchConfigurationsView() {
+  const items = filterAwsComputeList(awsComputeData.launch_configurations || awsComputeData.launch_templates, lt => `${lt.image_id} ${lt.instance_type} ${lt.config_kind || ""} ${lt.created_by}`);
+  if (!items.length) return `<div class="empty-state">No EC2 Launch Templates or Auto Scaling Launch Configurations found in the selected scope.</div>`;
   return `
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Launch Template Name</th><th>ID</th><th>Versions (Default / Latest)</th><th>Instance Type</th><th>AMI ID</th><th>Key Pair</th><th>Created By</th><th>Region</th></tr></thead>
+        <thead><tr><th>Launch Configuration Name</th><th>Kind</th><th>ID / Name</th><th>Versions</th><th>Instance Type</th><th>AMI ID</th><th>Key Pair</th><th>EBS Opt</th><th>Created By / IAM Role</th><th>Region</th></tr></thead>
         <tbody>
           ${items.map(lt => `
             <tr>
               <td>${escapeHtml(lt.display_name)}</td>
-              <td><code>${escapeHtml(lt.launch_template_id)}</code></td>
-              <td>v${lt.default_version ?? "-"} / v${lt.latest_version ?? "-"}</td>
+              <td><span class="color-pill ${String(lt.config_kind || "").includes("Auto Scaling") ? "pill-vcn" : "pill-subnet"}">${escapeHtml(lt.config_kind || "Launch Configuration")}</span></td>
+              <td><code>${escapeHtml(lt.config_id || lt.launch_template_id)}</code></td>
+              <td>${lt.default_version !== null && lt.default_version !== undefined ? `v${lt.default_version} / v${lt.latest_version ?? "-"}` : "-"}</td>
               <td><span class="color-pill pill-rt">${escapeHtml(lt.instance_type)}</span></td>
               <td><code>${escapeHtml(lt.image_id)}</code></td>
               <td>${escapeHtml(lt.key_name)}</td>
+              <td>${lt.ebs_optimized ? "Yes" : "No"}</td>
               <td style="font-size:12px;">${escapeHtml(lt.created_by)}</td>
               <td>${escapeHtml(lt.region)}</td>
             </tr>
@@ -2838,4 +3323,1662 @@ function renderAwsAmisAndKeyPairsView() {
   `;
 
   return `${amiSection}${kpSection}`;
+}
+
+function renderAwsReservedInstancesView() {
+  const items = filterAwsComputeList(awsComputeData.reserved_instances, ri =>
+    `${ri.reserved_instances_id} ${ri.instance_type} ${ri.availability_zone} ${ri.product_description} ${ri.offering_class} ${ri.offering_type} ${ri.state}`
+  );
+  if (!items.length) return `<div class="empty-state">No EC2 Reserved Instances found in the selected scope.</div>`;
+  return `
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Reserved Instance</th><th>Reservation ID</th><th>Instance Type</th><th>Count</th><th>Scope / AZ</th><th>Platform</th><th>Offering</th><th>Term / Price</th><th>Period</th><th>State</th></tr></thead>
+        <tbody>
+          ${items.map(ri => `
+            <tr>
+              <td>${escapeHtml(ri.display_name)}</td>
+              <td><code>${escapeHtml(ri.reserved_instances_id)}</code></td>
+              <td><span class="color-pill pill-rt">${escapeHtml(ri.instance_type)}</span></td>
+              <td><strong>${escapeHtml(String(ri.instance_count ?? 0))}</strong></td>
+              <td>${escapeHtml(ri.scope)}${ri.availability_zone && ri.availability_zone !== "-" ? ` · ${escapeHtml(ri.availability_zone)}` : ""}</td>
+              <td>${escapeHtml(ri.product_description)}</td>
+              <td>${escapeHtml(ri.offering_class)} (${escapeHtml(ri.offering_type)})</td>
+              <td>${escapeHtml(ri.duration)}${ri.fixed_price !== null && ri.fixed_price !== undefined ? ` · ${escapeHtml(String(ri.fixed_price))} ${escapeHtml(ri.currency_code || "USD")}` : ""}</td>
+              <td style="font-size:12px;">${escapeHtml(formatUtc(ri.start_time))} → ${escapeHtml(formatUtc(ri.end_time))}</td>
+              <td>${awsStatePill(ri.state)}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderAwsElasticIpsView() {
+  const items = filterAwsComputeList(awsComputeData.elastic_ips, eip =>
+    `${eip.public_ip} ${eip.private_ip} ${eip.allocation_id} ${eip.association_id} ${eip.instance_id} ${eip.instance_name} ${eip.network_interface_id}`
+  );
+  if (!items.length) return `<div class="empty-state">No Elastic IPs (EIPs) found in the selected scope.</div>`;
+  return `
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Name / Elastic IP</th><th>Public IPv4</th><th>Allocation ID</th><th>Association ID</th><th>Attached Instance</th><th>Network Interface</th><th>Private IP</th><th>Domain / Pool</th><th>Region</th></tr></thead>
+        <tbody>
+          ${items.map(eip => `
+            <tr>
+              <td>${escapeHtml(eip.display_name)}</td>
+              <td><span class="color-pill pill-vcn"><code>${escapeHtml(eip.public_ip)}</code></span></td>
+              <td><code>${escapeHtml(eip.allocation_id)}</code></td>
+              <td><code>${escapeHtml(eip.association_id)}</code></td>
+              <td>${eip.instance_id ? `${escapeHtml(eip.instance_name)} <span class="field-hint">(<code>${escapeHtml(eip.instance_id)}</code>)</span>` : `<span class="field-hint">Unassociated</span>`}</td>
+              <td><code>${escapeHtml(eip.network_interface_id)}</code></td>
+              <td><code>${escapeHtml(eip.private_ip)}</code></td>
+              <td>${escapeHtml(eip.domain)} · ${escapeHtml(eip.public_ipv4_pool)}</td>
+              <td>${escapeHtml(eip.region)}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderAwsNetworkInterfacesView() {
+  const items = filterAwsComputeList(awsComputeData.network_interfaces, eni =>
+    `${eni.eni_id} ${eni.description} ${eni.private_ip} ${eni.public_ip} ${eni.mac_address} ${eni.vpc_name} ${eni.subnet_name} ${eni.instance_id} ${eni.instance_name}`
+  );
+  if (!items.length) return `<div class="empty-state">No Elastic Network Interfaces (ENIs) found in the selected scope.</div>`;
+  return `
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Network Interface</th><th>ENI ID</th><th>Type</th><th>Private IPv4</th><th>Public IPv4</th><th>VPC / Subnet</th><th>Attached Instance</th><th>Security Groups</th><th>MAC / SrcDstChk</th><th>Status</th></tr></thead>
+        <tbody>
+          ${items.map(eni => {
+            const sgBadges = (eni.security_groups || []).map(g => `<span class="color-pill pill-nsg">${escapeHtml(g.group_name || g.group_id)}</span>`).join(" ") || "-";
+            return `
+              <tr>
+                <td>${escapeHtml(eni.display_name)}<div class="field-hint">${escapeHtml(eni.description)}</div></td>
+                <td><code>${escapeHtml(eni.eni_id)}</code></td>
+                <td><span class="color-pill pill-rt">${escapeHtml(eni.interface_type)}</span></td>
+                <td><code>${escapeHtml(eni.private_ip)}</code></td>
+                <td>${eni.public_ip ? `<code>${escapeHtml(eni.public_ip)}</code>` : "-"}</td>
+                <td>${escapeHtml(eni.vpc_name)}<div class="field-hint">${escapeHtml(eni.subnet_name)} (${escapeHtml(eni.availability_zone)})</div></td>
+                <td>${eni.instance_id ? `${escapeHtml(eni.instance_name)} <div class="field-hint"><code>${escapeHtml(eni.instance_id)}</code> · eth${eni.device_index ?? 0}</div>` : `<span class="field-hint">${escapeHtml(eni.attachment_status || "detached")}</span>`}</td>
+                <td>${sgBadges}</td>
+                <td style="font-size:12px;"><code>${escapeHtml(eni.mac_address)}</code><div class="field-hint">Src/Dst Check: ${eni.source_dest_check ? "Enabled" : "Disabled"}</div></td>
+                <td>${awsStatePill(eni.status)}</td>
+              </tr>
+            `;
+          }).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+// =========================================================================
+// Shared AWS Scoped Dropdown & Filter Helpers (Storage & Load Balancing)
+// =========================================================================
+function buildAwsScopedDropdown(id, fnName, kind, selectedValue, options, dotColor) {
+  const active = options.find(o => o.value === selectedValue) || options[0] || { label: "All", color: dotColor };
+  const optsHtml = options.map(opt => `
+    <button type="button" class="graphic-option ${opt.value === selectedValue ? "selected" : ""}" onclick="${fnName}('${kind}', '${escapeAttr(opt.value)}')">
+      <span class="dot-indicator" style="background-color:${opt.color || dotColor};"></span>
+      <span>${escapeHtml(opt.label)}</span>
+    </button>
+  `).join("");
+  return `
+    <div class="graphic-select" id="dd-${id}">
+      <button type="button" class="graphic-select-btn" onclick="toggleGraphicDropdown('${id}', event)">
+        <span style="display:flex;align-items:center;gap:8px;overflow:hidden;">
+          <span class="dot-indicator" style="background-color:${active.color || dotColor};"></span>
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(active.label)}</span>
+        </span>
+        ${chevronSvg()}
+      </button>
+      <div class="graphic-select-menu">${optsHtml}</div>
+    </div>
+  `;
+}
+
+function buildAwsAcctAndRegionOptions(items) {
+  const acctOpts = [
+    { value: "ALL", label: "All AWS Accounts", color: "#64748b" },
+    ...awsAccounts.map(a => ({ value: a.id, label: `${a.account_label || a.account_name || a.account_id} (${a.account_id || ""})`, color: "#ff9900" }))
+  ];
+  const regions = Array.from(new Set(items.map(x => x.region).filter(Boolean))).sort();
+  const regOpts = [
+    { value: "ALL", label: "All Regions", color: "#64748b" },
+    ...regions.map(r => ({ value: r, label: r, color: "#0ea5e9" }))
+  ];
+  return { acctOpts, regOpts };
+}
+
+function filterAwsScopedItems(items, acctFilter, regFilter, query, extraFn) {
+  const q = (query || "").trim().toLowerCase();
+  return (items || []).filter(item => {
+    if (acctFilter !== "ALL" && item.account_db_id !== acctFilter) return false;
+    if (regFilter !== "ALL" && item.region !== regFilter) return false;
+    if (!q) return true;
+    const base = `${item.display_name || ""} ${item.id || ""} ${item.region || ""} ${item.account_label || ""} ${extraFn ? extraFn(item) : ""}`.toLowerCase();
+    return base.includes(q);
+  });
+}
+
+function renderAwsDomainShell(container, stageClass, { title, dotColor, syncInfo, syncing, controlsBarId, tabsBarId, bodyId }) {
+  const errMsg = awsApiError
+    ? `<div class="alert-error"><span>${escapeHtml(awsApiError)}</span></div>`
+    : (syncInfo.last_error ? `<div class="alert-error"><span>Sync warning: ${escapeHtml(syncInfo.last_error)}</span></div>` : "");
+  container.innerHTML = `
+    <div class="${stageClass}" style="display:flex;flex-direction:column;flex:1;min-height:0;">
+      ${errMsg}
+      <div class="sync-bar">
+        <div class="sync-meta">
+          <span class="sync-chip"><span class="dot-indicator" style="background-color:${dotColor};"></span>${escapeHtml(title)}</span>
+          <span class="sync-chip"><span class="dot-indicator" style="background-color:#10b981;"></span>Last Sync: ${escapeHtml(formatUtc(syncInfo.last_sync_at))}</span>
+          <span class="sync-chip"><span class="dot-indicator" style="background-color:var(--vcn-accent);"></span>Inventory Sync: ${escapeHtml(String(syncInfo.sync_interval_minutes || 60))} mins</span>
+          ${syncInfo.next_sync_at ? `<span class="sync-chip">Next Sync: ${escapeHtml(formatUtc(syncInfo.next_sync_at))}</span>` : ""}
+        </div>
+        <div class="sync-controls" id="${controlsBarId}"></div>
+      </div>
+      <div class="net-tabs" id="${tabsBarId}"></div>
+      <div id="${bodyId}" style="flex:1;display:flex;flex-direction:column;"></div>
+    </div>
+  `;
+}
+
+// =========================================================================
+// AWS EBS Storage & Data Lifecycle Manager (DLM) Module
+// =========================================================================
+function setAwsStorageTab(tabId) {
+  activeAwsStorageTab = tabId;
+  sessionStorage.setItem("nmon_aws_storage_tab", tabId);
+  renderAwsStorageControlsAndBody(true);
+}
+
+function selectAwsStorageFilter(kind, value) {
+  closeAllDropdowns();
+  if (kind === "account") awsStorageAccountFilter = value;
+  else if (kind === "region") awsStorageRegionFilter = value;
+  renderAwsStorageControlsAndBody(false);
+}
+
+function renderAwsStorageModule(container, stageClass) {
+  renderAwsDomainShell(container, stageClass, {
+    title: "AWS EBS Storage & Lifecycle Manager",
+    dotColor: "#0284c7",
+    syncInfo: awsStorageData.sync_info || {},
+    syncing: awsStorageIsSyncing,
+    controlsBarId: "awsStorageSyncControlsBar",
+    tabsBarId: "awsStorageTabsBar",
+    bodyId: "awsStorageTabBody"
+  });
+  renderAwsStorageControlsAndBody(false);
+}
+
+function renderAwsStorageControlsAndBody(animateBody) {
+  const summary = awsStorageData.summary || {};
+  const allItems = [
+    ...(awsStorageData.volumes || []),
+    ...(awsStorageData.snapshots || []),
+    ...(awsStorageData.lifecycle_policies || [])
+  ];
+  const { acctOpts, regOpts } = buildAwsAcctAndRegionOptions(allItems);
+
+  const controlsEl = document.getElementById("awsStorageSyncControlsBar");
+  if (controlsEl) {
+    controlsEl.innerHTML = `
+      ${buildAwsScopedDropdown("awsStAcct", "selectAwsStorageFilter", "account", awsStorageAccountFilter, acctOpts, "#ff9900")}
+      ${buildAwsScopedDropdown("awsStReg", "selectAwsStorageFilter", "region", awsStorageRegionFilter, regOpts, "#0ea5e9")}
+      <input type="text" class="filter-input" placeholder="Search volume, snapshot, DLM..." value="${escapeHtml(awsStorageSearchFilter)}" oninput="awsStorageSearchFilter=this.value; renderAwsStorageBodyOnly(false);" />
+      <button type="button" class="btn-primary" onclick="syncAwsStorageNow()" ${awsStorageIsSyncing ? "disabled" : ""}>
+        ${awsStorageIsSyncing ? "Syncing Storage..." : "Sync Now"}
+      </button>
+    `;
+  }
+
+  const tabsEl = document.getElementById("awsStorageTabsBar");
+  if (tabsEl) {
+    const cntMap = {
+      volumes: summary.volumes ?? (awsStorageData.volumes || []).length,
+      snapshots: summary.snapshots ?? (awsStorageData.snapshots || []).length,
+      lifecycle_policies: summary.lifecycle_policies ?? (awsStorageData.lifecycle_policies || []).length
+    };
+    tabsEl.innerHTML = AWS_STORAGE_TABS.map(tab => `
+      <button type="button" class="net-tab ${activeAwsStorageTab === tab.id ? "active" : ""}" onclick="setAwsStorageTab('${tab.id}')">
+        <span>${escapeHtml(tab.label)}</span>
+        <span class="tab-count">${cntMap[tab.id] ?? 0}</span>
+      </button>
+    `).join("");
+  }
+
+  renderAwsStorageBodyOnly(animateBody);
+}
+
+function renderAwsStorageBodyOnly(animate) {
+  const target = document.getElementById("awsStorageTabBody");
+  if (!target) return;
+  const animClass = animate ? "subtab-stage" : "";
+  let html = "";
+  if (activeAwsStorageTab === "volumes") html = renderAwsVolumesView();
+  else if (activeAwsStorageTab === "snapshots") html = renderAwsSnapshotsView();
+  else if (activeAwsStorageTab === "lifecycle_policies") html = renderAwsDlmPoliciesView();
+  target.innerHTML = `<div class="${animClass}">${html}</div>`;
+}
+
+function renderAwsVolumesView() {
+  const items = filterAwsScopedItems(awsStorageData.volumes, awsStorageAccountFilter, awsStorageRegionFilter, awsStorageSearchFilter, v =>
+    `${v.volume_id} ${v.volume_type} ${v.availability_zone} ${v.snapshot_id} ${(v.attachments || []).map(a => `${a.instance_id} ${a.instance_name} ${a.device}`).join(" ")}`
+  );
+  if (!items.length) return `<div class="empty-state">No EBS Volumes found in the selected scope.</div>`;
+  return `
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Volume Name</th><th>Volume ID</th><th>Type / Size</th><th>IOPS / Throughput</th><th>Attached Instance / Device</th><th>Encryption / Snapshot</th><th>Availability Zone</th><th>Created</th><th>State</th></tr></thead>
+        <tbody>
+          ${items.map(v => {
+            const attHtml = (v.attachments || []).length
+              ? (v.attachments || []).map(a => `${escapeHtml(a.instance_name)} <span class="field-hint">(<code>${escapeHtml(a.instance_id)}</code> · <code>${escapeHtml(a.device)}</code>${a.delete_on_termination ? " · DoT" : ""})</span>`).join("<br/>")
+              : `<span class="field-hint">Not attached</span>`;
+            const perf = [v.iops ? `${v.iops} IOPS` : "", v.throughput ? `${v.throughput} MB/s` : ""].filter(Boolean).join(" · ") || "-";
+            return `
+              <tr>
+                <td>${escapeHtml(v.display_name)}${v.multi_attach_enabled ? ` <span class="color-pill pill-vcn">Multi-Attach</span>` : ""}</td>
+                <td><code>${escapeHtml(v.volume_id)}</code></td>
+                <td><span class="color-pill pill-subnet">${escapeHtml(v.volume_type)}</span> <strong>${escapeHtml(String(v.size_gb ?? 0))} GiB</strong></td>
+                <td>${escapeHtml(perf)}</td>
+                <td>${attHtml}</td>
+                <td>${v.encrypted ? `<span class="color-pill pill-gw">Encrypted</span>` : `<span class="color-pill pill-neutral">Unencrypted</span>`}${v.snapshot_id && v.snapshot_id !== "-" ? `<div class="field-hint">From <code>${escapeHtml(v.snapshot_id)}</code></div>` : ""}</td>
+                <td>${escapeHtml(v.availability_zone)} <div class="field-hint">${escapeHtml(v.region)}</div></td>
+                <td style="font-size:12px;">${escapeHtml(formatUtc(v.create_time))}</td>
+                <td>${awsStatePill(v.state)}</td>
+              </tr>
+            `;
+          }).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderAwsSnapshotsView() {
+  const items = filterAwsScopedItems(awsStorageData.snapshots, awsStorageAccountFilter, awsStorageRegionFilter, awsStorageSearchFilter, s =>
+    `${s.snapshot_id} ${s.volume_id} ${s.description} ${s.storage_tier}`
+  );
+  if (!items.length) return `<div class="empty-state">No EBS Snapshots owned by this account in the selected scope.</div>`;
+  return `
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Snapshot Name</th><th>Snapshot ID</th><th>Source Volume</th><th>Volume Size / Full Size</th><th>Progress / Tier</th><th>Encrypted</th><th>Description</th><th>Started</th><th>Region</th><th>State</th></tr></thead>
+        <tbody>
+          ${items.map(s => {
+            const fullGiB = s.full_snapshot_size_bytes ? ` (${(s.full_snapshot_size_bytes / (1024 ** 3)).toFixed(2)} GiB full)` : "";
+            return `
+              <tr>
+                <td>${escapeHtml(s.display_name)}</td>
+                <td><code>${escapeHtml(s.snapshot_id)}</code></td>
+                <td><code>${escapeHtml(s.volume_id)}</code></td>
+                <td><strong>${escapeHtml(String(s.volume_size_gb ?? 0))} GiB</strong><div class="field-hint">${escapeHtml(fullGiB)}</div></td>
+                <td>${escapeHtml(s.progress)} · <span class="color-pill pill-neutral">${escapeHtml(s.storage_tier)}</span></td>
+                <td>${s.encrypted ? `<span class="color-pill pill-gw">Yes</span>` : "No"}</td>
+                <td style="font-size:12px;max-width:260px;">${escapeHtml(s.description)}</td>
+                <td style="font-size:12px;">${escapeHtml(formatUtc(s.start_time))}</td>
+                <td>${escapeHtml(s.region)}</td>
+                <td>${awsStatePill(s.state)}</td>
+              </tr>
+            `;
+          }).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderAwsDlmPoliciesView() {
+  const items = filterAwsScopedItems(awsStorageData.lifecycle_policies, awsStorageAccountFilter, awsStorageRegionFilter, awsStorageSearchFilter, p =>
+    `${p.policy_id} ${p.policy_type} ${(p.resource_types || []).join(" ")} ${(p.target_tags || []).join(" ")} ${(p.schedules_summary || []).join(" ")}`
+  );
+  if (!items.length) return `<div class="empty-state">No Data Lifecycle Manager (DLM) Policies found in the selected scope.</div>`;
+  return `
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Description / Policy</th><th>Policy ID</th><th>Type / Targets</th><th>Target Tags</th><th>Schedules & Retention</th><th>IAM Role</th><th>Region</th><th>State</th></tr></thead>
+        <tbody>
+          ${items.map(p => `
+            <tr>
+              <td>${escapeHtml(p.display_name)}${p.default_policy ? ` <span class="color-pill pill-vcn">Default</span>` : ""}</td>
+              <td><code>${escapeHtml(p.policy_id)}</code></td>
+              <td><span class="color-pill pill-rt">${escapeHtml(p.policy_type)}</span><div class="field-hint">${escapeHtml((p.resource_types || []).join(", ") || "-")}</div></td>
+              <td>${(p.target_tags || []).length ? (p.target_tags || []).map(t => `<span class="color-pill pill-subnet">${escapeHtml(t)}</span>`).join(" ") : "-"}</td>
+              <td style="font-size:12px;">${(p.schedules_summary || []).length ? (p.schedules_summary || []).map(sc => `<div>${escapeHtml(sc)}</div>`).join("") : "-"}</td>
+              <td style="font-size:12px;"><code>${escapeHtml(p.execution_role_arn)}</code></td>
+              <td>${escapeHtml(p.region)}</td>
+              <td>${awsStatePill(p.state)}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+// =========================================================================
+// AWS Elastic Load Balancing (ELBv2: Load Balancers, Target Groups, Trust Stores)
+// =========================================================================
+function setAwsLbTab(tabId) {
+  activeAwsLbTab = tabId;
+  sessionStorage.setItem("nmon_aws_lb_tab", tabId);
+  renderAwsLbControlsAndBody(true);
+}
+
+function toggleAwsLbItem(key) {
+  if (expandedAwsLbItems.has(key)) expandedAwsLbItems.delete(key);
+  else expandedAwsLbItems.add(key);
+  renderAwsLbBodyOnly(false);
+}
+
+function selectAwsLbFilter(kind, value) {
+  closeAllDropdowns();
+  if (kind === "account") awsLbAccountFilter = value;
+  else if (kind === "region") awsLbRegionFilter = value;
+  renderAwsLbControlsAndBody(false);
+}
+
+function renderAwsLbModule(container, stageClass) {
+  renderAwsDomainShell(container, stageClass, {
+    title: "AWS Elastic Load Balancing (ALB / NLB / GWLB)",
+    dotColor: "#7c3aed",
+    syncInfo: awsLbData.sync_info || {},
+    syncing: awsLbIsSyncing,
+    controlsBarId: "awsLbSyncControlsBar",
+    tabsBarId: "awsLbTabsBar",
+    bodyId: "awsLbTabBody"
+  });
+  renderAwsLbControlsAndBody(false);
+}
+
+function renderAwsLbControlsAndBody(animateBody) {
+  const summary = awsLbData.summary || {};
+  const allItems = [
+    ...(awsLbData.load_balancers || []),
+    ...(awsLbData.target_groups || []),
+    ...(awsLbData.trust_stores || [])
+  ];
+  const { acctOpts, regOpts } = buildAwsAcctAndRegionOptions(allItems);
+
+  const controlsEl = document.getElementById("awsLbSyncControlsBar");
+  if (controlsEl) {
+    controlsEl.innerHTML = `
+      ${buildAwsScopedDropdown("awsLbAcct", "selectAwsLbFilter", "account", awsLbAccountFilter, acctOpts, "#ff9900")}
+      ${buildAwsScopedDropdown("awsLbReg", "selectAwsLbFilter", "region", awsLbRegionFilter, regOpts, "#0ea5e9")}
+      <input type="text" class="filter-input" placeholder="Search LB, DNS, target group, trust store..." value="${escapeHtml(awsLbSearchFilter)}" oninput="awsLbSearchFilter=this.value; renderAwsLbBodyOnly(false);" />
+      <button type="button" class="btn-primary" onclick="syncAwsLbNow()" ${awsLbIsSyncing ? "disabled" : ""}>
+        ${awsLbIsSyncing ? "Syncing ELBv2..." : "Sync Now"}
+      </button>
+    `;
+  }
+
+  const tabsEl = document.getElementById("awsLbTabsBar");
+  if (tabsEl) {
+    const cntMap = {
+      load_balancers: summary.load_balancers ?? (awsLbData.load_balancers || []).length,
+      target_groups: summary.target_groups ?? (awsLbData.target_groups || []).length,
+      trust_stores: summary.trust_stores ?? (awsLbData.trust_stores || []).length
+    };
+    tabsEl.innerHTML = AWS_LB_TABS.map(tab => `
+      <button type="button" class="net-tab ${activeAwsLbTab === tab.id ? "active" : ""}" onclick="setAwsLbTab('${tab.id}')">
+        <span>${escapeHtml(tab.label)}</span>
+        <span class="tab-count">${cntMap[tab.id] ?? 0}</span>
+      </button>
+    `).join("");
+  }
+
+  renderAwsLbBodyOnly(animateBody);
+}
+
+function renderAwsLbBodyOnly(animate) {
+  const target = document.getElementById("awsLbTabBody");
+  if (!target) return;
+  const animClass = animate ? "subtab-stage" : "";
+  let html = "";
+  if (activeAwsLbTab === "load_balancers") html = renderAwsLoadBalancersView();
+  else if (activeAwsLbTab === "target_groups") html = renderAwsTargetGroupsView();
+  else if (activeAwsLbTab === "trust_stores") html = renderAwsTrustStoresView();
+  target.innerHTML = `<div class="${animClass}">${html}</div>`;
+}
+
+function renderAwsLoadBalancersView() {
+  const items = filterAwsScopedItems(awsLbData.load_balancers, awsLbAccountFilter, awsLbRegionFilter, awsLbSearchFilter, lb =>
+    `${lb.dns_name} ${lb.lb_type} ${lb.scheme} ${lb.vpc_name} ${(lb.private_ips || []).join(" ")} ${(lb.public_ips || []).join(" ")} ${(lb.security_groups || []).map(g => `${g.group_name} ${g.group_id}`).join(" ")} ${(lb.network_acls || []).map(n => `${n.display_name} ${n.network_acl_id}`).join(" ")} ${lb.load_balancer_arn}`
+  );
+  if (!items.length) return `<div class="empty-state">No Elastic Load Balancers found in the selected scope.</div>`;
+
+  const cards = items.map(lb => {
+    const k = `lb:${lb.id}`;
+    const isOpen = Boolean(awsLbSearchFilter.trim()) || expandedAwsLbItems.has(k);
+    const sgList = lb.security_groups || [];
+    const naclList = lb.network_acls || [];
+    const privIps = lb.private_ips || [];
+    const pubIps = lb.public_ips || [];
+
+    const sgBadges = sgList.map(g => `<span class="color-pill pill-nsg">${escapeHtml(g.group_name || g.group_id)} <code>(${escapeHtml(g.group_id)})</code></span>`).join(" ") || "-";
+    const naclBadges = naclList.map(n => `<span class="color-pill pill-sec">${escapeHtml(n.display_name || n.network_acl_id)} <code>(${escapeHtml(n.network_acl_id)})</code>${n.is_default ? " · Default" : ""}</span>`).join(" ") || "-";
+
+    const subnetsList = (lb.subnets && lb.subnets.length)
+      ? lb.subnets
+      : (lb.availability_zones || []).map(az => ({
+          subnet_id: az.subnet_id,
+          subnet_name: az.subnet_name || az.subnet_id,
+          cidr_block: az.subnet_cidr || "-",
+          availability_zone: az.zone_name || "-"
+        }));
+    const subnetRowsHtml = subnetsList.length ? subnetsList.map(sn => `
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;font-size:12.5px;line-height:1.35;">
+        <span class="color-pill pill-subnet">${escapeHtml(sn.subnet_name || sn.subnet_id)}</span>
+        <code>${escapeHtml(sn.cidr_block || "-")}</code>
+        <span class="field-hint">(<code>${escapeHtml(sn.subnet_id)}</code> · ${escapeHtml(sn.availability_zone || "-")})</span>
+      </div>
+    `).join("") : "-";
+
+    const lstTable = (lb.listeners || []).length ? `
+      <div class="table-wrap" style="margin-top:8px;">
+        <table>
+          <thead><tr><th>Listener Name</th><th>Protocol : Port</th><th>SSL Policy / Certs</th><th>mTLS</th><th>Default Action(s)</th></tr></thead>
+          <tbody>
+            ${(lb.listeners || []).map(l => {
+              const lname = l.listener_name || `${lb.display_name} (${l.protocol}:${l.port ?? "-"})`;
+              return `
+              <tr>
+                <td><strong>${escapeHtml(lname)}</strong></td>
+                <td><span class="color-pill pill-vcn">${escapeHtml(l.protocol)}:${escapeHtml(String(l.port ?? "-"))}</span></td>
+                <td>${escapeHtml(l.ssl_policy)} (${l.certificates_count || 0} cert)</td>
+                <td>${l.mtls_mode && l.mtls_mode !== "off" ? `<span class="color-pill pill-sec">${escapeHtml(l.mtls_mode)}</span>` : "off"}</td>
+                <td style="font-size:12px;">${escapeHtml((l.default_actions || []).join(", ") || "-")}</td>
+              </tr>
+            `;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>
+    ` : `<div class="field-hint">No listeners configured on this Load Balancer.</div>`;
+
+    const ipHeaderPills = [
+      ...pubIps.slice(0, 2).map(ip => `<span class="color-pill pill-gw">Public: <code>${escapeHtml(ip)}</code></span>`),
+      ...privIps.slice(0, 2).map(ip => `<span class="color-pill pill-subnet">Private: <code>${escapeHtml(ip)}</code></span>`)
+    ].join(" ");
+
+    return `
+      <div class="vcn-group-card ${isOpen ? "expanded" : ""}" data-aws-lb-item="${escapeAttr(k)}">
+        <button type="button" class="vcn-group-header" onclick="toggleAwsLbItem('${escapeAttr(k)}')">
+          <div class="vcn-group-left">
+            ${chevronSvg()}
+            <span class="icon-badge icon-vcn">${vcnIconSvg()}</span>
+            <span class="vcn-group-title">${escapeHtml(lb.display_name)}</span>
+            <span class="color-pill pill-vcn">${escapeHtml(lb.lb_type)} · ${escapeHtml(lb.scheme)}</span>
+            <span class="color-pill pill-rt"><code>${escapeHtml(lb.dns_name)}</code></span>
+            ${ipHeaderPills}
+          </div>
+          <div class="vcn-group-right">
+            <span class="color-pill pill-subnet">${(lb.listeners || []).length} Listener(s)</span>
+            <span class="color-pill pill-nsg">${sgList.length} SG · ${naclList.length} NACL</span>
+            <span class="color-pill pill-neutral">${escapeHtml(lb.region)}</span>
+            ${awsStatePill(lb.state)}
+          </div>
+        </button>
+        <div class="vcn-group-body">
+          <div class="aws-lb-kv-grid">
+            <div>
+              ${awsKvRow("DNS Name", `<code>${escapeHtml(lb.dns_name)}</code>`)}
+              ${awsKvRow("Public IPv4 Address(es)", pubIps.length ? pubIps.map(ip => `<code>${escapeHtml(ip)}</code>`).join(", ") : "-")}
+              ${awsKvRow("Private IPv4 Address(es)", privIps.length ? privIps.map(ip => `<code>${escapeHtml(ip)}</code>`).join(", ") : "-")}
+              ${awsKvRow("Account / Region", `${escapeHtml(lb.account_label || lb.account_id)} (${escapeHtml(lb.region)})`)}
+              ${awsKvRow("VPC (VCN) / IP Type", `${escapeHtml(lb.vpc_name)} <code>(${escapeHtml(lb.vpc_id)})</code> · ${escapeHtml(lb.ip_address_type)}`)}
+              ${awsKvRow("Subnets & CIDRs", subnetRowsHtml)}
+              ${awsKvRow("Hosted Zone / Created", `<code>${escapeHtml(lb.canonical_hosted_zone_id)}</code> · ${escapeHtml(formatUtc(lb.created_time))}`)}
+            </div>
+            <div>
+              ${awsKvRow("Attached Security Groups", sgBadges)}
+              ${awsKvRow("Attached Network ACLs (NACLs)", naclBadges)}
+              ${awsKvRow("Idle Timeout / Cross-Zone", `${escapeHtml(lb.idle_timeout_sec)}s · Cross-Zone: ${lb.cross_zone_enabled ? "Enabled" : "Disabled"}`)}
+              ${awsKvRow("Deletion Protection / S3 Logs", `Prot: ${lb.deletion_protection ? "Yes" : "No"} · Logs: ${lb.access_logs_enabled ? escapeHtml(lb.access_logs_bucket) : "Off"}`)}
+            </div>
+          </div>
+          ${lstTable}
+        </div>
+      </div>
+    `;
+  }).join("");
+  return `<div class="vcn-group-list">${cards}</div>`;
+}
+
+function renderAwsTargetGroupsView() {
+  const items = filterAwsScopedItems(awsLbData.target_groups, awsLbAccountFilter, awsLbRegionFilter, awsLbSearchFilter, tg =>
+    `${tg.target_group_arn} ${tg.protocol} ${tg.target_type} ${tg.vpc_name} ${(tg.load_balancer_names || []).join(" ")} ${(tg.targets || []).map(t => `${t.target_name || ""} ${t.target_id} ${t.private_ip || ""} ${t.public_ip || ""} ${t.state}`).join(" ")}`
+  );
+  if (!items.length) return `<div class="empty-state">No ELBv2 Target Groups found in the selected scope.</div>`;
+
+  const cards = items.map(tg => {
+    const k = `tg:${tg.id}`;
+    const isOpen = Boolean(awsLbSearchFilter.trim()) || expandedAwsLbItems.has(k);
+    const hc = tg.health_check || {};
+    const targetsHtml = (tg.targets || []).length ? `
+      <div class="table-wrap" style="margin-top:8px;">
+        <table>
+          <thead><tr><th>Backend Name</th><th>Target ID</th><th>Private IP</th><th>Public IP</th><th>Port</th><th>Availability Zone</th><th>Health Port</th><th>Health State</th><th>Details</th></tr></thead>
+          <tbody>
+            ${(tg.targets || []).map(t => `
+              <tr>
+                <td><strong>${escapeHtml(t.target_name || t.target_id)}</strong>${t.instance_type ? ` <span class="field-hint">(${escapeHtml(t.instance_type)})</span>` : ""}</td>
+                <td><code>${escapeHtml(t.target_id)}</code></td>
+                <td>${t.private_ip && t.private_ip !== "-" ? `<span class="color-pill pill-subnet"><code>${escapeHtml(t.private_ip)}</code></span>` : "-"}</td>
+                <td>${t.public_ip ? `<code>${escapeHtml(t.public_ip)}</code>` : "-"}</td>
+                <td>${escapeHtml(String(t.port ?? "-"))}</td>
+                <td>${escapeHtml(t.availability_zone)}</td>
+                <td>${escapeHtml(t.health_check_port)}</td>
+                <td>${awsStatePill(t.state)}</td>
+                <td style="font-size:12px;">${escapeHtml(t.reason ? `${t.reason}${t.description ? ` — ${t.description}` : ""}` : (t.description || "-"))}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+    ` : `<div class="field-hint">No registered targets in this Target Group.</div>`;
+
+    const backendPreview = (tg.targets || []).slice(0, 2).map(t =>
+      `<span class="color-pill pill-vcn">${escapeHtml(t.target_name || t.target_id)}${t.private_ip && t.private_ip !== "-" ? ` (${escapeHtml(t.private_ip)})` : ""}</span>`
+    ).join(" ");
+
+    return `
+      <div class="vcn-group-card ${isOpen ? "expanded" : ""}" data-aws-lb-item="${escapeAttr(k)}">
+        <button type="button" class="vcn-group-header" onclick="toggleAwsLbItem('${escapeAttr(k)}')">
+          <div class="vcn-group-left">
+            ${chevronSvg()}
+            <span class="icon-badge icon-subnet">${vcnIconSvg()}</span>
+            <span class="vcn-group-title">${escapeHtml(tg.display_name)}</span>
+            <span class="color-pill pill-rt">${escapeHtml(tg.protocol)}:${escapeHtml(String(tg.port ?? "-"))}</span>
+            <span class="color-pill pill-subnet">${escapeHtml(tg.target_type)}</span>
+            ${backendPreview}
+          </div>
+          <div class="vcn-group-right">
+            <span class="color-pill pill-gw">${tg.healthy_targets || 0} Healthy</span>
+            ${tg.unhealthy_targets > 0 ? `<span class="status-pill status-stopped">${tg.unhealthy_targets} Unhealthy</span>` : ""}
+            <span class="color-pill pill-neutral">${tg.total_targets || 0} Total</span>
+            <span class="color-pill pill-neutral">${escapeHtml(tg.region)}</span>
+          </div>
+        </button>
+        <div class="vcn-group-body">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-bottom:8px;">
+            <div>
+              ${awsKvRow("Target Type / Protocol", `${escapeHtml(tg.target_type)} · ${escapeHtml(tg.protocol)}:${escapeHtml(String(tg.port ?? "-"))} (${escapeHtml(tg.protocol_version)})`)}
+              ${awsKvRow("VPC / IP Type", `${escapeHtml(tg.vpc_name)} · ${escapeHtml(tg.ip_address_type)}`)}
+              ${awsKvRow("Attached Load Balancers", (tg.load_balancer_names || []).length ? escapeHtml(tg.load_balancer_names.join(", ")) : "Unassociated")}
+            </div>
+            <div>
+              ${awsKvRow("Health Check Endpoint", hc.enabled ? `${escapeHtml(hc.protocol)}:${escapeHtml(hc.port)} ${escapeHtml(hc.path)}` : "Disabled")}
+              ${awsKvRow("Thresholds / Matcher", `Healthy: ${hc.healthy_threshold ?? "-"} · Unhealthy: ${hc.unhealthy_threshold ?? "-"} · Interval: ${hc.interval_seconds ?? "-"}s · Timeout: ${hc.timeout_seconds ?? "-"}s · Code: ${escapeHtml(hc.matcher)}`)}
+            </div>
+          </div>
+          ${targetsHtml}
+        </div>
+      </div>
+    `;
+  }).join("");
+  return `<div class="vcn-group-list">${cards}</div>`;
+}
+
+function renderAwsTrustStoresView() {
+  const items = filterAwsScopedItems(awsLbData.trust_stores, awsLbAccountFilter, awsLbRegionFilter, awsLbSearchFilter, ts =>
+    `${ts.trust_store_arn} ${ts.status}`
+  );
+  if (!items.length) return `<div class="empty-state">No ELBv2 Mutual TLS (mTLS) Trust Stores found in the selected scope.</div>`;
+
+  return `
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Trust Store Name</th><th>Trust Store ARN</th><th>CA Certificates</th><th>Revoked Entries / Revocations</th><th>Listener Associations</th><th>Region</th><th>Status</th></tr></thead>
+        <tbody>
+          ${items.map(ts => {
+            const revs = (ts.revocations || []).map(r => `#${r.revocation_id} (${r.revocation_type}: ${r.revoked_entries})`).join(", ") || "-";
+            const assocs = (ts.associations || []).length ? (ts.associations || []).map(a => `<code>${escapeHtml(a.resource_arn)}</code>`).join("<br/>") : "None";
+            return `
+              <tr>
+                <td>${escapeHtml(ts.display_name)}</td>
+                <td><code>${escapeHtml(ts.trust_store_arn)}</code></td>
+                <td><strong>${escapeHtml(String(ts.number_of_ca_certificates ?? 0))}</strong></td>
+                <td>${escapeHtml(String(ts.total_revoked_entries ?? 0))} <div class="field-hint">${escapeHtml(revs)}</div></td>
+                <td style="font-size:12px;">${assocs}</td>
+                <td>${escapeHtml(ts.region)}</td>
+                <td>${awsStatePill(ts.status)}</td>
+              </tr>
+            `;
+          }).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+// ==================== AWS DATABASES (RDS & AURORA) ====================
+let awsDbData = {
+  sync_info: { last_sync_at: null, next_sync_at: null, sync_interval_minutes: 5, is_syncing: false, last_error: "", account_results: [] },
+  summary: { db_clusters: 0, db_instances: 0, available: 0, multi_az: 0, aurora_pg: 0, pending_maintenance: 0, snapshots: 0 },
+  db_clusters: [],
+  db_instances: [],
+  db_cluster_snapshots: [],
+  db_snapshots: []
+};
+let activeAwsDbTab = sessionStorage.getItem("nmon_aws_db_tab") || "databases";
+let awsDbIsSyncing = false;
+let awsDbAccountFilter = "ALL";
+let awsDbRegionFilter = "ALL";
+let awsDbEngineFilter = "ALL";
+let awsDbSearchFilter = "";
+let awsSelectedDbKey = "";
+let awsDbInnerTabMap = {};
+let awsDbExpandedClusters = new Set();
+let awsDbSnapKindFilter = "ALL";
+let awsSelectedSnapKey = "";
+
+function toggleAwsDbClusterExpand(cid) {
+  if (awsDbExpandedClusters.has(cid)) awsDbExpandedClusters.delete(cid);
+  else awsDbExpandedClusters.add(cid);
+  renderPage(false);
+}
+
+function selectAwsDbFilter(kind, value) {
+  closeAllDropdowns();
+  if (kind === "account") awsDbAccountFilter = value;
+  else if (kind === "region") awsDbRegionFilter = value;
+  else if (kind === "engine") awsDbEngineFilter = value;
+  renderPage(false);
+}
+
+function buildAwsDbDropdown(id, kind, selectedValue, options, dotColor) {
+  const active = options.find(o => o.value === selectedValue) || options[0] || { label: "All", color: dotColor };
+  const optsHtml = options.map(opt => `
+    <button type="button" class="graphic-option ${opt.value === selectedValue ? "selected" : ""}" onclick="selectAwsDbFilter('${kind}', '${escapeAttr(opt.value)}')">
+      <span class="dot-indicator" style="background-color:${opt.color || dotColor};"></span>
+      <span>${escapeHtml(opt.label)}</span>
+    </button>
+  `).join("");
+  return `
+    <div class="graphic-select" id="dd-${id}">
+      <button type="button" class="graphic-select-btn" onclick="toggleGraphicDropdown('${id}', event)">
+        <span style="display:flex;align-items:center;gap:8px;overflow:hidden;">
+          <span class="dot-indicator" style="background-color:${active.color || dotColor};"></span>
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(active.label)}</span>
+        </span>
+        ${chevronSvg()}
+      </button>
+      <div class="graphic-select-menu">${optsHtml}</div>
+    </div>
+  `;
+}
+
+async function fetchAwsDbData(shouldRender = true) {
+  try {
+    const res = await fetch(`${API_BASE}/aws/databases`);
+    if (res.ok) {
+      awsDbData = await res.json();
+    }
+  } catch (err) {
+    // Handled cleanly in UI
+  }
+  if (shouldRender && activeCloudProvider === "AWS" && currentPage === "Databases") {
+    renderPage(false);
+  }
+}
+
+async function syncAwsDbNow() {
+  if (awsDbIsSyncing) return;
+  awsDbIsSyncing = true;
+  awsApiError = "";
+  renderPage(false);
+  try {
+    const res = await fetch(`${API_BASE}/aws/databases/sync`, { method: "POST" });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || `AWS Databases sync failed (${res.status})`);
+    }
+    awsDbData = await res.json();
+  } catch (err) {
+    awsApiError = err.message || "Failed to sync AWS RDS & Aurora databases.";
+  } finally {
+    awsDbIsSyncing = false;
+    renderPage(false);
+  }
+}
+
+function setAwsDbTab(tabId) {
+  activeAwsDbTab = tabId;
+  sessionStorage.setItem("nmon_aws_db_tab", tabId);
+  renderPage(false);
+}
+
+function selectAwsDbRow(dbKey) {
+  awsSelectedDbKey = (awsSelectedDbKey === dbKey) ? "" : dbKey;
+  renderPage(false);
+}
+
+function setAwsDbInnerTab(dbKey, tabId) {
+  awsDbInnerTabMap[dbKey] = tabId;
+  renderPage(false);
+}
+
+function _awsDbRolePill(role) {
+  const r = String(role || "");
+  if (r.includes("Writer") || r.includes("Primary")) return `<span class="color-pill pill-vcn">${escapeHtml(r)}</span>`;
+  if (r.includes("Reader") || r.includes("replica")) return `<span class="color-pill pill-subnet">${escapeHtml(r)}</span>`;
+  return `<span class="color-pill pill-neutral">${escapeHtml(r || "Instance")}</span>`;
+}
+
+function _awsDbEngineLabel(engine, ver) {
+  const e = String(engine || "-");
+  const v = ver ? ` ${ver}` : "";
+  if (e === "aurora-postgresql") return `<span class="color-pill pill-nsg">Aurora PostgreSQL${escapeHtml(v)}</span>`;
+  if (e === "aurora-mysql") return `<span class="color-pill pill-rt">Aurora MySQL${escapeHtml(v)}</span>`;
+  return `<span class="color-pill pill-neutral">${escapeHtml(e + v)}</span>`;
+}
+
+function renderSelectedAwsDbInspector(db) {
+  const dbKey = `${db.account_id}:${db.region}:${db.db_identifier}`;
+  const activeTab = awsDbInnerTabMap[dbKey] || "connectivity";
+  const isAuroraPg = String(db.engine || "").toLowerCase().includes("aurora-postgresql");
+  const tabBtn = (id, lbl, cnt = null) => `<button type="button" class="inner-tab ${activeTab === id ? "active" : ""}" onclick="setAwsDbInnerTab('${escapeAttr(dbKey)}','${id}')">${lbl}${cnt !== null ? ` <span class="tab-count">${cnt}</span>` : ""}</button>`;
+
+  let bodyHtml = "";
+  if (activeTab === "connectivity") {
+    const sgHtml = (db.security_groups || []).length
+      ? db.security_groups.map(sg => `<span class="color-pill pill-sec" style="margin:2px 4px 2px 0;">${escapeHtml(sg.name ? `${sg.name} (${sg.id})` : sg.id)} · ${escapeHtml(sg.status)}</span>`).join("")
+      : "-";
+    const subRows = (db.subnets || []).length
+      ? db.subnets.map(s => `<tr><td><code>${escapeHtml(s.subnet_id)}</code></td><td>${escapeHtml(s.az)}</td><td>${awsStatePill(s.status)}</td></tr>`).join("")
+      : `<tr><td colspan="3">No subnet details reported by AWS</td></tr>`;
+    const memberRows = (db.cluster_members || []).length
+      ? db.cluster_members.map(m => `<tr><td><strong>${escapeHtml(m.db_identifier)}</strong></td><td>${_awsDbRolePill(m.role)}</td><td>Tier ${escapeHtml(String(m.promotion_tier ?? "-"))}</td><td>${escapeHtml(m.parameter_group_status || "-")}</td></tr>`).join("")
+      : "";
+
+    bodyHtml = `
+      <div class="inst-detail-grid">
+        <div class="line-section inst-card-net">
+          <div class="line-section-head">
+            <span style="color:var(--vcn-accent);">Endpoints &amp; Network Access</span>
+            ${awsStatePill(db.status)}
+          </div>
+          <div class="line-kv-list">
+            ${awsKvRow("DB Identifier", `<strong>${escapeHtml(db.db_identifier)}</strong>`)}
+            ${awsKvRow("Instance Endpoint", db.endpoint ? `<code>${escapeHtml(db.endpoint)}</code>` : "-")}
+            ${db.writer_endpoint ? awsKvRow("Cluster Writer Endpoint", `<code>${escapeHtml(db.writer_endpoint)}</code>`) : ""}
+            ${db.reader_endpoint ? awsKvRow("Cluster Reader Endpoint", `<code>${escapeHtml(db.reader_endpoint)}</code>`) : ""}
+            ${awsKvRow("Port", escapeHtml(String(db.port ?? "-")))}
+            ${awsKvRow("Publicly Accessible", db.publicly_accessible ? `<span class="status-pill status-warning">Yes</span>` : `<span class="status-pill status-enabled">No</span>`)}
+          </div>
+        </div>
+        <div class="line-section inst-card-place">
+          <div class="line-section-head">
+            <span style="color:var(--rt-accent);">VPC, Subnets &amp; Security Groups</span>
+            <span class="color-pill pill-neutral">${escapeHtml(db.region || "-")}</span>
+          </div>
+          <div class="line-kv-list">
+            ${awsKvRow("VPC", db.vpc_name ? `${escapeHtml(db.vpc_name)} <span class="field-hint">(${escapeHtml(db.vpc_id)})</span>` : (db.vpc_id || "-"))}
+            ${awsKvRow("DB Subnet Group", escapeHtml(db.db_subnet_group || "-"))}
+            ${awsKvRow("Security Groups", sgHtml)}
+            ${awsKvRow("Region & AZ", escapeHtml(db.region_az || "-"))}
+            ${awsKvRow("Multi-AZ", db.multi_az ? `<span class="status-pill status-enabled">Yes</span>` : `<span class="status-pill status-disabled">No</span>`)}
+            ${awsKvRow("Certificate Authority", escapeHtml(db.ca_certificate_id || "-"))}
+          </div>
+        </div>
+      </div>
+      ${memberRows ? `
+        <div class="line-section inst-card-compute" style="margin-top:10px;">
+          <div class="line-section-head">
+            <span style="color:var(--subnet-accent);">Aurora Cluster Members &amp; Failover Priority</span>
+            <span class="color-pill pill-nsg">${db.cluster_members.length} Member(s)</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Aurora Cluster Member</th><th>Role</th><th>Failover Priority</th><th>Parameter Group Status</th></tr></thead>
+              <tbody>${memberRows}</tbody>
+            </table>
+          </div>
+        </div>
+      ` : ""}
+      <div class="line-section inst-card-vol" style="margin-top:10px;">
+        <div class="line-section-head">
+          <span style="color:var(--vcn-accent);">DB Subnet Group Subnets</span>
+          <span class="color-pill pill-neutral">${(db.subnets || []).length} Subnet(s)</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Subnet ID</th><th>Availability Zone</th><th>Status</th></tr></thead>
+            <tbody>${subRows}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  } else if (activeTab === "monitoring") {
+    const cpuVal = db.cpu_percent !== null && db.cpu_percent !== undefined ? `${db.cpu_percent}%` : "-";
+    const connVal = db.db_connections !== null && db.db_connections !== undefined ? `${db.db_connections} connections` : "-";
+    const memVal = db.freeable_memory_mb !== null && db.freeable_memory_mb !== undefined ? `${db.freeable_memory_mb} MB` : "-";
+    const readVal = db.read_iops !== null && db.read_iops !== undefined ? `${db.read_iops} IOPS` : "-";
+    const writeVal = db.write_iops !== null && db.write_iops !== undefined ? `${db.write_iops} IOPS` : "-";
+    const freeGbVal = db.free_storage_gb !== null && db.free_storage_gb !== undefined ? `${db.free_storage_gb} GiB` : "-";
+    bodyHtml = `
+      <div class="inst-detail-grid">
+        <div class="line-section inst-card-net">
+          <div class="line-section-head">
+            <span style="color:var(--vcn-accent);">CloudWatch RDS Telemetry (AWS/RDS)</span>
+            <span class="color-pill pill-vcn">${db.metrics_updated_at ? escapeHtml(formatUtc(db.metrics_updated_at)) : "Pending"}</span>
+          </div>
+          <div class="line-kv-list">
+            ${awsKvRow("CPUUtilization", `<span class="color-pill pill-vcn">${escapeHtml(cpuVal)}</span>`)}
+            ${awsKvRow("Current Activity (DatabaseConnections)", `<span class="color-pill pill-subnet">${escapeHtml(connVal)}</span>`)}
+            ${awsKvRow("FreeableMemory", escapeHtml(memVal))}
+            ${awsKvRow("ReadIOPS / WriteIOPS", `${escapeHtml(readVal)} / ${escapeHtml(writeVal)}`)}
+            ${awsKvRow("FreeStorageSpace", escapeHtml(freeGbVal))}
+          </div>
+        </div>
+        ${isAuroraPg ? `
+          <div class="line-section inst-card-compute">
+            <div class="line-section-head">
+              <span style="color:var(--nsg-accent);">Aurora PostgreSQL Engine Metrics</span>
+              <span class="color-pill pill-nsg">Aurora PostgreSQL</span>
+            </div>
+            <div class="line-kv-list">
+              ${awsKvRow("BufferCacheHitRatio", db.buffer_cache_hit_ratio !== null && db.buffer_cache_hit_ratio !== undefined ? `<span class="color-pill pill-vcn">${db.buffer_cache_hit_ratio}%</span>` : "-")}
+              ${awsKvRow("AuroraReplicaLag", db.aurora_replica_lag_ms !== null && db.aurora_replica_lag_ms !== undefined ? `${db.aurora_replica_lag_ms} ms` : "-")}
+              ${awsKvRow("CommitLatency", db.commit_latency_ms !== null && db.commit_latency_ms !== undefined ? `${db.commit_latency_ms} ms` : "-")}
+              ${awsKvRow("Deadlocks", db.deadlocks !== null && db.deadlocks !== undefined ? String(db.deadlocks) : "-")}
+              ${db.serverless_acus !== null && db.serverless_acus !== undefined ? awsKvRow("ServerlessDatabaseCapacity", `<span class="color-pill pill-rt">${db.serverless_acus} ACU</span>`) : ""}
+              ${awsKvRow("Performance Insights", db.performance_insights_enabled ? `<span class="status-pill status-enabled">Enabled</span>` : `<span class="status-pill status-disabled">Disabled</span>`)}
+            </div>
+          </div>
+        ` : `
+          <div class="line-section inst-card-compute">
+            <div class="line-section-head">
+              <span style="color:var(--rt-accent);">Enhanced Monitoring &amp; Insights</span>
+            </div>
+            <div class="line-kv-list">
+              ${awsKvRow("Performance Insights", db.performance_insights_enabled ? `<span class="status-pill status-enabled">Enabled</span>` : `<span class="status-pill status-disabled">Disabled</span>`)}
+              ${awsKvRow("Enhanced Monitoring Interval", db.monitoring_interval ? `${db.monitoring_interval} sec` : "Disabled")}
+            </div>
+          </div>
+        `}
+      </div>
+    `;
+  } else if (activeTab === "config") {
+    const pgHtml = (db.parameter_groups || []).map(p => `<span class="color-pill pill-neutral">${escapeHtml(p.name)} (${escapeHtml(p.status)})</span>`).join(" ") || "-";
+    bodyHtml = `
+      <div class="inst-detail-grid">
+        <div class="line-section inst-card-compute">
+          <div class="line-section-head">
+            <span style="color:var(--rt-accent);">Engine &amp; Compute Class</span>
+            ${_awsDbEngineLabel(db.engine, db.engine_version)}
+          </div>
+          <div class="line-kv-list">
+            ${awsKvRow("Engine & Version", `${escapeHtml(db.engine)} ${escapeHtml(db.engine_version)}`)}
+            ${awsKvRow("DB Instance Class / Size", escapeHtml(db.size_display || "-"))}
+            ${db.cluster_id ? awsKvRow("Aurora Cluster ID", `${escapeHtml(db.cluster_id)} (${escapeHtml(db.cluster_status || "-")})`) : ""}
+            ${db.serverless_v2_scaling ? awsKvRow("Serverless v2 Scaling", `${db.serverless_v2_scaling.min_capacity} – ${db.serverless_v2_scaling.max_capacity} ACU`) : ""}
+            ${awsKvRow("Parameter Group(s)", pgHtml)}
+          </div>
+        </div>
+        <div class="line-section inst-card-vol">
+          <div class="line-section-head">
+            <span style="color:var(--vcn-accent);">Security, Encryption &amp; Metadata</span>
+          </div>
+          <div class="line-kv-list">
+            ${awsKvRow("Storage Encrypted", db.storage_encrypted ? `<span class="status-pill status-enabled">Encrypted</span>` : `<span class="status-pill status-disabled">Not Encrypted</span>`)}
+            ${awsKvRow("IAM DB Auth", db.iam_auth_enabled ? `<span class="status-pill status-enabled">Enabled</span>` : `<span class="status-pill status-disabled">Disabled</span>`)}
+            ${awsKvRow("Deletion Protection", db.deletion_protection ? `<span class="status-pill status-enabled">Enabled</span>` : `<span class="status-pill status-disabled">Disabled</span>`)}
+            ${awsKvRow("Created Time", db.instance_create_time ? escapeHtml(formatUtc(db.instance_create_time)) : "-")}
+            ${awsKvRow("ARN", `<code>${escapeHtml(db.arn || "-")}</code>`)}
+          </div>
+        </div>
+      </div>
+    `;
+  } else {
+    const maintRows = (db.pending_maintenance || []).length
+      ? db.pending_maintenance.map(m => `<tr><td><strong>${escapeHtml(m.action)}</strong></td><td>${escapeHtml(m.description || "-")}</td><td>${escapeHtml(m.opt_in_status || "-")}</td><td>${escapeHtml(m.auto_applied_after || m.forced_apply_date || "-")}</td></tr>`).join("")
+      : `<tr><td colspan="4">No pending AWS maintenance actions.</td></tr>`;
+    const recRows = (db.recommendations || []).length
+      ? db.recommendations.map(r => `<tr><td>${escapeHtml(r.type || "-")}</td><td>${escapeHtml(r.severity || "-")}</td><td>${escapeHtml(r.description || "-")}</td><td>${escapeHtml(r.status || "-")}</td></tr>`).join("")
+      : `<tr><td colspan="4">No active AWS RDS recommendations for this resource.</td></tr>`;
+    bodyHtml = `
+      <div class="line-section inst-card-net" style="margin-bottom:10px;">
+        <div class="line-section-head">
+          <span style="color:var(--vcn-accent);">Backup &amp; Maintenance Windows</span>
+        </div>
+        <div class="line-kv-list">
+          ${awsKvRow("Backup Retention", db.backup_retention_period !== null && db.backup_retention_period !== undefined ? `${db.backup_retention_period} day(s)` : "-")}
+          ${awsKvRow("Preferred Backup Window", escapeHtml(db.preferred_backup_window || "-"))}
+          ${awsKvRow("Preferred Maintenance Window", escapeHtml(db.preferred_maintenance_window || "-"))}
+          ${awsKvRow("Latest Restorable Time", db.latest_restorable_time ? escapeHtml(formatUtc(db.latest_restorable_time)) : "-")}
+        </div>
+      </div>
+      <div class="line-section inst-card-place" style="margin-bottom:10px;">
+        <div class="line-section-head"><span style="color:var(--rt-accent);">Pending Maintenance Actions</span></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Action</th><th>Description</th><th>Opt-In Status</th><th>Apply Date</th></tr></thead>
+            <tbody>${maintRows}</tbody>
+          </table>
+        </div>
+      </div>
+      <div class="line-section inst-card-vol">
+        <div class="line-section-head"><span style="color:var(--subnet-accent);">AWS RDS Recommendations</span></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Type</th><th>Severity</th><th>Description</th><th>Status</th></tr></thead>
+            <tbody>${recRows}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="vcn-group-card expanded" style="margin-top:12px;border-left:4px solid var(--vcn-accent);box-shadow:var(--shadow);">
+      <div class="vcn-group-header" style="cursor:default;">
+        <div class="vcn-group-left">
+          <span class="vcn-group-title">Selected DB: ${escapeHtml(db.db_identifier)}</span>
+          ${_awsDbRolePill(db.role)}
+          ${_awsDbEngineLabel(db.engine, db.engine_version)}
+          ${awsStatePill(db.status)}
+        </div>
+        <div class="vcn-group-right">
+          <button type="button" class="btn-secondary" style="padding:4px 12px;font-size:12.5px;" onclick="selectAwsDbRow('${escapeAttr(dbKey)}')">Close Inspector</button>
+        </div>
+      </div>
+      <div class="vcn-group-body" style="padding:12px 14px;">
+        <div class="inner-tabs" style="margin-bottom:12px;">
+          ${tabBtn("connectivity", "Connectivity & Security")}
+          ${tabBtn("monitoring", isAuroraPg ? "Monitoring (Aurora PG & CloudWatch)" : "Monitoring (CloudWatch)")}
+          ${tabBtn("config", "Configuration & Storage")}
+          ${tabBtn("maintenance", "Maintenance & Recommendations", (db.pending_maintenance || []).length + (db.recommendations || []).length)}
+        </div>
+        ${bodyHtml}
+      </div>
+    </div>
+  `;
+}
+
+function renderAwsDatabasesModule(container, stageClass) {
+  const si = awsDbData.sync_info || {};
+  const sum = awsDbData.summary || {};
+  const dbsAll = awsDbData.db_instances || [];
+  const clustersAll = awsDbData.db_clusters || [];
+  const snapsAll = (awsDbData.db_cluster_snapshots || []).concat(awsDbData.db_snapshots || []);
+
+  const acctOptions = [
+    { value: "ALL", label: "All Accounts", color: "#ff9900" },
+    ...Array.from(new Set(dbsAll.concat(clustersAll, snapsAll).map(x => `${x.account_id}::${x.account_label || x.account_id}`))).sort().map(o => {
+      const [id, lbl] = o.split("::");
+      return { value: id, label: lbl === id ? `AWS-${id}` : `${lbl} (${id})`, color: "#ff9900" };
+    })
+  ];
+  const regOptions = [
+    { value: "ALL", label: "All Regions", color: "#0ea5e9" },
+    ...Array.from(new Set(dbsAll.concat(clustersAll, snapsAll).map(x => x.region).filter(Boolean))).sort().map(r => ({ value: r, label: r, color: "#0ea5e9" }))
+  ];
+  const engOptions = [
+    { value: "ALL", label: "All Engines", color: "#8b5cf6" },
+    ...Array.from(new Set(dbsAll.concat(clustersAll, snapsAll).map(x => x.engine).filter(Boolean))).sort().map(e => ({ value: e, label: e, color: "#8b5cf6" }))
+  ];
+
+  const filteredDbs = filterAwsScopedItems(dbsAll, awsDbAccountFilter, awsDbRegionFilter, awsDbSearchFilter, d =>
+    `${d.db_identifier} ${d.engine} ${d.role} ${d.vpc_name} ${d.vpc_id} ${d.region_az} ${d.cluster_id || ""}`
+  ).filter(d => awsDbEngineFilter === "ALL" || d.engine === awsDbEngineFilter);
+
+  const filteredClusters = filterAwsScopedItems(clustersAll, awsDbAccountFilter, awsDbRegionFilter, awsDbSearchFilter, c =>
+    `${c.db_cluster_identifier} ${c.engine} ${c.endpoint} ${c.reader_endpoint} ${c.vpc_name || ""}`
+  ).filter(c => awsDbEngineFilter === "ALL" || c.engine === awsDbEngineFilter);
+
+  const filteredSnaps = filterAwsScopedItems(snapsAll, awsDbAccountFilter, awsDbRegionFilter, awsDbSearchFilter, s =>
+    `${s.snapshot_identifier} ${s.source_identifier} ${s.snapshot_kind} ${s.snapshot_type} ${s.engine} ${s.vpc_name || ""} ${s.vpc_id || ""}`
+  ).filter(s => (awsDbEngineFilter === "ALL" || s.engine === awsDbEngineFilter) && (
+    awsDbSnapKindFilter === "ALL" ||
+    (awsDbSnapKindFilter === "cluster" && s.snapshot_kind === "Cluster Snapshot") ||
+    (awsDbSnapKindFilter === "instance" && s.snapshot_kind === "DB Instance Snapshot") ||
+    (awsDbSnapKindFilter === "manual" && String(s.snapshot_type || "").toLowerCase() === "manual") ||
+    (awsDbSnapKindFilter === "automated" && String(s.snapshot_type || "").toLowerCase() === "automated")
+  ));
+
+  const selectedDb = filteredDbs.find(d => `${d.account_id}:${d.region}:${d.db_identifier}` === awsSelectedDbKey) || null;
+
+  // Build hierarchical rows (Aurora Cluster parent -> nested Writer/Reader DB instance children, plus standalone RDS instances)
+  const clusterMap = new Map();
+  filteredClusters.forEach(c => clusterMap.set(`${c.account_id}:${c.region}:${c.db_cluster_identifier}`, { cluster: c, instances: [] }));
+  const standaloneDbs = [];
+  filteredDbs.forEach(d => {
+    const ck = d.cluster_id ? `${d.account_id}:${d.region}:${d.cluster_id}` : "";
+    if (ck && clusterMap.has(ck)) {
+      clusterMap.get(ck).instances.push(d);
+    } else {
+      standaloneDbs.push(d);
+    }
+  });
+
+  const renderDbRow = (d, isChild = false) => {
+    const dbKey = `${d.account_id}:${d.region}:${d.db_identifier}`;
+    const isSel = awsSelectedDbKey === dbKey;
+    const cpuTxt = d.cpu_percent !== null && d.cpu_percent !== undefined ? `${d.cpu_percent}%` : "-";
+    const actTxt = d.current_activity !== null && d.current_activity !== undefined ? `${d.current_activity} conn` : "-";
+    const recCnt = Number(d.recommendations_count || 0);
+    const recTxt = recCnt > 0 ? `<span class="status-pill status-warning">${recCnt} Rec</span>` : "0";
+    const maintPill = (d.pending_maintenance || []).length > 0
+      ? `<span class="status-pill status-warning">${escapeHtml(d.maintenance_display)}</span>`
+      : `<span class="field-hint">${escapeHtml(d.maintenance_display || "None")}</span>`;
+    return `
+      <tr style="cursor:pointer;${isSel ? "background:var(--bg-card-tint);" : ""}" onclick="selectAwsDbRow('${escapeAttr(dbKey)}')">
+        <td style="${isChild ? "padding-left:28px;border-left:3px solid var(--vcn-accent);" : ""}">
+          ${isChild ? `<span style="color:var(--text-muted);margin-right:4px;">└─</span>` : ""}
+          <span style="display:inline-flex;align-items:center;gap:6px;">
+            <span style="display:inline-flex;transition:transform 0.18s ease;transform:rotate(${isSel ? "90deg" : "0deg"});color:var(--text-muted);">${chevronSvg()}</span>
+            <span style="color:var(--text-primary);font-weight:400;">${escapeHtml(d.db_identifier)}</span>
+          </span>
+        </td>
+        <td>${awsStatePill(d.status)}</td>
+        <td>${_awsDbRolePill(d.role)}</td>
+        <td>${_awsDbEngineLabel(d.engine, d.engine_version)}</td>
+        <td style="font-size:13.5px;white-space:nowrap;">${escapeHtml(d.region_az || d.region || "-")}</td>
+        <td style="font-size:13.5px;white-space:nowrap;"><span class="color-pill pill-neutral">${escapeHtml(d.size_display || d.db_instance_class || "-")}</span></td>
+        <td style="font-size:13.5px;">${recTxt}</td>
+        <td><span class="color-pill pill-vcn">${escapeHtml(cpuTxt)}</span></td>
+        <td><span class="color-pill pill-subnet">${escapeHtml(actTxt)}</span></td>
+        <td>${maintPill}</td>
+        <td style="font-size:13.5px;white-space:nowrap;">${escapeHtml(d.vpc_name || d.vpc_id || "-")}</td>
+        <td>${d.multi_az ? `<span class="status-pill status-enabled">Yes</span>` : `<span class="status-pill status-disabled">No</span>`}</td>
+      </tr>
+    `;
+  };
+
+  const hierarchyRowsHtml = [];
+  clusterMap.forEach(({ cluster: c, instances: kids }, ck) => {
+    const isExp = !awsDbExpandedClusters.has(`collapsed:${ck}`);
+    const azCount = (c.availability_zones || []).length;
+    const clSize = c.serverless_v2_scaling
+      ? `Serverless v2 (${c.serverless_v2_scaling.min_capacity ?? "-"}–${c.serverless_v2_scaling.max_capacity ?? "-"} ACU)`
+      : `${c.members_count || kids.length} Instance(s)`;
+    const clMaint = (c.pending_maintenance || []).length > 0
+      ? `<span class="status-pill status-warning">${c.pending_maintenance.length} Action</span>`
+      : `<span class="field-hint">None</span>`;
+    const clRecs = (c.recommendations || []).length;
+    hierarchyRowsHtml.push(`
+      <tr style="background:var(--bg-card-tint);cursor:pointer;" onclick="toggleAwsDbClusterExpand('collapsed:${escapeAttr(ck)}')">
+        <td>
+          <span style="display:inline-flex;align-items:center;gap:6px;">
+            <span style="display:inline-flex;transition:transform 0.18s ease;transform:rotate(${isExp ? "90deg" : "0deg"});color:var(--text-muted);">${chevronSvg()}</span>
+            <span style="color:var(--text-primary);font-weight:400;">${escapeHtml(c.db_cluster_identifier)}</span>
+            <span class="field-hint">(${kids.length})</span>
+          </span>
+        </td>
+        <td>${awsStatePill(c.status)}</td>
+        <td><span class="color-pill pill-nsg">Regional cluster</span></td>
+        <td>${_awsDbEngineLabel(c.engine, c.engine_version)}</td>
+        <td style="font-size:13.5px;white-space:nowrap;">${escapeHtml(c.region)} (${azCount} AZs)</td>
+        <td style="font-size:13.5px;white-space:nowrap;"><span class="color-pill pill-neutral">${escapeHtml(clSize)}</span></td>
+        <td style="font-size:13.5px;">${clRecs > 0 ? `<span class="status-pill status-warning">${clRecs} Rec</span>` : "0"}</td>
+        <td>-</td>
+        <td>-</td>
+        <td>${clMaint}</td>
+        <td style="font-size:13.5px;white-space:nowrap;">${escapeHtml(c.vpc_name || c.vpc_id || "-")}</td>
+        <td>${c.multi_az ? `<span class="status-pill status-enabled">Yes</span>` : `<span class="status-pill status-disabled">No</span>`}</td>
+      </tr>
+    `);
+    if (isExp) {
+      kids.forEach(k => hierarchyRowsHtml.push(renderDbRow(k, true)));
+    }
+  });
+  standaloneDbs.forEach(d => hierarchyRowsHtml.push(renderDbRow(d, false)));
+
+  const dbTableHtml = !hierarchyRowsHtml.length
+    ? `<div class="empty-state">No AWS RDS or Aurora databases found in your synced AWS account(s). Click Sync Now after creating a database in AWS.</div>`
+    : `
+      <div class="vcn-group-card expanded" style="border-left:1px solid var(--border-color);box-shadow:var(--shadow);">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>DB identifier</th>
+                <th>Status</th>
+                <th>Role</th>
+                <th>Engine</th>
+                <th>Region &amp; AZ</th>
+                <th>Size</th>
+                <th>Recommendations</th>
+                <th>CPU</th>
+                <th>Current activity</th>
+                <th>Maintenance</th>
+                <th>VPC</th>
+                <th>Multi-AZ</th>
+              </tr>
+            </thead>
+            <tbody>${hierarchyRowsHtml.join("")}</tbody>
+          </table>
+        </div>
+      </div>
+      ${selectedDb ? renderSelectedAwsDbInspector(selectedDb) : `<div class="field-hint" style="margin-top:8px;">Click any DB instance row above to inspect Aurora PostgreSQL / RDS endpoints, CloudWatch metrics, security groups, and maintenance details.</div>`}
+    `;
+
+  const clustersTableHtml = !filteredClusters.length
+    ? `<div class="empty-state">No AWS Aurora DB clusters found in the selected scope.</div>`
+    : `
+      <div class="vcn-group-card expanded" style="border-left:1px solid var(--border-color);box-shadow:var(--shadow);">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Cluster Identifier</th>
+                <th>Status</th>
+                <th>Engine &amp; Version</th>
+                <th>Writer Endpoint</th>
+                <th>Reader Endpoint</th>
+                <th>Members</th>
+                <th>VPC</th>
+                <th>Region &amp; AZs</th>
+                <th>Multi-AZ</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${filteredClusters.map(c => `
+                <tr>
+                  <td><strong>${escapeHtml(c.db_cluster_identifier)}</strong></td>
+                  <td>${awsStatePill(c.status)}</td>
+                  <td>${_awsDbEngineLabel(c.engine, c.engine_version)}</td>
+                  <td><code>${escapeHtml(c.endpoint || "-")}:${escapeHtml(String(c.port || ""))}</code></td>
+                  <td><code>${escapeHtml(c.reader_endpoint || "-")}</code></td>
+                  <td>${escapeHtml(String(c.members_count || 0))} instance(s)</td>
+                  <td style="font-size:12.5px;">${escapeHtml(c.vpc_name || c.vpc_id || "-")}</td>
+                  <td style="font-size:12.5px;">${escapeHtml(c.region)} (${escapeHtml((c.availability_zones || []).join(", "))})</td>
+                  <td>${c.multi_az ? `<span class="status-pill status-enabled">Yes</span>` : `<span class="status-pill status-disabled">No</span>`}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+  const snapKindBtn = (k, lbl) => `<button type="button" class="inner-tab ${awsDbSnapKindFilter === k ? "active" : ""}" onclick="awsDbSnapKindFilter='${k}';renderPage(false);">${lbl}</button>`;
+
+  const snapshotsTableHtml = `
+    <div class="inner-tabs" style="margin-bottom:4px;">
+      ${snapKindBtn("ALL", `All (${snapsAll.length})`)}
+      ${snapKindBtn("cluster", "Cluster Snapshots")}
+      ${snapKindBtn("instance", "DB Instance Snapshots")}
+      ${snapKindBtn("manual", "Manual")}
+      ${snapKindBtn("automated", "Automated")}
+    </div>
+    ${!filteredSnaps.length
+      ? `<div class="empty-state">No AWS RDS or Aurora snapshots found in the selected scope. Click Sync Now after creating a snapshot in AWS.</div>`
+      : `<div class="vcn-group-list">
+          ${filteredSnaps.map(s => {
+            const sKey = `${s.account_id}:${s.region}:${s.snapshot_kind}:${s.snapshot_identifier}`;
+            const isSel = awsSelectedSnapKey === sKey;
+            const storTxt = s.allocated_storage_gb ? `${s.allocated_storage_gb} GiB ${s.storage_type || ""}`.trim() : (s.storage_type || "-");
+            const typePill = String(s.snapshot_type || "").toLowerCase() === "manual" ? "pill-vcn" : "pill-neutral";
+            return `
+              <div class="vcn-group-card inst-flat-card ${isSel ? "expanded" : ""}">
+                <button type="button" class="vcn-group-header" onclick="awsSelectedSnapKey=(awsSelectedSnapKey==='${escapeAttr(sKey)}'?'':'${escapeAttr(sKey)}');renderPage(false);">
+                  <div class="vcn-group-left">
+                    ${chevronSvg()}
+                    <span class="vcn-group-title" style="color:var(--text-primary);font-weight:400;">${escapeHtml(s.snapshot_identifier)}</span>
+                    <span class="color-pill ${s.snapshot_kind === "Cluster Snapshot" ? "pill-nsg" : "pill-rt"}">${escapeHtml(s.snapshot_kind)}</span>
+                    <span class="color-pill ${typePill}">${escapeHtml(s.snapshot_type || "-")}</span>
+                    ${_awsDbEngineLabel(s.engine, s.engine_version)}
+                  </div>
+                  <div class="vcn-group-right">
+                    <span class="color-pill pill-neutral">${escapeHtml(s.source_identifier || "-")}</span>
+                    <span class="color-pill pill-neutral">${escapeHtml(storTxt)}</span>
+                    <span class="color-pill pill-vcn">${s.percent_progress !== null && s.percent_progress !== undefined ? `${s.percent_progress}%` : "-"}</span>
+                    <span class="color-pill pill-subnet">${escapeHtml(s.region)}</span>
+                    ${awsStatePill(s.status)}
+                  </div>
+                </button>
+                ${isSel ? `
+                  <div class="vcn-group-body">
+                    <div class="inst-detail-grid">
+                      <div class="line-section inst-card-net">
+                        <div class="line-section-head"><span style="color:var(--vcn-accent);">Snapshot Metadata</span></div>
+                        <div class="line-kv-list">
+                          ${awsKvRow("Snapshot ARN", `<code>${escapeHtml(s.arn || "-")}</code>`)}
+                          ${awsKvRow("Source Cluster / DB", escapeHtml(s.source_identifier || "-"))}
+                          ${awsKvRow("Engine & Version", `${escapeHtml(s.engine)} ${escapeHtml(s.engine_version)}`)}
+                          ${awsKvRow("VPC / Region & AZ", `${escapeHtml(s.vpc_name || s.vpc_id || "-")} · ${escapeHtml(s.region)}${s.availability_zone && s.availability_zone !== s.region ? ` (${escapeHtml(s.availability_zone)})` : ""}`)}
+                          ${awsKvRow("Master Username / Port", `${escapeHtml(s.master_username || "-")} · Port ${escapeHtml(String(s.port ?? "-"))}`)}
+                          ${awsKvRow("IAM DB Authentication", s.iam_auth_enabled ? "Enabled" : "Disabled")}
+                        </div>
+                      </div>
+                      <div class="line-section inst-card-vol">
+                        <div class="line-section-head"><span style="color:var(--rt-accent);">Storage, Encryption &amp; Copy Source</span></div>
+                        <div class="line-kv-list">
+                          ${awsKvRow("Storage Size & Type", escapeHtml(storTxt))}
+                          ${awsKvRow("Encrypted", s.encrypted ? "Yes" : "No")}
+                          ${s.kms_key_id ? awsKvRow("KMS Key ID", `<code>${escapeHtml(s.kms_key_id)}</code>`) : ""}
+                          ${s.source_snapshot_arn ? awsKvRow("Copied From Snapshot ARN", `<code>${escapeHtml(s.source_snapshot_arn)}</code>`) : ""}
+                          ${awsKvRow("Created Time", s.snapshot_create_time ? escapeHtml(formatUtc(s.snapshot_create_time)) : "-")}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ` : ""}
+              </div>
+            `;
+          }).join("")}
+        </div>`}
+  `;
+
+  container.innerHTML = `
+    <div class="${stageClass}" style="display:flex;flex-direction:column;gap:12px;">
+      <div class="sync-bar">
+        <div class="sync-meta">
+          <span class="sync-chip"><span class="dot-indicator" style="background:${si.last_error ? "#d97706" : "#16a34a"};"></span>Last Sync: ${si.last_sync_at ? escapeHtml(formatUtc(si.last_sync_at)) : "Never"}</span>
+          <span class="sync-chip">Auto-Sync: Every ${si.sync_interval_minutes || 5} mins</span>
+          <span class="sync-chip">Next Sync: ${si.next_sync_at ? escapeHtml(formatUtc(si.next_sync_at)) : "Pending"}</span>
+        </div>
+        <div class="sync-controls">
+          <button type="button" class="btn-primary" onclick="syncAwsDbNow()" ${awsDbIsSyncing ? "disabled" : ""}>${awsDbIsSyncing ? "Syncing..." : "Sync Now"}</button>
+        </div>
+      </div>
+
+      ${awsApiError ? `<div class="alert-error">${escapeHtml(awsApiError)}</div>` : ""}
+      ${si.last_error ? `<div class="alert-error">${escapeHtml(si.last_error)}</div>` : ""}
+
+      <div class="fw-kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));">
+        <div class="fw-kpi-card"><div><div class="lb-kpi-label">Databases</div><div class="lb-kpi-value">${sum.db_instances ?? dbsAll.length}</div></div><span class="color-pill pill-vcn">RDS / Aurora</span></div>
+        <div class="fw-kpi-card"><div><div class="lb-kpi-label">Aurora Clusters</div><div class="lb-kpi-value">${sum.db_clusters ?? clustersAll.length}</div></div><span class="color-pill pill-nsg">Clusters</span></div>
+        <div class="fw-kpi-card"><div><div class="lb-kpi-label">Aurora PostgreSQL</div><div class="lb-kpi-value">${sum.aurora_pg ?? 0}</div></div><span class="color-pill pill-subnet">PostgreSQL</span></div>
+        <div class="fw-kpi-card"><div><div class="lb-kpi-label">Snapshots</div><div class="lb-kpi-value">${sum.snapshots ?? snapsAll.length}</div></div><span class="color-pill pill-rt">RDS Backups</span></div>
+        <div class="fw-kpi-card"><div><div class="lb-kpi-label">Available</div><div class="lb-kpi-value" style="color:#16a34a;">${sum.available ?? 0}</div></div><span class="status-pill status-enabled">Healthy</span></div>
+      </div>
+
+      <div class="net-tabs">
+        <button type="button" class="net-tab ${activeAwsDbTab === "databases" ? "active" : ""}" onclick="setAwsDbTab('databases')"><span>Databases</span><span class="tab-count">${filteredDbs.length}</span></button>
+        <button type="button" class="net-tab ${activeAwsDbTab === "clusters" ? "active" : ""}" onclick="setAwsDbTab('clusters')"><span>Aurora Clusters</span><span class="tab-count">${filteredClusters.length}</span></button>
+        <button type="button" class="net-tab ${activeAwsDbTab === "snapshots" ? "active" : ""}" onclick="setAwsDbTab('snapshots')"><span>Snapshots</span><span class="tab-count">${filteredSnaps.length}</span></button>
+      </div>
+
+      <div class="filter-bar" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        ${buildAwsDbDropdown("awsDbAcct", "account", awsDbAccountFilter, acctOptions, "#ff9900")}
+        ${buildAwsDbDropdown("awsDbReg", "region", awsDbRegionFilter, regOptions, "#0ea5e9")}
+        ${buildAwsDbDropdown("awsDbEng", "engine", awsDbEngineFilter, engOptions, "#8b5cf6")}
+        <input type="text" class="filter-input" style="min-width:260px;" placeholder="Search DB identifier, snapshot, engine, VPC, cluster..." value="${escapeAttr(awsDbSearchFilter)}" oninput="awsDbSearchFilter=this.value;renderPage(false);" />
+      </div>
+
+      ${activeAwsDbTab === "clusters" ? clustersTableHtml : (activeAwsDbTab === "snapshots" ? snapshotsTableHtml : dbTableHtml)}
+    </div>
+  `;
+}
+
+// ==================== AWS CUSTOMER CONNECTIVITY (VPN & TRANSIT GATEWAY) ====================
+let awsCcData = {
+  sync_info: { last_sync_at: null, next_sync_at: null, sync_interval_minutes: 5, is_syncing: false, last_error: "", account_results: [] },
+  summary: {
+    customer_gateways: 0, vpn_gateways: 0, vpn_concentrators: 0, vpn_connections: 0,
+    vpn_tunnels_up: 0, vpn_tunnels_total: 0, client_vpn_endpoints: 0,
+    transit_gateways: 0, tgw_attachments: 0, tgw_policy_tables: 0,
+    tgw_route_tables: 0, tgw_multicast_domains: 0, tgw_metering_policies: 0
+  },
+  customer_gateways: [],
+  vpn_gateways: [],
+  vpn_concentrators: [],
+  vpn_connections: [],
+  client_vpn_endpoints: [],
+  transit_gateways: [],
+  tgw_attachments: [],
+  tgw_policy_tables: [],
+  tgw_route_tables: [],
+  tgw_multicast_domains: [],
+  tgw_metering_policies: []
+};
+let activeAwsCcMainTab = sessionStorage.getItem("nmon_aws_cc_main") || "vpn";
+let activeAwsCcVpnSub = sessionStorage.getItem("nmon_aws_cc_vpn_sub") || "cgw";
+let activeAwsCcTgwSub = sessionStorage.getItem("nmon_aws_cc_tgw_sub") || "tgw";
+let awsCcIsSyncing = false;
+let awsCcAccountFilter = "ALL";
+let awsCcRegionFilter = "ALL";
+let awsCcSearchFilter = "";
+let awsCcExpandedVpnId = "";
+let awsCcExpandedRtId = "";
+
+async function fetchAwsCcData(shouldRender = true) {
+  try {
+    const res = await fetch(`${API_BASE}/aws/connectivity`);
+    if (res.ok) awsCcData = await res.json();
+  } catch (err) {
+    // Handled cleanly in UI
+  }
+  if (shouldRender && activeCloudProvider === "AWS" && currentPage === "Customer Connectivity") {
+    renderPage(false);
+  }
+}
+
+async function syncAwsCcNow() {
+  if (awsCcIsSyncing) return;
+  awsCcIsSyncing = true;
+  awsApiError = "";
+  renderPage(false);
+  try {
+    const res = await fetch(`${API_BASE}/aws/connectivity/sync`, { method: "POST" });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || `AWS Connectivity sync failed (${res.status})`);
+    }
+    awsCcData = await res.json();
+  } catch (err) {
+    awsApiError = err.message || "Failed to sync AWS Customer Connectivity.";
+  } finally {
+    awsCcIsSyncing = false;
+    renderPage(false);
+  }
+}
+
+function selectAwsCcFilter(kind, val) {
+  closeAllDropdowns();
+  if (kind === "account") awsCcAccountFilter = val;
+  else if (kind === "region") awsCcRegionFilter = val;
+  renderPage(false);
+}
+
+function buildAwsCcDropdown(id, kind, selectedValue, options, dotColor) {
+  const active = options.find(o => o.value === selectedValue) || options[0] || { label: "All", color: dotColor };
+  const optsHtml = options.map(opt => `
+    <button type="button" class="graphic-option ${opt.value === selectedValue ? "selected" : ""}" onclick="selectAwsCcFilter('${kind}', '${escapeAttr(opt.value)}')">
+      <span class="dot-indicator" style="background-color:${opt.color || dotColor};"></span>
+      <span>${escapeHtml(opt.label)}</span>
+    </button>
+  `).join("");
+  return `
+    <div class="graphic-select" id="dd-${id}">
+      <button type="button" class="graphic-select-btn" onclick="toggleGraphicDropdown('${id}', event)">
+        <span style="display:flex;align-items:center;gap:8px;overflow:hidden;">
+          <span class="dot-indicator" style="background-color:${active.color || dotColor};"></span>
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(active.label)}</span>
+        </span>
+        ${chevronSvg()}
+      </button>
+      <div class="graphic-select-menu">${optsHtml}</div>
+    </div>
+  `;
+}
+
+function renderAwsConnectivityModule(container, stageClass) {
+  const si = awsCcData.sync_info || {};
+  const sum = awsCcData.summary || {};
+  const filterFn = (arr, extraTextFn) => filterAwsScopedItems(arr || [], awsCcAccountFilter, awsCcRegionFilter, awsCcSearchFilter, extraTextFn);
+
+  const allItems = [].concat(
+    awsCcData.customer_gateways || [],
+    awsCcData.vpn_gateways || [],
+    awsCcData.vpn_concentrators || [],
+    awsCcData.vpn_connections || [],
+    awsCcData.client_vpn_endpoints || [],
+    awsCcData.transit_gateways || [],
+    awsCcData.tgw_attachments || [],
+    awsCcData.tgw_policy_tables || [],
+    awsCcData.tgw_route_tables || [],
+    awsCcData.tgw_multicast_domains || [],
+    awsCcData.tgw_metering_policies || []
+  );
+  const acctOptions = [
+    { value: "ALL", label: "All Accounts", color: "#ff9900" },
+    ...Array.from(new Set(allItems.map(x => `${x.account_id}::${x.account_label || x.account_id}`))).sort().map(o => {
+      const [id, lbl] = o.split("::");
+      return { value: id, label: lbl === id ? `AWS-${id}` : `${lbl} (${id})`, color: "#ff9900" };
+    })
+  ];
+  const regOptions = [
+    { value: "ALL", label: "All Regions", color: "#0ea5e9" },
+    ...Array.from(new Set(allItems.map(x => x.region).filter(Boolean))).sort().map(r => ({ value: r, label: r, color: "#0ea5e9" }))
+  ];
+
+  const cgws = filterFn(awsCcData.customer_gateways, x => `${x.customer_gateway_id} ${x.ip_address} ${x.bgp_asn}`);
+  const vgws = filterFn(awsCcData.vpn_gateways, x => `${x.vpn_gateway_id} ${x.amazon_side_asn}`);
+  const concs = filterFn(awsCcData.vpn_concentrators, x => `${x.vpn_concentrator_id} ${x.transit_gateway_id}`);
+  const vpns = filterFn(awsCcData.vpn_connections, x => `${x.vpn_connection_id} ${x.customer_gateway_id} ${x.vpn_gateway_id} ${x.transit_gateway_id}`);
+  const cvpns = filterFn(awsCcData.client_vpn_endpoints, x => `${x.client_vpn_endpoint_id} ${x.client_cidr_block} ${x.vpc_name}`);
+
+  const tgws = filterFn(awsCcData.transit_gateways, x => `${x.transit_gateway_id} ${x.amazon_side_asn} ${x.description}`);
+  const atts = filterFn(awsCcData.tgw_attachments, x => `${x.transit_gateway_attachment_id} ${x.transit_gateway_name} ${x.resource_type} ${x.resource_id} ${x.resource_name}`);
+  const pts = filterFn(awsCcData.tgw_policy_tables, x => `${x.policy_table_id} ${x.transit_gateway_name}`);
+  const rts = filterFn(awsCcData.tgw_route_tables, x => `${x.route_table_id} ${x.transit_gateway_name}`);
+  const mcs = filterFn(awsCcData.tgw_multicast_domains, x => `${x.multicast_domain_id} ${x.transit_gateway_name}`);
+  const mps = filterFn(awsCcData.tgw_metering_policies, x => `${x.metering_policy_id} ${x.transit_gateway_name}`);
+
+  const vpnTotal = cgws.length + vgws.length + concs.length + vpns.length + cvpns.length;
+  const tgwTotal = tgws.length + atts.length + pts.length + rts.length + mcs.length + mps.length;
+
+  let subContentHtml = "";
+  if (activeAwsCcMainTab === "vpn") {
+    const subTabBtn = (id, lbl, cnt) => `<button type="button" class="inner-tab ${activeAwsCcVpnSub === id ? "active" : ""}" onclick="activeAwsCcVpnSub='${id}';sessionStorage.setItem('nmon_aws_cc_vpn_sub','${id}');renderPage(false);">${lbl} <span class="tab-count">${cnt}</span></button>`;
+    let tblHtml = "";
+
+    if (activeAwsCcVpnSub === "cgw") {
+      tblHtml = !cgws.length ? `<div class="empty-state">No Customer Gateways found in the selected scope.</div>` : `
+        <div class="vcn-group-card expanded" style="border-left:1px solid var(--border-color);box-shadow:var(--shadow);">
+          <div class="table-wrap"><table>
+            <thead><tr><th>Name</th><th>Customer Gateway ID</th><th>IP Address</th><th>BGP ASN</th><th>Type</th><th>Device Name</th><th>Region</th><th>State</th></tr></thead>
+            <tbody>${cgws.map(c => `<tr><td><strong>${escapeHtml(c.display_name)}</strong></td><td><code>${escapeHtml(c.customer_gateway_id)}</code></td><td><code>${escapeHtml(c.ip_address || "-")}</code></td><td>${escapeHtml(c.bgp_asn || "-")}</td><td>${escapeHtml(c.type)}</td><td>${escapeHtml(c.device_name || "-")}</td><td>${escapeHtml(c.region)}</td><td>${awsStatePill(c.state)}</td></tr>`).join("")}</tbody>
+          </table></div>
+        </div>`;
+    } else if (activeAwsCcVpnSub === "vgw") {
+      tblHtml = !vgws.length ? `<div class="empty-state">No Virtual Private Gateways found in the selected scope.</div>` : `
+        <div class="vcn-group-card expanded" style="border-left:1px solid var(--border-color);box-shadow:var(--shadow);">
+          <div class="table-wrap"><table>
+            <thead><tr><th>Name</th><th>Virtual Private Gateway ID</th><th>Attached VPCs</th><th>Amazon Side ASN</th><th>Type</th><th>Region</th><th>State</th></tr></thead>
+            <tbody>${vgws.map(v => {
+              const vpcsTxt = (v.vpc_attachments || []).map(a => `${escapeHtml(a.vpc_name || a.vpc_id)} (${escapeHtml(a.state)})`).join(", ") || "Detached";
+              return `<tr><td><strong>${escapeHtml(v.display_name)}</strong></td><td><code>${escapeHtml(v.vpn_gateway_id)}</code></td><td>${vpcsTxt}</td><td>${escapeHtml(String(v.amazon_side_asn ?? "-"))}</td><td>${escapeHtml(v.type)}</td><td>${escapeHtml(v.region)}</td><td>${awsStatePill(v.state)}</td></tr>`;
+            }).join("")}</tbody>
+          </table></div>
+        </div>`;
+    } else if (activeAwsCcVpnSub === "conc") {
+      tblHtml = !concs.length ? `<div class="empty-state">No Site-to-Site VPN Concentrators found in the selected scope.</div>` : `
+        <div class="vcn-group-card expanded" style="border-left:1px solid var(--border-color);box-shadow:var(--shadow);">
+          <div class="table-wrap"><table>
+            <thead><tr><th>Name</th><th>VPN Concentrator ID</th><th>Type</th><th>Transit Gateway</th><th>Region</th><th>State</th></tr></thead>
+            <tbody>${concs.map(c => `<tr><td><strong>${escapeHtml(c.display_name)}</strong></td><td><code>${escapeHtml(c.vpn_concentrator_id)}</code></td><td>${escapeHtml(c.type || "-")}</td><td><code>${escapeHtml(c.transit_gateway_id || "-")}</code></td><td>${escapeHtml(c.region)}</td><td>${awsStatePill(c.state)}</td></tr>`).join("")}</tbody>
+          </table></div>
+        </div>`;
+    } else if (activeAwsCcVpnSub === "s2s") {
+      tblHtml = !vpns.length ? `<div class="empty-state">No Site-to-Site VPN Connections found in the selected scope.</div>` : `
+        <div class="vcn-group-list">
+          ${vpns.map(v => {
+            const isExp = awsCcExpandedVpnId === v.vpn_connection_id;
+            const targetGw = v.transit_gateway_id ? `TGW: ${v.transit_gateway_id}` : (v.vpn_gateway_id ? `VGW: ${v.vpn_gateway_id}` : "-");
+            const tPill = v.tunnels_up === v.tunnels_total && v.tunnels_total > 0 ? "status-enabled" : (v.tunnels_up > 0 ? "status-warning" : "status-error");
+            return `
+              <div class="vcn-group-card inst-flat-card ${isExp ? "expanded" : ""}">
+                <button type="button" class="vcn-group-header" onclick="awsCcExpandedVpnId=(awsCcExpandedVpnId==='${escapeAttr(v.vpn_connection_id)}'?'':'${escapeAttr(v.vpn_connection_id)}');renderPage(false);">
+                  <div class="vcn-group-left">
+                    ${chevronSvg()}
+                    <span class="vcn-group-title" style="color:var(--text-primary);font-weight:400;">${escapeHtml(v.display_name)}</span>
+                    <span class="field-hint">(${escapeHtml(v.vpn_connection_id)})</span>
+                    <span class="color-pill pill-neutral">${v.static_routes_only ? "Static" : "BGP Dynamic"}</span>
+                  </div>
+                  <div class="vcn-group-right">
+                    <span class="color-pill pill-neutral">${escapeHtml(targetGw)}</span>
+                    <span class="color-pill pill-neutral">${escapeHtml(v.customer_gateway_id || "-")}</span>
+                    <span class="status-pill ${tPill}">${v.tunnels_up}/${v.tunnels_total} UP</span>
+                    <span class="color-pill pill-subnet">${escapeHtml(v.region)}</span>
+                    ${awsStatePill(v.state)}
+                  </div>
+                </button>
+                ${isExp ? `
+                  <div class="vcn-group-body">
+                    <div class="line-section inst-card-net" style="margin-bottom:10px;">
+                      <div class="line-section-head"><span style="color:var(--vcn-accent);">IPsec Tunnel Telemetry (${(v.tunnels || []).length})</span></div>
+                      <div class="table-wrap"><table>
+                        <thead><tr><th>Tunnel #</th><th>Outside IP</th><th>Status</th><th>Accepted Routes</th><th>Status Message</th><th>Last Status Change</th></tr></thead>
+                        <tbody>${(v.tunnels || []).map(t => `<tr><td>Tunnel ${t.tunnel_index}</td><td><code>${escapeHtml(t.outside_ip)}</code></td><td>${awsStatePill(t.status)}</td><td>${t.accepted_route_count}</td><td>${escapeHtml(t.status_message || "-")}</td><td>${t.last_status_change ? escapeHtml(formatUtc(t.last_status_change)) : "-"}</td></tr>`).join("") || `<tr><td colspan="6">No tunnel telemetry</td></tr>`}</tbody>
+                      </table></div>
+                    </div>
+                    <div class="line-section inst-card-place">
+                      <div class="line-section-head"><span style="color:var(--rt-accent);">Static / Propagated Routes (${(v.routes || []).length})</span></div>
+                      <div class="table-wrap"><table>
+                        <thead><tr><th>Destination CIDR</th><th>Source</th><th>State</th></tr></thead>
+                        <tbody>${(v.routes || []).map(r => `<tr><td><code>${escapeHtml(r.destination_cidr)}</code></td><td>${escapeHtml(r.source)}</td><td>${awsStatePill(r.state)}</td></tr>`).join("") || `<tr><td colspan="3">No static routes (BGP dynamic)</td></tr>`}</tbody>
+                      </table></div>
+                    </div>
+                  </div>
+                ` : ""}
+              </div>
+            `;
+          }).join("")}
+        </div>`;
+    } else if (activeAwsCcVpnSub === "client") {
+      tblHtml = !cvpns.length ? `<div class="empty-state">No Client VPN Endpoints found in the selected scope.</div>` : `
+        <div class="vcn-group-card expanded" style="border-left:1px solid var(--border-color);box-shadow:var(--shadow);">
+          <div class="table-wrap"><table>
+            <thead><tr><th>Name</th><th>Client VPN Endpoint ID</th><th>Client CIDR</th><th>VPC</th><th>Protocol / Port</th><th>Auth</th><th>Target Networks</th><th>Region</th><th>State</th></tr></thead>
+            <tbody>${cvpns.map(cv => `<tr><td><strong>${escapeHtml(cv.display_name)}</strong></td><td><code>${escapeHtml(cv.client_vpn_endpoint_id)}</code></td><td><code>${escapeHtml(cv.client_cidr_block)}</code></td><td>${escapeHtml(cv.vpc_name || cv.vpc_id || "-")}</td><td>${escapeHtml(cv.transport_protocol)} / ${escapeHtml(String(cv.vpn_port ?? "-"))}</td><td>${escapeHtml((cv.authentication_types || []).join(", ") || "-")}</td><td>${(cv.associated_target_networks || []).length}</td><td>${escapeHtml(cv.region)}</td><td>${awsStatePill(cv.state)}</td></tr>`).join("")}</tbody>
+          </table></div>
+        </div>`;
+    }
+
+    subContentHtml = `
+      <div class="inner-tabs" style="margin-bottom:4px;">
+        ${subTabBtn("cgw", "Customer gateways", cgws.length)}
+        ${subTabBtn("vgw", "Virtual private gateways", vgws.length)}
+        ${subTabBtn("conc", "Site-to-Site VPN Concentrators", concs.length)}
+        ${subTabBtn("s2s", "Site-to-Site VPN connections", vpns.length)}
+        ${subTabBtn("client", "Client VPN endpoints", cvpns.length)}
+      </div>
+      ${tblHtml}
+    `;
+  } else {
+    const subTabBtn = (id, lbl, cnt) => `<button type="button" class="inner-tab ${activeAwsCcTgwSub === id ? "active" : ""}" onclick="activeAwsCcTgwSub='${id}';sessionStorage.setItem('nmon_aws_cc_tgw_sub','${id}');renderPage(false);">${lbl} <span class="tab-count">${cnt}</span></button>`;
+    let tblHtml = "";
+
+    if (activeAwsCcTgwSub === "tgw") {
+      tblHtml = !tgws.length ? `<div class="empty-state">No Transit Gateways found in the selected scope.</div>` : `
+        <div class="vcn-group-card expanded" style="border-left:1px solid var(--border-color);box-shadow:var(--shadow);">
+          <div class="table-wrap"><table>
+            <thead><tr><th>Name</th><th>Transit Gateway ID</th><th>Amazon Side ASN</th><th>DNS / ECMP / Multicast</th><th>Default RT Assoc / Prop</th><th>Region</th><th>State</th></tr></thead>
+            <tbody>${tgws.map(t => `<tr><td><strong>${escapeHtml(t.display_name)}</strong></td><td><code>${escapeHtml(t.transit_gateway_id)}</code></td><td>${escapeHtml(String(t.amazon_side_asn ?? "-"))}</td><td>DNS: ${escapeHtml(t.dns_support)} · ECMP: ${escapeHtml(t.vpn_ecmp_support)} · MC: ${escapeHtml(t.multicast_support)}</td><td>Assoc: ${escapeHtml(t.default_route_table_association)} · Prop: ${escapeHtml(t.default_route_table_propagation)}</td><td>${escapeHtml(t.region)}</td><td>${awsStatePill(t.state)}</td></tr>`).join("")}</tbody>
+          </table></div>
+        </div>`;
+    } else if (activeAwsCcTgwSub === "att") {
+      tblHtml = !atts.length ? `<div class="empty-state">No Transit Gateway Attachments found in the selected scope.</div>` : `
+        <div class="vcn-group-card expanded" style="border-left:1px solid var(--border-color);box-shadow:var(--shadow);">
+          <div class="table-wrap"><table>
+            <thead><tr><th>Name</th><th>Attachment ID</th><th>Transit Gateway</th><th>Resource Type</th><th>Resource ID / Name</th><th>Associated Route Table</th><th>Region</th><th>State</th></tr></thead>
+            <tbody>${atts.map(a => `<tr><td><strong>${escapeHtml(a.display_name)}</strong></td><td><code>${escapeHtml(a.transit_gateway_attachment_id)}</code></td><td>${escapeHtml(a.transit_gateway_name)}</td><td><span class="color-pill pill-vcn">${escapeHtml(a.resource_type)}</span></td><td>${escapeHtml(a.resource_name || a.resource_id)}</td><td><code>${escapeHtml(a.associated_rt_id || "-")}</code></td><td>${escapeHtml(a.region)}</td><td>${awsStatePill(a.state)}</td></tr>`).join("")}</tbody>
+          </table></div>
+        </div>`;
+    } else if (activeAwsCcTgwSub === "pt") {
+      tblHtml = !pts.length ? `<div class="empty-state">No Transit Gateway Policy Tables found in the selected scope.</div>` : `
+        <div class="vcn-group-card expanded" style="border-left:1px solid var(--border-color);box-shadow:var(--shadow);">
+          <div class="table-wrap"><table>
+            <thead><tr><th>Name</th><th>Policy Table ID</th><th>Transit Gateway</th><th>Created Time</th><th>Region</th><th>State</th></tr></thead>
+            <tbody>${pts.map(p => `<tr><td><strong>${escapeHtml(p.display_name)}</strong></td><td><code>${escapeHtml(p.policy_table_id)}</code></td><td>${escapeHtml(p.transit_gateway_name)}</td><td>${p.creation_time ? escapeHtml(formatUtc(p.creation_time)) : "-"}</td><td>${escapeHtml(p.region)}</td><td>${awsStatePill(p.state)}</td></tr>`).join("")}</tbody>
+          </table></div>
+        </div>`;
+    } else if (activeAwsCcTgwSub === "rt") {
+      tblHtml = !rts.length ? `<div class="empty-state">No Transit Gateway Route Tables found in the selected scope.</div>` : `
+        <div class="vcn-group-list">
+          ${rts.map(r => {
+            const isExp = awsCcExpandedRtId === r.route_table_id;
+            return `
+              <div class="vcn-group-card inst-flat-card ${isExp ? "expanded" : ""}">
+                <button type="button" class="vcn-group-header" onclick="awsCcExpandedRtId=(awsCcExpandedRtId==='${escapeAttr(r.route_table_id)}'?'':'${escapeAttr(r.route_table_id)}');renderPage(false);">
+                  <div class="vcn-group-left">
+                    ${chevronSvg()}
+                    <span class="vcn-group-title" style="color:var(--text-primary);font-weight:400;">${escapeHtml(r.display_name)}</span>
+                    <span class="field-hint">(${escapeHtml(r.route_table_id)})</span>
+                    <span class="color-pill pill-neutral">${escapeHtml(r.transit_gateway_name)}</span>
+                  </div>
+                  <div class="vcn-group-right">
+                    <span class="color-pill pill-neutral">Assoc: ${r.default_association ? "Yes" : "No"} · Prop: ${r.default_propagation ? "Yes" : "No"}</span>
+                    <span class="color-pill pill-vcn">${r.routes_count || 0} Route(s)</span>
+                    <span class="color-pill pill-subnet">${escapeHtml(r.region)}</span>
+                    ${awsStatePill(r.state)}
+                  </div>
+                </button>
+                ${isExp ? `
+                  <div class="vcn-group-body">
+                    <div class="table-wrap"><table>
+                      <thead><tr><th>Destination CIDR</th><th>Type</th><th>Attachment / Target</th><th>State</th></tr></thead>
+                      <tbody>${(r.routes || []).map(rr => {
+                        const tgt = (rr.attachments || []).map(a => `${a.resource_type}: ${a.resource_id} (${a.attachment_id})`).join(", ") || "-";
+                        return `<tr><td><code>${escapeHtml(rr.destination_cidr)}</code></td><td>${escapeHtml(rr.type)}</td><td><code>${escapeHtml(tgt)}</code></td><td>${awsStatePill(rr.state)}</td></tr>`;
+                      }).join("") || `<tr><td colspan="4">No active or blackhole routes</td></tr>`}</tbody>
+                    </table></div>
+                  </div>
+                ` : ""}
+              </div>
+            `;
+          }).join("")}
+        </div>`;
+    } else if (activeAwsCcTgwSub === "mc") {
+      tblHtml = !mcs.length ? `<div class="empty-state">No Transit Gateway Multicast Domains found in the selected scope.</div>` : `
+        <div class="vcn-group-card expanded" style="border-left:1px solid var(--border-color);box-shadow:var(--shadow);">
+          <div class="table-wrap"><table>
+            <thead><tr><th>Name</th><th>Multicast Domain ID</th><th>Transit Gateway</th><th>IGMPv2 / Static Sources</th><th>Auto Accept Shared</th><th>Region</th><th>State</th></tr></thead>
+            <tbody>${mcs.map(m => `<tr><td><strong>${escapeHtml(m.display_name)}</strong></td><td><code>${escapeHtml(m.multicast_domain_id)}</code></td><td>${escapeHtml(m.transit_gateway_name)}</td><td>IGMPv2: ${escapeHtml(m.igmpv2_support)} · Static: ${escapeHtml(m.static_sources_support)}</td><td>${escapeHtml(m.auto_accept_shared_associations)}</td><td>${escapeHtml(m.region)}</td><td>${awsStatePill(m.state)}</td></tr>`).join("")}</tbody>
+          </table></div>
+        </div>`;
+    } else if (activeAwsCcTgwSub === "mp") {
+      tblHtml = !mps.length ? `<div class="empty-state">No Transit Gateway Metering Policies found in the selected scope.</div>` : `
+        <div class="vcn-group-card expanded" style="border-left:1px solid var(--border-color);box-shadow:var(--shadow);">
+          <div class="table-wrap"><table>
+            <thead><tr><th>Name</th><th>Metering Policy ID</th><th>Transit Gateway</th><th>Middlebox Attachments</th><th>Effective At</th><th>Region</th><th>State</th></tr></thead>
+            <tbody>${mps.map(m => `<tr><td><strong>${escapeHtml(m.display_name)}</strong></td><td><code>${escapeHtml(m.metering_policy_id)}</code></td><td>${escapeHtml(m.transit_gateway_name)}</td><td>${escapeHtml((m.middlebox_attachment_ids || []).join(", ") || "-")}</td><td>${m.update_effective_at ? escapeHtml(formatUtc(m.update_effective_at)) : "-"}</td><td>${escapeHtml(m.region)}</td><td>${awsStatePill(m.state)}</td></tr>`).join("")}</tbody>
+          </table></div>
+        </div>`;
+    }
+
+    subContentHtml = `
+      <div class="inner-tabs" style="margin-bottom:4px;">
+        ${subTabBtn("tgw", "Transit gateways", tgws.length)}
+        ${subTabBtn("att", "Transit gateway attachments", atts.length)}
+        ${subTabBtn("pt", "Transit gateway policy tables", pts.length)}
+        ${subTabBtn("rt", "Transit gateway route tables", rts.length)}
+        ${subTabBtn("mc", "Transit gateway multicast", mcs.length)}
+        ${subTabBtn("mp", "Metering policies", mps.length)}
+      </div>
+      ${tblHtml}
+    `;
+  }
+
+  container.innerHTML = `
+    <div class="${stageClass}" style="display:flex;flex-direction:column;gap:12px;">
+      <div class="sync-bar">
+        <div class="sync-meta">
+          <span class="sync-chip"><span class="dot-indicator" style="background:${si.last_error ? "#d97706" : "#16a34a"};"></span>Last Sync: ${si.last_sync_at ? escapeHtml(formatUtc(si.last_sync_at)) : "Never"}</span>
+          <span class="sync-chip">Auto-Sync: Every ${si.sync_interval_minutes || 5} mins</span>
+          <span class="sync-chip">Next Sync: ${si.next_sync_at ? escapeHtml(formatUtc(si.next_sync_at)) : "Pending"}</span>
+        </div>
+        <div class="sync-controls">
+          <button type="button" class="btn-primary" onclick="syncAwsCcNow()" ${awsCcIsSyncing ? "disabled" : ""}>${awsCcIsSyncing ? "Syncing..." : "Sync Now"}</button>
+        </div>
+      </div>
+
+      ${awsApiError ? `<div class="alert-error">${escapeHtml(awsApiError)}</div>` : ""}
+      ${si.last_error ? `<div class="alert-error">${escapeHtml(si.last_error)}</div>` : ""}
+
+      <div class="fw-kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));">
+        <div class="fw-kpi-card"><div><div class="lb-kpi-label">Site-to-Site VPNs</div><div class="lb-kpi-value">${sum.vpn_connections ?? vpns.length}</div></div><span class="color-pill pill-vcn">${sum.vpn_tunnels_up ?? 0}/${sum.vpn_tunnels_total ?? 0} Tunnels UP</span></div>
+        <div class="fw-kpi-card"><div><div class="lb-kpi-label">CGWs &amp; VGWs</div><div class="lb-kpi-value">${(sum.customer_gateways ?? 0) + (sum.vpn_gateways ?? 0)}</div></div><span class="color-pill pill-subnet">VPN Gateways</span></div>
+        <div class="fw-kpi-card"><div><div class="lb-kpi-label">Client VPN</div><div class="lb-kpi-value">${sum.client_vpn_endpoints ?? cvpns.length}</div></div><span class="color-pill pill-rt">Endpoints</span></div>
+        <div class="fw-kpi-card"><div><div class="lb-kpi-label">Transit Gateways</div><div class="lb-kpi-value">${sum.transit_gateways ?? tgws.length}</div></div><span class="color-pill pill-nsg">${sum.tgw_attachments ?? atts.length} Attachments</span></div>
+        <div class="fw-kpi-card"><div><div class="lb-kpi-label">TGW Route Tables</div><div class="lb-kpi-value">${sum.tgw_route_tables ?? rts.length}</div></div><span class="color-pill pill-neutral">Routing</span></div>
+      </div>
+
+      <div class="net-tabs">
+        <button type="button" class="net-tab ${activeAwsCcMainTab === "vpn" ? "active" : ""}" onclick="activeAwsCcMainTab='vpn';sessionStorage.setItem('nmon_aws_cc_main','vpn');renderPage(false);"><span>Virtual Private Network</span><span class="tab-count">${vpnTotal}</span></button>
+        <button type="button" class="net-tab ${activeAwsCcMainTab === "tgw" ? "active" : ""}" onclick="activeAwsCcMainTab='tgw';sessionStorage.setItem('nmon_aws_cc_main','tgw');renderPage(false);"><span>Transit gateway's</span><span class="tab-count">${tgwTotal}</span></button>
+      </div>
+
+      <div class="filter-bar" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        ${buildAwsCcDropdown("awsCcAcct", "account", awsCcAccountFilter, acctOptions, "#ff9900")}
+        ${buildAwsCcDropdown("awsCcReg", "region", awsCcRegionFilter, regOptions, "#0ea5e9")}
+        <input type="text" class="filter-input" style="min-width:260px;" placeholder="Search CGW, VGW, VPN, TGW, Attachment, CIDR..." value="${escapeAttr(awsCcSearchFilter)}" oninput="awsCcSearchFilter=this.value;renderPage(false);" />
+      </div>
+
+      ${subContentHtml}
+    </div>
+  `;
 }

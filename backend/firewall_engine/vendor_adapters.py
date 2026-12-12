@@ -340,8 +340,8 @@ def poll_palo_alto(fw: Dict[str, Any], live_data: Dict[str, Any], measure_latenc
             "cpu": cpu_pct,
             "cpu_breakdown": {
                 "total": cpu_pct,
-                "user": round(cpu_pct * 0.7, 1),
-                "system": round(cpu_pct * 0.3, 1),
+                "user": None,
+                "system": None,
                 "idle": round(max(0.0, 100.0 - cpu_pct), 1)
             },
             "memory": mem_pct,

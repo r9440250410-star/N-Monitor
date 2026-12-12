@@ -29,20 +29,32 @@ from aws_compute_collector import (
     collect_aws_ec2_metrics_for_account,
     sync_aws_account_compute,
 )
-from monitoring_store import check_cloud_instance_thresholds, record_aws_cache_diff
+from aws_cc_collector import sync_aws_account_connectivity
+from aws_db_collector import sync_aws_account_databases
+from aws_lb_collector import sync_aws_account_lb
+from aws_storage_collector import sync_aws_account_storage
+from monitoring_store import check_cloud_instance_thresholds, purge_cloud_baseline, record_aws_cache_diff, record_monitoring_event
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 AWS_ACCOUNTS_FILE = os.path.join(BASE_DIR, "aws_accounts.json")
 AWS_VPC_CACHE_FILE = os.path.join(BASE_DIR, "aws_vpc_cache.json")
 AWS_COMPUTE_CACHE_FILE = os.path.join(BASE_DIR, "aws_compute_cache.json")
+AWS_STORAGE_CACHE_FILE = os.path.join(BASE_DIR, "aws_storage_cache.json")
+AWS_LB_CACHE_FILE = os.path.join(BASE_DIR, "aws_lb_cache.json")
+AWS_DB_CACHE_FILE = os.path.join(BASE_DIR, "aws_db_cache.json")
+AWS_CC_CACHE_FILE = os.path.join(BASE_DIR, "aws_cc_cache.json")
 FRONTEND_AWS_JS = os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "aws.js"))
 
-AWS_SYNC_INTERVAL_MINUTES = 60
+AWS_SYNC_INTERVAL_MINUTES = 5
 AWS_SYNC_INTERVAL_SECONDS = AWS_SYNC_INTERVAL_MINUTES * 60
 
 aws_router = APIRouter()
 _aws_sync_lock = asyncio.Lock()
 _aws_compute_sync_lock = asyncio.Lock()
+_aws_storage_sync_lock = asyncio.Lock()
+_aws_lb_sync_lock = asyncio.Lock()
+_aws_db_sync_lock = asyncio.Lock()
+_aws_cc_sync_lock = asyncio.Lock()
 _aws_bg_task: Optional[asyncio.Task] = None
 _aws_metrics_task: Optional[asyncio.Task] = None
 
@@ -106,9 +118,10 @@ def load_aws_vpc_cache() -> Dict[str, Any]:
     return empty_aws_vpc_cache()
 
 
-def save_aws_vpc_cache(cache: Dict[str, Any]) -> None:
+def save_aws_vpc_cache(cache: Dict[str, Any], diff_events: bool = True) -> None:
     _atomic_write_json(AWS_VPC_CACHE_FILE, cache)
-    record_aws_cache_diff("vpc", cache)
+    if diff_events:
+        record_aws_cache_diff("vpc", cache)
 
 
 def empty_aws_compute_cache() -> Dict[str, Any]:
@@ -122,13 +135,17 @@ def empty_aws_compute_cache() -> Dict[str, Any]:
             "account_results": [],
         },
         "instances": [],
-        "maintenance_events": [],
-        "dedicated_hosts": [],
+        "reserved_instances": [],
+        "amis": [],
+        "elastic_ips": [],
+        "network_interfaces": [],
+        "launch_configurations": [],
         "launch_templates": [],
         "auto_scaling_groups": [],
+        "maintenance_events": [],
+        "dedicated_hosts": [],
         "placement_groups": [],
         "capacity_reservations": [],
-        "amis": [],
         "key_pairs": [],
     }
 
@@ -157,18 +174,293 @@ def save_aws_compute_cache(cache: Dict[str, Any], diff_events: bool = True) -> N
 def _compute_aws_compute_summary(cache: Dict[str, Any]) -> Dict[str, Any]:
     insts = cache.get("instances", [])
     running = sum(1 for i in insts if str(i.get("state", "")).lower() == "running")
+    launch_cfgs = cache.get("launch_configurations") or cache.get("launch_templates") or []
     return {
         "instances": len(insts),
         "instances_running": running,
+        "reserved_instances": len(cache.get("reserved_instances", [])),
+        "amis": len(cache.get("amis", [])),
+        "elastic_ips": len(cache.get("elastic_ips", [])),
+        "network_interfaces": len(cache.get("network_interfaces", [])),
+        "launch_configurations": len(launch_cfgs),
+        "launch_templates": len(launch_cfgs),
+        "auto_scaling_groups": len(cache.get("auto_scaling_groups", [])),
         "maintenance_events": len(cache.get("maintenance_events", [])),
         "dedicated_hosts": len(cache.get("dedicated_hosts", [])),
-        "launch_templates": len(cache.get("launch_templates", [])),
-        "auto_scaling_groups": len(cache.get("auto_scaling_groups", [])),
         "placement_groups": len(cache.get("placement_groups", [])),
         "capacity_reservations": len(cache.get("capacity_reservations", [])),
-        "amis": len(cache.get("amis", [])),
         "key_pairs": len(cache.get("key_pairs", [])),
     }
+
+
+def _empty_domain_cache(list_keys: List[str]) -> Dict[str, Any]:
+    base: Dict[str, Any] = {
+        "sync_info": {
+            "last_sync_at": None,
+            "next_sync_at": None,
+            "sync_interval_minutes": AWS_SYNC_INTERVAL_MINUTES,
+            "is_syncing": False,
+            "last_error": "",
+            "account_results": [],
+        }
+    }
+    for k in list_keys:
+        base[k] = []
+    return base
+
+
+def _load_domain_cache(file_path: str, list_keys: List[str]) -> Dict[str, Any]:
+    base = _empty_domain_cache(list_keys)
+    if not os.path.exists(file_path):
+        return base
+    try:
+        with open(file_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            base.update(data)
+    except Exception:
+        pass
+    return base
+
+
+def _save_domain_cache(file_path: str, diff_domain: str, cache: Dict[str, Any], diff_events: bool = True) -> None:
+    _atomic_write_json(file_path, cache)
+    if diff_events:
+        record_aws_cache_diff(diff_domain, cache)
+
+
+def _preserve_failed_scope_items(
+    prev_cache: Dict[str, Any],
+    combined: Dict[str, List[Dict[str, Any]]],
+    list_keys: List[str],
+    account_results: List[Dict[str, Any]],
+) -> None:
+    """Keep cached items for any account/region whose sync failed or returned partial."""
+    if not isinstance(prev_cache, dict):
+        return
+    for res in account_results:
+        st = str(res.get("status") or "").lower()
+        if st not in ("error", "partial"):
+            continue
+        acct_db_id = str(res.get("id") or "")
+        acct_id = str(res.get("account_id") or "")
+        failed_regions = set()
+        if st == "partial":
+            for part in str(res.get("error") or "").split(";"):
+                if ":" in part:
+                    reg = part.split(":", 1)[0].strip()
+                    if reg:
+                        failed_regions.add(reg)
+        for k in list_keys:
+            existing_ids = {x.get("id") for x in combined[k] if isinstance(x, dict) and x.get("id")}
+            for item in (prev_cache.get(k) or []):
+                if not isinstance(item, dict):
+                    continue
+                same_acct = (acct_db_id and item.get("account_db_id") == acct_db_id) or (
+                    acct_id and item.get("account_id") == acct_id
+                )
+                if not same_acct:
+                    continue
+                if st == "partial" and failed_regions and item.get("region") not in failed_regions:
+                    continue
+                if item.get("id") not in existing_ids:
+                    combined[k].append(item)
+                    if item.get("id"):
+                        existing_ids.add(item["id"])
+
+
+def _sync_aws_domain_blocking(
+    file_path: str,
+    diff_domain: str,
+    list_keys: List[str],
+    collector_fn: Any,
+) -> Dict[str, Any]:
+    prev_cache = _load_domain_cache(file_path, list_keys)
+    accounts = load_aws_accounts()
+    enabled_accounts = [a for a in accounts if a.get("enabled", True)]
+    now = datetime.now(timezone.utc)
+    now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    next_iso = (now + timedelta(seconds=AWS_SYNC_INTERVAL_SECONDS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    if not enabled_accounts:
+        cache = _empty_domain_cache(list_keys)
+        cache["sync_info"]["last_sync_at"] = now_iso
+        cache["sync_info"]["next_sync_at"] = next_iso
+        _save_domain_cache(file_path, diff_domain, cache, diff_events=False)
+        return cache
+
+    combined: Dict[str, List[Dict[str, Any]]] = {k: [] for k in list_keys}
+    account_results: List[Dict[str, Any]] = []
+    errors: List[str] = []
+
+    for acct in enabled_accounts:
+        label = acct.get("account_label") or acct.get("account_name") or acct.get("account_id") or "AWS Account"
+        try:
+            res = collector_fn(acct)
+            for k in list_keys:
+                combined[k].extend(res.get(k, []))
+            reg_errs = res.get("region_errors", [])
+            if reg_errs:
+                errors.extend([f"{label} ({e})" for e in reg_errs])
+            account_results.append({
+                "id": acct["id"],
+                "account_id": res.get("account_id", acct.get("account_id", "")),
+                "account_name": res.get("account_label", label),
+                "status": "partial" if reg_errs else "ok",
+                "regions_scanned": res.get("regions_scanned", []),
+                "error": "; ".join(reg_errs) if reg_errs else "",
+            })
+        except Exception as exc:
+            err_msg = str(exc)
+            errors.append(f"{label}: {err_msg}")
+            account_results.append({
+                "id": acct["id"],
+                "account_id": acct.get("account_id", ""),
+                "account_name": label,
+                "status": "error",
+                "error": err_msg,
+            })
+
+    _preserve_failed_scope_items(prev_cache, combined, list_keys, account_results)
+    cache = {
+        "sync_info": {
+            "last_sync_at": now_iso,
+            "next_sync_at": next_iso,
+            "sync_interval_minutes": AWS_SYNC_INTERVAL_MINUTES,
+            "is_syncing": False,
+            "last_error": "; ".join(errors),
+            "account_results": account_results,
+        },
+        **combined,
+    }
+    _save_domain_cache(file_path, diff_domain, cache, diff_events=True)
+    return cache
+
+
+_AWS_STORAGE_KEYS = ["volumes", "snapshots", "lifecycle_policies"]
+_AWS_LB_KEYS = ["load_balancers", "target_groups", "trust_stores"]
+
+
+def _compute_aws_storage_summary(cache: Dict[str, Any]) -> Dict[str, Any]:
+    vols = cache.get("volumes", [])
+    return {
+        "volumes": len(vols),
+        "volumes_total_gb": sum(int(v.get("size_gb") or 0) for v in vols),
+        "snapshots": len(cache.get("snapshots", [])),
+        "lifecycle_policies": len(cache.get("lifecycle_policies", [])),
+    }
+
+
+def _compute_aws_lb_summary(cache: Dict[str, Any]) -> Dict[str, Any]:
+    tgs = cache.get("target_groups", [])
+    return {
+        "load_balancers": len(cache.get("load_balancers", [])),
+        "target_groups": len(tgs),
+        "trust_stores": len(cache.get("trust_stores", [])),
+        "healthy_targets": sum(int(tg.get("healthy_targets") or 0) for tg in tgs),
+        "unhealthy_targets": sum(int(tg.get("unhealthy_targets") or 0) for tg in tgs),
+    }
+
+
+async def run_aws_storage_sync_locked() -> Dict[str, Any]:
+    async with _aws_storage_sync_lock:
+        return await asyncio.to_thread(
+            _sync_aws_domain_blocking,
+            AWS_STORAGE_CACHE_FILE,
+            "storage",
+            _AWS_STORAGE_KEYS,
+            sync_aws_account_storage,
+        )
+
+
+async def run_aws_lb_sync_locked() -> Dict[str, Any]:
+    async with _aws_lb_sync_lock:
+        return await asyncio.to_thread(
+            _sync_aws_domain_blocking,
+            AWS_LB_CACHE_FILE,
+            "lb",
+            _AWS_LB_KEYS,
+            sync_aws_account_lb,
+        )
+
+
+_AWS_DB_KEYS = ("db_clusters", "db_instances", "db_cluster_snapshots", "db_snapshots")
+
+
+def _compute_aws_db_summary(cache: Dict[str, Any]) -> Dict[str, int]:
+    dbs = cache.get("db_instances", []) or []
+    clusters = cache.get("db_clusters", []) or []
+    cl_snaps = cache.get("db_cluster_snapshots", []) or []
+    db_snaps = cache.get("db_snapshots", []) or []
+    return {
+        "db_clusters": len(clusters),
+        "db_instances": len(dbs),
+        "available": sum(1 for d in dbs if str(d.get("status") or "").lower() == "available"),
+        "multi_az": sum(1 for d in dbs if d.get("multi_az")),
+        "aurora_pg": sum(1 for d in dbs if "aurora-postgresql" in str(d.get("engine") or "").lower()),
+        "pending_maintenance": sum(1 for d in dbs if d.get("pending_maintenance")),
+        "snapshots": len(cl_snaps) + len(db_snaps),
+    }
+
+
+async def run_aws_db_sync_locked() -> Dict[str, Any]:
+    async with _aws_db_sync_lock:
+        return await asyncio.to_thread(
+            _sync_aws_domain_blocking,
+            AWS_DB_CACHE_FILE,
+            "db",
+            _AWS_DB_KEYS,
+            sync_aws_account_databases,
+        )
+
+
+_AWS_CC_KEYS = (
+    "customer_gateways", "vpn_gateways", "vpn_concentrators",
+    "vpn_connections", "client_vpn_endpoints",
+    "transit_gateways", "tgw_attachments", "tgw_policy_tables",
+    "tgw_route_tables", "tgw_multicast_domains", "tgw_metering_policies",
+)
+
+
+def _compute_aws_cc_summary(cache: Dict[str, Any]) -> Dict[str, int]:
+    vpns = cache.get("vpn_connections", []) or []
+    return {
+        "customer_gateways": len(cache.get("customer_gateways", []) or []),
+        "vpn_gateways": len(cache.get("vpn_gateways", []) or []),
+        "vpn_concentrators": len(cache.get("vpn_concentrators", []) or []),
+        "vpn_connections": len(vpns),
+        "vpn_tunnels_up": sum(int(v.get("tunnels_up") or 0) for v in vpns),
+        "vpn_tunnels_total": sum(int(v.get("tunnels_total") or 0) for v in vpns),
+        "client_vpn_endpoints": len(cache.get("client_vpn_endpoints", []) or []),
+        "transit_gateways": len(cache.get("transit_gateways", []) or []),
+        "tgw_attachments": len(cache.get("tgw_attachments", []) or []),
+        "tgw_policy_tables": len(cache.get("tgw_policy_tables", []) or []),
+        "tgw_route_tables": len(cache.get("tgw_route_tables", []) or []),
+        "tgw_multicast_domains": len(cache.get("tgw_multicast_domains", []) or []),
+        "tgw_metering_policies": len(cache.get("tgw_metering_policies", []) or []),
+    }
+
+
+async def run_aws_cc_sync_locked() -> Dict[str, Any]:
+    async with _aws_cc_sync_lock:
+        return await asyncio.to_thread(
+            _sync_aws_domain_blocking,
+            AWS_CC_CACHE_FILE,
+            "connectivity",
+            _AWS_CC_KEYS,
+            sync_aws_account_connectivity,
+        )
+
+
+async def run_all_aws_domain_syncs() -> None:
+    await asyncio.gather(
+        run_aws_vpc_sync_locked(),
+        run_aws_compute_sync_locked(),
+        run_aws_storage_sync_locked(),
+        run_aws_lb_sync_locked(),
+        run_aws_db_sync_locked(),
+        run_aws_cc_sync_locked(),
+    )
 
 
 def sanitize_aws_account(item: Dict[str, Any]) -> Dict[str, Any]:
@@ -206,6 +498,7 @@ def _compute_aws_vpc_summary(cache: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _sync_all_aws_blocking() -> Dict[str, Any]:
+    prev_cache = load_aws_vpc_cache()
     accounts = load_aws_accounts()
     enabled_accounts = [a for a in accounts if a.get("enabled", True)]
 
@@ -217,7 +510,7 @@ def _sync_all_aws_blocking() -> Dict[str, Any]:
         cache = empty_aws_vpc_cache()
         cache["sync_info"]["last_sync_at"] = now_iso
         cache["sync_info"]["next_sync_at"] = next_iso
-        save_aws_vpc_cache(cache)
+        save_aws_vpc_cache(cache, diff_events=False)
         return cache
 
     combined: Dict[str, List[Dict[str, Any]]] = {
@@ -262,6 +555,7 @@ def _sync_all_aws_blocking() -> Dict[str, Any]:
                 "error": err_msg,
             })
 
+    _preserve_failed_scope_items(prev_cache, combined, list(combined.keys()), account_results)
     cache = {
         "sync_info": {
             "last_sync_at": now_iso,
@@ -283,6 +577,7 @@ async def run_aws_vpc_sync_locked() -> Dict[str, Any]:
 
 
 def _sync_all_aws_compute_blocking() -> Dict[str, Any]:
+    prev_cache = load_aws_compute_cache()
     accounts = load_aws_accounts()
     enabled_accounts = [a for a in accounts if a.get("enabled", True)]
 
@@ -294,18 +589,22 @@ def _sync_all_aws_compute_blocking() -> Dict[str, Any]:
         cache = empty_aws_compute_cache()
         cache["sync_info"]["last_sync_at"] = now_iso
         cache["sync_info"]["next_sync_at"] = next_iso
-        save_aws_compute_cache(cache, diff_events=True)
+        save_aws_compute_cache(cache, diff_events=False)
         return cache
 
     combined: Dict[str, List[Dict[str, Any]]] = {
         "instances": [],
-        "maintenance_events": [],
-        "dedicated_hosts": [],
+        "reserved_instances": [],
+        "amis": [],
+        "elastic_ips": [],
+        "network_interfaces": [],
+        "launch_configurations": [],
         "launch_templates": [],
         "auto_scaling_groups": [],
+        "maintenance_events": [],
+        "dedicated_hosts": [],
         "placement_groups": [],
         "capacity_reservations": [],
-        "amis": [],
         "key_pairs": [],
     }
     account_results: List[Dict[str, Any]] = []
@@ -340,6 +639,7 @@ def _sync_all_aws_compute_blocking() -> Dict[str, Any]:
                 "error": err_msg,
             })
 
+    _preserve_failed_scope_items(prev_cache, combined, list(combined.keys()), account_results)
     cache = {
         "sync_info": {
             "last_sync_at": now_iso,
@@ -382,6 +682,7 @@ def _refresh_aws_ec2_metrics_blocking() -> None:
         if met:
             for k in (
                 "cpu_percent",
+                "memory_percent",
                 "network_in_bytes",
                 "network_out_bytes",
                 "disk_read_bytes",
@@ -403,7 +704,7 @@ async def _periodic_aws_metrics_loop() -> None:
                 await asyncio.to_thread(_refresh_aws_ec2_metrics_blocking)
         except Exception:
             pass
-        await asyncio.sleep(60)
+        await asyncio.sleep(30)
 
 
 async def _periodic_aws_sync_loop() -> None:
@@ -413,26 +714,31 @@ async def _periodic_aws_sync_loop() -> None:
         try:
             accounts = load_aws_accounts()
             if any(a.get("enabled", True) for a in accounts):
-                vpc_cache = load_aws_vpc_cache()
-                vpc_last = vpc_cache.get("sync_info", {}).get("last_sync_at")
-                comp_cache = load_aws_compute_cache()
-                comp_last = comp_cache.get("sync_info", {}).get("last_sync_at")
-                if not vpc_last:
-                    await run_aws_vpc_sync_locked()
-                else:
-                    last_dt = datetime.strptime(vpc_last, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-                    elapsed = (datetime.now(timezone.utc) - last_dt).total_seconds()
+                now_dt = datetime.now(timezone.utc)
+                domain_checks = (
+                    (load_aws_vpc_cache(), run_aws_vpc_sync_locked),
+                    (load_aws_compute_cache(), run_aws_compute_sync_locked),
+                    (_load_domain_cache(AWS_STORAGE_CACHE_FILE, _AWS_STORAGE_KEYS), run_aws_storage_sync_locked),
+                    (_load_domain_cache(AWS_LB_CACHE_FILE, _AWS_LB_KEYS), run_aws_lb_sync_locked),
+                    (_load_domain_cache(AWS_DB_CACHE_FILE, _AWS_DB_KEYS), run_aws_db_sync_locked),
+                    (_load_domain_cache(AWS_CC_CACHE_FILE, _AWS_CC_KEYS), run_aws_cc_sync_locked),
+                )
+                min_rem = AWS_SYNC_INTERVAL_SECONDS
+                for cache_obj, sync_coro in domain_checks:
+                    last_at = (cache_obj.get("sync_info") or {}).get("last_sync_at")
+                    if not last_at:
+                        await sync_coro()
+                        continue
+                    try:
+                        last_dt = datetime.strptime(last_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                        elapsed = (now_dt - last_dt).total_seconds()
+                    except Exception:
+                        elapsed = AWS_SYNC_INTERVAL_SECONDS
                     if elapsed >= AWS_SYNC_INTERVAL_SECONDS:
-                        await run_aws_vpc_sync_locked()
+                        await sync_coro()
                     else:
-                        wait_seconds = max(10, int(AWS_SYNC_INTERVAL_SECONDS - elapsed))
-                if not comp_last:
-                    await run_aws_compute_sync_locked()
-                else:
-                    c_dt = datetime.strptime(comp_last, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-                    c_elapsed = (datetime.now(timezone.utc) - c_dt).total_seconds()
-                    if c_elapsed >= AWS_SYNC_INTERVAL_SECONDS:
-                        await run_aws_compute_sync_locked()
+                        min_rem = min(min_rem, max(10, int(AWS_SYNC_INTERVAL_SECONDS - elapsed)))
+                wait_seconds = max(10, int(min_rem))
         except Exception:
             wait_seconds = AWS_SYNC_INTERVAL_SECONDS
         await asyncio.sleep(wait_seconds)
@@ -603,8 +909,28 @@ async def create_aws_account(payload: AwsAccountCreate):
     items.append(candidate)
     save_aws_accounts(items)
 
+    acct_id = str(candidate.get("account_id") or "")
+    acct_lbl = str(candidate.get("account_label") or candidate.get("account_name") or f"AWS-{acct_id}")
+    record_monitoring_event(
+        category="AWS Account",
+        resource_type="AWS Account",
+        resource_id=acct_id or candidate["id"],
+        resource_name=acct_lbl,
+        action="CREATED",
+        severity="info",
+        summary=f"AWS Account '{acct_lbl}' added via N-Monitor UI",
+        details=f"+ Added AWS Account via UI | Region: {candidate.get('region', '-')} | Auth Mode: {candidate.get('auth_mode', '-')}",
+        source="ui_aws_account",
+        meta={
+            "raw_resource_id": acct_id or candidate["id"],
+            "account_id": acct_id,
+            "account_name": acct_lbl,
+            "region": str(candidate.get("region") or ""),
+        },
+    )
+
     if candidate["enabled"]:
-        await asyncio.gather(run_aws_vpc_sync_locked(), run_aws_compute_sync_locked())
+        await run_all_aws_domain_syncs()
 
     return sanitize_aws_account(candidate)
 
@@ -642,7 +968,34 @@ async def update_aws_account(item_id: str, payload: AwsAccountUpdate):
 
         items[idx] = candidate
         save_aws_accounts(items)
-        await asyncio.gather(run_aws_vpc_sync_locked(), run_aws_compute_sync_locked())
+        acct_id = str(candidate.get("account_id") or "")
+        acct_lbl = str(candidate.get("account_label") or candidate.get("account_name") or f"AWS-{acct_id}")
+        changed_parts = []
+        for fld in ("account_label", "auth_mode", "region", "regions", "sync_all_regions", "enabled"):
+            if item.get(fld) != candidate.get(fld):
+                changed_parts.append(f"{fld}: {item.get(fld)} -> {candidate.get(fld)}")
+        if updates.get("access_key_id") and updates.get("access_key_id") != item.get("access_key_id"):
+            changed_parts.append("access_key_id updated")
+        if updates.get("secret_access_key"):
+            changed_parts.append("secret_access_key rotated")
+        record_monitoring_event(
+            category="AWS Account",
+            resource_type="AWS Account",
+            resource_id=acct_id or candidate["id"],
+            resource_name=acct_lbl,
+            action="MODIFIED",
+            severity="info",
+            summary=f"AWS Account '{acct_lbl}' modified via N-Monitor UI",
+            details="; ".join(changed_parts) if changed_parts else "AWS account settings updated via UI",
+            source="ui_aws_account",
+            meta={
+                "raw_resource_id": acct_id or candidate["id"],
+                "account_id": acct_id,
+                "account_name": acct_lbl,
+                "region": str(candidate.get("region") or ""),
+            },
+        )
+        await run_all_aws_domain_syncs()
         return sanitize_aws_account(candidate)
 
     raise HTTPException(status_code=404, detail="AWS account configuration not found.")
@@ -653,9 +1006,29 @@ async def toggle_aws_account(item_id: str):
     items = load_aws_accounts()
     for idx, item in enumerate(items):
         if item["id"] == item_id:
-            items[idx]["enabled"] = not item.get("enabled", True)
+            new_state = not item.get("enabled", True)
+            items[idx]["enabled"] = new_state
             save_aws_accounts(items)
-            await asyncio.gather(run_aws_vpc_sync_locked(), run_aws_compute_sync_locked())
+            acct_id = str(item.get("account_id") or "")
+            acct_lbl = str(item.get("account_label") or item.get("account_name") or f"AWS-{acct_id}")
+            record_monitoring_event(
+                category="AWS Account",
+                resource_type="AWS Account",
+                resource_id=acct_id or item["id"],
+                resource_name=acct_lbl,
+                action="MODIFIED",
+                severity="info",
+                summary=f"AWS Account '{acct_lbl}' {'enabled' if new_state else 'disabled'} via N-Monitor UI",
+                details=f"enabled: {item.get('enabled', True)} -> {new_state}",
+                source="ui_aws_account",
+                meta={
+                    "raw_resource_id": acct_id or item["id"],
+                    "account_id": acct_id,
+                    "account_name": acct_lbl,
+                    "region": str(item.get("region") or ""),
+                },
+            )
+            await run_all_aws_domain_syncs()
             return sanitize_aws_account(items[idx])
     raise HTTPException(status_code=404, detail="AWS account configuration not found.")
 
@@ -663,11 +1036,32 @@ async def toggle_aws_account(item_id: str):
 @aws_router.delete("/api/aws/accounts/{item_id}")
 async def delete_aws_account(item_id: str):
     items = load_aws_accounts()
-    new_items = [item for item in items if item["id"] != item_id]
-    if len(new_items) == len(items):
+    removed = next((item for item in items if item["id"] == item_id), None)
+    if not removed:
         raise HTTPException(status_code=404, detail="AWS account configuration not found.")
+    new_items = [item for item in items if item["id"] != item_id]
     save_aws_accounts(new_items)
-    await asyncio.gather(run_aws_vpc_sync_locked(), run_aws_compute_sync_locked())
+    acct_id = str(removed.get("account_id") or "")
+    acct_lbl = str(removed.get("account_label") or removed.get("account_name") or f"AWS-{acct_id}")
+    purge_cloud_baseline("AWS", account_id=acct_id, clear_all=(len(new_items) == 0))
+    record_monitoring_event(
+        category="AWS Account",
+        resource_type="AWS Account",
+        resource_id=acct_id or item_id,
+        resource_name=acct_lbl,
+        action="REMOVED",
+        severity="warning",
+        summary=f"AWS Account '{acct_lbl}' removed from N-Monitor UI",
+        details=f"- Removed AWS Account via UI | Account ID: {acct_id or '-'} | Region: {removed.get('region', '-')}",
+        source="ui_aws_account",
+        meta={
+            "raw_resource_id": acct_id or item_id,
+            "account_id": acct_id,
+            "account_name": acct_lbl,
+            "region": str(removed.get("region") or ""),
+        },
+    )
+    await run_all_aws_domain_syncs()
     return {"deleted": True, "id": item_id}
 
 
@@ -703,5 +1097,77 @@ async def trigger_aws_compute_sync():
     cache = await run_aws_compute_sync_locked()
     return {
         "summary": _compute_aws_compute_summary(cache),
+        **cache,
+    }
+
+
+@aws_router.get("/api/aws/storage")
+def get_aws_storage():
+    cache = _load_domain_cache(AWS_STORAGE_CACHE_FILE, _AWS_STORAGE_KEYS)
+    return {
+        "summary": _compute_aws_storage_summary(cache),
+        **cache,
+    }
+
+
+@aws_router.post("/api/aws/storage/sync")
+async def trigger_aws_storage_sync():
+    cache = await run_aws_storage_sync_locked()
+    return {
+        "summary": _compute_aws_storage_summary(cache),
+        **cache,
+    }
+
+
+@aws_router.get("/api/aws/load-balancing")
+def get_aws_load_balancing():
+    cache = _load_domain_cache(AWS_LB_CACHE_FILE, _AWS_LB_KEYS)
+    return {
+        "summary": _compute_aws_lb_summary(cache),
+        **cache,
+    }
+
+
+@aws_router.post("/api/aws/load-balancing/sync")
+async def trigger_aws_lb_sync():
+    cache = await run_aws_lb_sync_locked()
+    return {
+        "summary": _compute_aws_lb_summary(cache),
+        **cache,
+    }
+
+
+@aws_router.get("/api/aws/databases")
+def get_aws_databases():
+    cache = _load_domain_cache(AWS_DB_CACHE_FILE, _AWS_DB_KEYS)
+    return {
+        "summary": _compute_aws_db_summary(cache),
+        **cache,
+    }
+
+
+@aws_router.post("/api/aws/databases/sync")
+async def trigger_aws_db_sync():
+    cache = await run_aws_db_sync_locked()
+    return {
+        "summary": _compute_aws_db_summary(cache),
+        **cache,
+    }
+
+
+@aws_router.get("/api/aws/connectivity")
+def get_aws_connectivity():
+    cache = _load_domain_cache(AWS_CC_CACHE_FILE, _AWS_CC_KEYS)
+    return {
+        "summary": _compute_aws_cc_summary(cache),
+        **cache,
+    }
+
+
+@aws_router.post("/api/aws/connectivity/sync")
+async def trigger_aws_cc_sync():
+    cache = await run_aws_cc_sync_locked()
+    return {
+        "summary": _compute_aws_cc_summary(cache),
         **cache,
     }
