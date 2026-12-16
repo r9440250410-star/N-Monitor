@@ -7622,7 +7622,10 @@
       if (gate) {
         gate.classList.add("closing");
         await new Promise(resolve => setTimeout(resolve, 420));
+        document.body.classList.remove("auth-pending");
         gate.classList.remove("open", "closing");
+      } else {
+        document.body.classList.remove("auth-pending");
       }
       if (titleEl) titleEl.textContent = "Sign In";
       showFwToast(toastMsg || `Signed in as ${userObj.username}`);
@@ -14006,9 +14009,16 @@
             window.fetchFwMetricsHistory(fw.id, fwWinSec, fwCr);
           }
           const histPts = (fwHistData && fwHistData.points) || [];
-          const cpuSeries = histPts.length ? histPts.map(p => ({ ts: p.ts, val: p.cpu })) : fw.cpu_time_series;
-          const memSeries = histPts.length ? histPts.map(p => ({ ts: p.ts, val: p.memory })) : fw.mem_time_series;
-          const sessSeries = histPts.length ? histPts.map(p => ({ ts: p.ts, val: p.sessions })) : (fw.session_time_series || fw.sessions_time_series);
+          const fmtFwIst = (tsSec, shortOnly = false) => {
+            const d = new Date((Number(tsSec) + 19800) * 1000);
+            const pad = n => String(n).padStart(2, "0");
+            const t = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+            if (shortOnly) return t;
+            return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${t} IST`;
+          };
+          const cpuSeries = histPts.length ? histPts.map(p => ({ timestamp: p.ts, value: p.cpu ?? 0, time_str: fmtFwIst(p.ts, false), time_short: fmtFwIst(p.ts, true) })) : fw.cpu_time_series;
+          const memSeries = histPts.length ? histPts.map(p => ({ timestamp: p.ts, value: p.memory ?? 0, time_str: fmtFwIst(p.ts, false), time_short: fmtFwIst(p.ts, true) })) : fw.mem_time_series;
+          const sessSeries = histPts.length ? histPts.map(p => ({ timestamp: p.ts, value: p.sessions ?? 0, time_str: fmtFwIst(p.ts, false), time_short: fmtFwIst(p.ts, true) })) : (fw.session_time_series || fw.sessions_time_series);
           const winLabelMap = { 3600: "1 Hour", 21600: "6 Hours", 86400: "24 Hours", 604800: "7 Days", 2592000: "30 Days", custom: "Custom Range" };
           const durBarHtml = `
             <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px;">
@@ -17036,6 +17046,9 @@
     updateTopbarUserBadge();
     if (typeof updateCloudProviderChrome === "function") updateCloudProviderChrome();
     renderPage(false);
+    if (!authToken) {
+      openAuthModal(true);
+    }
     Promise.allSettled([fetchAuthSession(), fetchUsersList(false), fetchSnmpData(false), fetchTenancies(false), fetchNetworkData(false), fetchComputeData(false), fetchStorageData(false), fetchLbData(false), fetchCcData(false), fetchOciDbData(false), fetchAwsAccounts(false), fetchAwsVpcData(false), fetchAwsComputeData(false), fetchAwsStorageData(false), fetchAwsLbData(false), fetchAwsDbData(false), fetchAwsCcData(false), fetchFirewallsFleet(false), fetchNotificationsConfig(false)]).then(() => {
       updateTopbarUserBadge();
       if (typeof updateCloudProviderChrome === "function") updateCloudProviderChrome();
