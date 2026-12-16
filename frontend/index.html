@@ -11116,6 +11116,35 @@
           application_lbs: summary.application_lbs || 0,
           network_lbs: summary.network_lbs || 0
         };
+        tabsEl.innerHTML = LB_TABS.map(tab => `
+          <button type="button" class="net-tab ${activeLbTab === tab.id ? "active" : ""}" data-tab="${tab.id}" onclick="setLbTab('${tab.id}')">
+            <span>${escapeHtml(tab.label)}</span>
+            <span class="tab-count">${countMap[tab.id] || 0}</span>
+          </button>
+        `).join("");
+      }
+
+      const toolbarEl = document.getElementById("lbFilterToolbar");
+      if (toolbarEl) {
+        if (ociTenancies.length === 0) {
+          toolbarEl.innerHTML = "";
+        } else {
+          const tabItems = getActiveLbDataset().filter(x => {
+            if (lbTenancyFilter !== "ALL" && x.tenancy_id !== lbTenancyFilter) return false;
+            if (lbRegionFilter !== "ALL" && x.region !== lbRegionFilter) return false;
+            return true;
+          });
+          const comps = Array.from(new Set(tabItems.map(x => x.compartment_name).filter(Boolean))).sort();
+          const compOpts = [
+            { value: "ALL", label: "All Compartments", color: "var(--comp-accent)" },
+            ...comps.map(c => ({ value: c, label: c, color: "var(--comp-accent)" }))
+          ];
+          const names = Array.from(new Set(
+            tabItems
+              .filter(x => lbCompartmentFilter === "ALL" || x.compartment_name === lbCompartmentFilter)
+              .map(x => x.display_name)
+              .filter(Boolean)
+          )).sort();
           const nameOpts = [
             { value: "ALL", label: "All Load Balancers", color: "var(--vcn-accent)" },
             ...names.map(n => ({ value: n, label: n, color: "var(--vcn-accent)" }))
