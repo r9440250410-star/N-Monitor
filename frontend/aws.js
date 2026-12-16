@@ -4809,7 +4809,7 @@ function renderAwsConnectivityModule(container, stageClass) {
             const targetGw = v.transit_gateway_id ? `TGW: ${v.transit_gateway_id}` : (v.vpn_gateway_id ? `VGW: ${v.vpn_gateway_id}` : "-");
             const tPill = v.tunnels_up === v.tunnels_total && v.tunnels_total > 0 ? "status-enabled" : (v.tunnels_up > 0 ? "status-warning" : "status-error");
             return `
-              <div class="vcn-group-card inst-flat-card ${isExp ? "expanded" : ""}">
+              <div class="vcn-group-card ${isExp ? "expanded" : ""}">
                 <button type="button" class="vcn-group-header" onclick="awsCcExpandedVpnId=(awsCcExpandedVpnId==='${escapeAttr(v.vpn_connection_id)}'?'':'${escapeAttr(v.vpn_connection_id)}');renderPage(false);">
                   <div class="vcn-group-left">
                     ${chevronSvg()}
@@ -4817,7 +4817,7 @@ function renderAwsConnectivityModule(container, stageClass) {
                     <span class="field-hint">(${escapeHtml(v.vpn_connection_id)})</span>
                     <span class="color-pill pill-neutral">${v.static_routes_only ? "Static" : "BGP Dynamic"}</span>
                   </div>
-                  <div class="vcn-group-right">
+                  <div class="vcn-group-right" style="flex-wrap:nowrap;">
                     <span class="color-pill pill-neutral">${escapeHtml(targetGw)}</span>
                     <span class="color-pill pill-neutral">${escapeHtml(v.customer_gateway_id || "-")}</span>
                     <span class="status-pill ${tPill}">${v.tunnels_up}/${v.tunnels_total} UP</span>

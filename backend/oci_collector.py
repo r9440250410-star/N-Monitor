@@ -2991,6 +2991,7 @@ def sync_tenancy_connectivity(tenancy: dict) -> Dict[str, Any]:
                     tunnels_list: List[dict] = []
                     try:
                         tunnels_raw = _safe_list_all(vnet.list_ip_sec_connection_tunnels, ipsc_id=ipsc.id)
+                        tunnels_raw.sort(key=lambda tx: (str(getattr(tx, "time_created", "") or ""), str(getattr(tx, "display_name", "") or "")))
                     except oci.exceptions.ServiceError:
                         tunnels_raw = []
 

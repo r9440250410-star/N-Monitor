@@ -1121,7 +1121,7 @@
     .vcn-group-list {
       display: flex;
       flex-direction: column;
-      gap: 18px;
+      gap: 11px;
     }
 
     .vcn-group-card {
@@ -6993,9 +6993,37 @@
 
     let monExpandedIds = new Set();
 
-    function toggleMonEventExpand(evId) {
-      if (monExpandedIds.has(evId)) monExpandedIds.delete(evId);
+    function openMonitoringResourcePage(cat, cloud) {
+      const c = String(cat || "").toLowerCase();
+      const cl = String(cloud || "").toUpperCase();
+      if (cl === "AWS" || cl === "OCI") {
+        activeCloudProvider = cl;
+        sessionStorage.setItem("nmon_cloud_provider", cl);
+        if (typeof updateCloudProviderChrome === "function") updateCloudProviderChrome();
+      }
+      let targetPage = "Dashboard";
+      if (c.includes("network") || c.includes("vpc")) targetPage = "Networking";
+      else if (c.includes("compute") || c.includes("ec2")) targetPage = "Instances";
+      else if (c.includes("storage") || c.includes("ebs")) targetPage = "Storage";
+      else if (c.includes("load balancer") || c.includes("elb")) targetPage = "Load Balancing";
+      else if (c.includes("connectivity") || c.includes("vpn") || c.includes("tgw") || c.includes("drg")) targetPage = "Customer Connectivity";
+      else if (c.includes("database") || c.includes("rds") || c.includes("db")) targetPage = "Databases";
+      else if (c.includes("firewall")) targetPage = "Firewalls";
+      else if (c.includes("snmp")) targetPage = "SNMP";
+      switchPage(targetPage, true);
+    }
+
+    function toggleMonEventExpand(evId, rowIdx) {
+      const isOpen = monExpandedIds.has(evId);
+      if (isOpen) monExpandedIds.delete(evId);
       else monExpandedIds.add(evId);
+      const detRow = document.getElementById(`monDetRow_${rowIdx}`);
+      const chevEl = document.getElementById(`monChev_${rowIdx}`);
+      if (detRow && chevEl) {
+        detRow.style.display = isOpen ? "none" : "table-row";
+        chevEl.style.transform = isOpen ? "rotate(0deg)" : "rotate(90deg)";
+        return;
+      }
       if (currentPage === "Monitoring") renderPage(false);
     }
 
@@ -7073,7 +7101,7 @@
 
       const rowsHtml = evs.length === 0
         ? `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:26px;">No resource changes or alerts recorded in this filter/window yet. Every real create, recreate, modify, delete, terminate, start, stop, restart, or hung event will appear here automatically from the local Monitoring DB.</td></tr>`
-        : evs.map(ev => {
+        : evs.map((ev, evIdx) => {
             const evKey = String(ev.id || `${ev.ts}:${ev.resource_id}`);
             const isExp = monExpandedIds.has(evKey);
             const detailTokens = String(ev.details || "").split(/\s*;\s*|\s*,\s*(?=[a-z_]+=)/i).filter(Boolean);
@@ -7081,16 +7109,23 @@
             const cloudPillCls = cloudLbl === "AWS" ? "pill-sec" : (cloudLbl === "OCI" ? "pill-nsg" : (cloudLbl === "Firewalls" ? "pill-sec" : "pill-subnet"));
             const tenancyLbl = ev.account_name || "-";
             return `
-            <tr style="cursor:pointer;" onclick="toggleMonEventExpand('${escapeAttr(evKey)}')">
+            <tr style="cursor:pointer;" onclick="toggleMonEventExpand('${escapeAttr(evKey)}', ${evIdx})">
               <td style="white-space:nowrap;color:var(--text-muted);font-size:13px;">
-                <span style="display:inline-block;width:14px;color:var(--text-muted);">${isExp ? "▼" : "▶"}</span>
+                <span id="monChev_${evIdx}" style="display:inline-flex;align-items:center;vertical-align:middle;margin-right:4px;transition:transform 0.18s ease;transform:${isExp ? "rotate(90deg)" : "rotate(0deg)"};">${chevronSvg()}</span>
                 ${escapeHtml(ev.time_iso || "-")}
               </td>
               <td><span class="color-pill ${cloudPillCls}">${escapeHtml(cloudLbl)}</span></td>
               <td style="color:var(--text-primary);font-size:13px;">${escapeHtml(tenancyLbl)}</td>
               <td><span class="color-pill pill-vcn">${escapeHtml(ev.category || "-")}</span></td>
               <td><span class="color-pill pill-neutral">${escapeHtml(ev.resource_type || "-")}</span></td>
-              <td style="color:var(--text-primary);">${escapeHtml(ev.resource_name || ev.resource_id || "-")}</td>
+              <td style="color:var(--text-primary);">
+                <div style="display:inline-flex;align-items:center;gap:6px;">
+                  <span>${escapeHtml(ev.resource_name || ev.resource_id || "-")}</span>
+                  <button type="button" class="btn-outline" style="padding:2px 6px;border-radius:6px;display:inline-flex;align-items:center;gap:3px;font-size:11.5px;" title="Open ${escapeAttr(ev.category || "Module")} Page" onclick="event.stopPropagation(); openMonitoringResourcePage('${escapeAttr(ev.category || "")}', '${escapeAttr(cloudLbl)}');">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                  </button>
+                </div>
+              </td>
               <td>
                 ${monActionPill(ev.action)}
                 ${Number(ev.repeat_count || 1) > 1 ? `<span class="color-pill pill-neutral" style="margin-left:4px;font-size:11.5px;" title="Deduplicated repeat checks (${escapeAttr(ev.environment || "Production")} cooldown)">×${Number(ev.repeat_count)} · Last: ${escapeHtml((ev.last_seen_iso || "").split(" ").pop() || "")}</span>` : ""}
@@ -7100,9 +7135,8 @@
                 ${ev.details ? `<div style="margin-top:4px;display:flex;flex-wrap:wrap;">${formatMonDetailsHtml(ev.details)}</div>` : ""}
               </td>
             </tr>
-            ${isExp ? `
-            <tr>
-              <td colspan="8" style="background:var(--bg-subtle);padding:12px 16px;">
+            <tr id="monDetRow_${evIdx}" style="display:${isExp ? "table-row" : "none"};">
+              <td colspan="8" style="background:var(--bg-subtle);padding:12px 16px;animation:vcnExpandReveal 0.18s ease;">
                 <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:10px;margin-bottom:8px;font-size:13px;">
                   <div><span style="color:var(--text-muted);">Cloud:</span> <span class="color-pill ${cloudPillCls}">${escapeHtml(cloudLbl)}</span></div>
                   <div><span style="color:var(--text-muted);">Tenancy / Account:</span> <span style="color:var(--text-primary);">${escapeHtml(tenancyLbl)}</span></div>
@@ -7119,7 +7153,6 @@
                 </div>
               </td>
             </tr>
-            ` : ""}
           `;
           }).join("");
 
