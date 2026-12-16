@@ -1274,6 +1274,9 @@
 
     .vcn-group-card.expanded > .vcn-group-body {
       display: block;
+    }
+
+    .vcn-group-card.just-expanded > .vcn-group-body {
       animation: vcnExpandReveal 0.18s cubic-bezier(0.22, 1, 0.36, 1);
     }
 
@@ -3556,15 +3559,10 @@
       .graphic-select, .filter-input { width: 100%; }
     }
     body.auth-pending { background: #070b14; overflow: hidden; }
-    body.auth-pending .sidebar, body.auth-pending .main { visibility: hidden; opacity: 0; pointer-events: none; }
+    body.auth-pending .sidebar, body.auth-pending .main { display: none !important; }
   </style>
 </head>
 <body class="auth-pending">
-  <script>
-    if (sessionStorage.getItem("nmon_auth_token")) {
-      document.body.classList.remove("auth-pending");
-    }
-  </script>
 
   <!-- Clean Static Dark Login Gate -->
   <div id="nmonLoginGate" class="nmon-login-gate" role="dialog" aria-modal="true" aria-labelledby="nmonLoginTitle">
@@ -7394,6 +7392,7 @@
         } else {
           document.body.classList.remove("auth-pending");
           document.getElementById("nmonLoginGate")?.classList.remove("open");
+          renderPage(false);
         }
       } catch (e) {
         document.body.classList.remove("auth-pending");
@@ -9087,8 +9086,18 @@
     }
 
     function toggleInstItem(key) {
-      if (expandedInstItems.has(key)) expandedInstItems.delete(key);
+      const isOpen = expandedInstItems.has(key);
+      if (isOpen) expandedInstItems.delete(key);
       else expandedInstItems.add(key);
+      const card = Array.from(document.querySelectorAll(".inst-flat-card")).find(el => el.getAttribute("data-inst-item") === key);
+      if (card) {
+        card.classList.toggle("expanded", !isOpen);
+        if (!isOpen) {
+          card.classList.add("just-expanded");
+          setTimeout(() => card.classList.remove("just-expanded"), 220);
+        }
+        return;
+      }
       renderInstancesBodyOnly(false);
     }
 
@@ -10482,14 +10491,30 @@
     ];
 
     function toggleStorageSection(key) {
-      if (expandedStorageSections.has(key)) expandedStorageSections.delete(key);
+      const isOpen = expandedStorageSections.has(key);
+      if (isOpen) expandedStorageSections.delete(key);
       else expandedStorageSections.add(key);
+      const card = Array.from(document.querySelectorAll(".st-section-card")).find(el => el.getAttribute("data-st-section") === key);
+      if (card) {
+        card.classList.toggle("expanded", !isOpen);
+        return;
+      }
       renderStorageBodyOnly(false);
     }
 
     function toggleStorageItem(key) {
-      if (expandedStorageItems.has(key)) expandedStorageItems.delete(key);
+      const isOpen = expandedStorageItems.has(key);
+      if (isOpen) expandedStorageItems.delete(key);
       else expandedStorageItems.add(key);
+      const card = Array.from(document.querySelectorAll(".st-item-card")).find(el => el.getAttribute("data-st-item") === key);
+      if (card) {
+        card.classList.toggle("expanded", !isOpen);
+        if (!isOpen) {
+          card.classList.add("just-expanded");
+          setTimeout(() => card.classList.remove("just-expanded"), 220);
+        }
+        return;
+      }
       renderStorageBodyOnly(false);
     }
 
@@ -10903,8 +10928,18 @@
 
     // ==================== LOAD BALANCING MODULE ====================
     function toggleLbItem(key) {
-      if (expandedLbItems.has(key)) expandedLbItems.delete(key);
+      const isOpen = expandedLbItems.has(key);
+      if (isOpen) expandedLbItems.delete(key);
       else expandedLbItems.add(key);
+      const card = Array.from(document.querySelectorAll(".lb-flat-card")).find(el => el.getAttribute("data-lb-item") === key);
+      if (card) {
+        card.classList.toggle("expanded", !isOpen);
+        if (!isOpen) {
+          card.classList.add("just-expanded");
+          setTimeout(() => card.classList.remove("just-expanded"), 220);
+        }
+        return;
+      }
       renderLbBodyOnly(false);
     }
 
@@ -17053,14 +17088,15 @@
     // Load local cached data once on page open (never triggers OCI/AWS Cloud API)
     updateTopbarUserBadge();
     if (typeof updateCloudProviderChrome === "function") updateCloudProviderChrome();
-    renderPage(false);
     if (!authToken) {
       openAuthModal(true);
+    } else {
+      renderPage(false);
     }
     Promise.allSettled([fetchAuthSession(), fetchUsersList(false), fetchSnmpData(false), fetchTenancies(false), fetchNetworkData(false), fetchComputeData(false), fetchStorageData(false), fetchLbData(false), fetchCcData(false), fetchOciDbData(false), fetchAwsAccounts(false), fetchAwsVpcData(false), fetchAwsComputeData(false), fetchAwsStorageData(false), fetchAwsLbData(false), fetchAwsDbData(false), fetchAwsCcData(false), fetchFirewallsFleet(false), fetchNotificationsConfig(false)]).then(() => {
       updateTopbarUserBadge();
       if (typeof updateCloudProviderChrome === "function") updateCloudProviderChrome();
-      renderPage(false);
+      if (!document.body.classList.contains("auth-pending")) renderPage(false);
     });
 
     // Background local-cache refresh every 60s (reads compute_cache.json / aws_compute_cache.json; never triggers Cloud API directly from browser)
