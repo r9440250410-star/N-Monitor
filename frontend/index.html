@@ -3543,6 +3543,11 @@
   </style>
 </head>
 <body class="auth-pending">
+  <script>
+    if (sessionStorage.getItem("nmon_auth_token")) {
+      document.body.classList.remove("auth-pending");
+    }
+  </script>
 
   <!-- Clean Static Dark Login Gate -->
   <div id="nmonLoginGate" class="nmon-login-gate" role="dialog" aria-modal="true" aria-labelledby="nmonLoginTitle">
@@ -7353,7 +7358,10 @@
       try {
         const headers = authToken ? { "X-Auth-Token": authToken } : {};
         const res = await fetch(`${API_BASE}/auth/session`, { headers });
-        if (!res.ok) return;
+        if (!res.ok) {
+          document.body.classList.remove("auth-pending");
+          return;
+        }
         const d = await res.json();
         currentAuthUser = d.user || null;
         portalRequireLogin = !!d.require_login;
