@@ -1222,6 +1222,15 @@
       .inst-flat-card > .vcn-group-header > .vcn-group-right {
         justify-content: flex-end;
       }
+      .snmp-endpoint-header {
+        display: grid;
+        grid-template-columns: minmax(290px, 1.15fr) 240px minmax(420px, 1.8fr);
+        align-items: center;
+        gap: 14px;
+      }
+      .snmp-endpoint-header > .vcn-group-right {
+        justify-content: flex-end;
+      }
     }
 
     .color-pill {
@@ -4000,7 +4009,7 @@
 
   <!-- SNMP Endpoint Configuration Modal -->
   <div class="modal-backdrop" id="snmpModal">
-    <div class="modal-card" style="max-width:860px;width:94vw;max-height:92vh;overflow-y:auto;">
+    <div class="modal-card" id="snmpModalCard" style="position:relative;max-width:940px;width:96vw;max-height:92vh;overflow-y:auto;">
       <div class="modal-header" style="border-bottom:1px solid var(--border-color);padding-bottom:12px;margin-bottom:14px;">
         <div style="display:flex;align-items:center;gap:10px;">
           <span class="icon-badge icon-vcn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/></svg></span>
@@ -13488,19 +13497,24 @@
       const span = maxRaw - minV;
       let yMin, yMax;
       if (unit === "%") {
-        const pad = span < 4 ? 3 : Math.max(3, span * 0.35);
-        yMin = Math.max(0, Math.floor((minV - pad) / 2) * 2);
-        yMax = Math.min(100, Math.ceil((maxRaw + pad) / 2) * 2);
-        if (yMax - yMin < 8) {
-          yMin = Math.max(0, yMin - 4);
-          yMax = Math.min(100, yMin + 10);
+        if (span > 0 && span < 2) {
+          yMin = Math.max(0, Math.floor((minV - 0.6) * 10) / 10);
+          yMax = Math.min(100, Math.ceil((maxRaw + 0.6) * 10) / 10);
+        } else {
+          const pad = span < 4 ? 3 : Math.max(3, span * 0.35);
+          yMin = Math.max(0, Math.floor((minV - pad) / 2) * 2);
+          yMax = Math.min(100, Math.ceil((maxRaw + pad) / 2) * 2);
+          if (yMax - yMin < 8) {
+            yMin = Math.max(0, yMin - 4);
+            yMax = Math.min(100, yMin + 10);
+          }
         }
       } else {
         const pad = span < 3 ? 2 : Math.max(1, Math.ceil(span * 0.35));
         yMin = Math.max(0, Math.floor(minV - pad));
         yMax = Math.max(yMin + 5, Math.ceil(maxRaw + pad));
       }
-      const ySpan = Math.max(1, yMax - yMin);
+      const ySpan = Math.max(0.5, yMax - yMin);
       const yMid = Math.round((yMin + ySpan * 0.5) * 10) / 10;
 
       const svgW = 600, svgH = 160;
@@ -16386,23 +16400,21 @@
               ${chevronSvg()}
               <span class="icon-badge icon-vcn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/></svg></span>
               <span class="vcn-group-title">${escapeHtml(t.name)}</span>
-              ${t.instance_id ? `<span class="color-pill pill-comp" style="font-family:Consolas,monospace;font-size:12px;">${escapeHtml(t.instance_id)}</span>` : ""}
               <span class="color-pill pill-rt">${escapeHtml(t.os_info || t.os_type)}</span>
-              ${t.availability_zone || t.region ? `<span class="color-pill pill-subnet">${escapeHtml(t.availability_zone || t.region)}</span>` : ""}
               <span class="color-pill pill-neutral">SNMP${escapeHtml(t.snmp_version || "v2c")}</span>
+              ${t.availability_zone || t.region ? `<span class="color-pill pill-subnet">${escapeHtml(t.availability_zone || t.region)}</span>` : ""}
               ${t.host_restarted ? `<span class="status-pill status-warning">Restarted</span>` : ""}
             </div>
-            <div class="inst-center-metrics" style="width:230px;justify-content:flex-start;">
-              <div class="fw-mini-meter">
+            <div class="inst-center-metrics" style="width:240px;justify-content:flex-start;">
+              <div class="fw-mini-meter" style="width:110px;">
                 <div class="fw-mini-meter-top"><span>CPU</span><span>${online ? `${cpu}%` : "-"}</span></div>
                 <div class="fw-mini-track"><div class="fw-mini-fill" style="width:${online ? Math.max(4, cpu) : 0}%;background:${cpuColor};"></div></div>
               </div>
-              <div class="fw-mini-meter">
-                <div class="fw-mini-meter-top"><span>RAM</span><span>${online ? `${mem}%` : "-"}</span></div>
+              <div class="fw-mini-meter" style="width:110px;">
+                <div class="fw-mini-meter-top"><span>Memory</span><span>${online ? `${mem}%` : "-"}</span></div>
                 <div class="fw-mini-track"><div class="fw-mini-fill" style="width:${online ? Math.max(4, mem) : 0}%;background:${memColor};"></div></div>
               </div>
             </div>
-            <div class="snmp-hdr-mon-strip" id="snmpHdrStrip_${escapeAttr(t.id)}">${renderSnmpHdrStripHtml(t)}</div>
             <div class="vcn-group-right" onclick="event.stopPropagation();">
               <span class="color-pill pill-vcn">${escapeHtml(t.host)}:${t.port || 161}</span>
               <span class="color-pill pill-subnet">Sess: ${online ? sess : "-"}</span>
@@ -16677,15 +16689,21 @@
         </div>
         <div class="modal-footer" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border-color);">
           <button type="button" class="btn-secondary" onclick="closeSnmpModal()">Cancel</button>
-          <button type="button" class="btn-primary" id="snmpModalTestBtn" style="background:#0284c7;border-color:#0284c7;display:inline-flex;align-items:center;gap:6px;" onclick="testSnmpModalConnection()">Test SNMP Auth</button>
+          <button type="button" class="btn-primary" id="snmpModalTestBtn" style="background:#0284c7;border-color:#0284c7;display:inline-flex;align-items:center;gap:6px;" onclick="testSnmpModalConnection('${escapeAttr(existing?.id || "")}')">Test SNMP Auth</button>
           <button type="button" class="btn-primary" id="snmpModalSaveBtn" style="display:none;background:#16a34a;border-color:#16a34a;" onclick="saveSnmpModalTarget('${escapeAttr(existing?.id || "")}')">${existing ? "Save Endpoint" : "Save &amp; Poll Now"}</button>
         </div>
       `;
+      document.getElementById("snmpAuthOverlay")?.remove();
       document.getElementById("snmpModal").classList.add("open");
       onSnmpPlatformChange();
     }
 
     function closeSnmpModal() {
+      if (window._snmpAuthCtrl) {
+        try { window._snmpAuthCtrl.abort(); } catch (e) {}
+        window._snmpAuthCtrl = null;
+      }
+      document.getElementById("snmpAuthOverlay")?.remove();
       document.getElementById("snmpModal").classList.remove("open");
     }
 
@@ -16714,11 +16732,12 @@
       };
     }
 
-    async function testSnmpModalConnection() {
+    async function testSnmpModalConnection(targetId = "") {
       const errEl = document.getElementById("snmpModalErr");
       const prevEl = document.getElementById("snmpTestPreview");
       const btn = document.getElementById("snmpModalTestBtn");
       const saveBtn = document.getElementById("snmpModalSaveBtn");
+      const modalCard = document.getElementById("snmpModalCard");
       if (errEl) errEl.style.display = "none";
       if (saveBtn) saveBtn.style.display = "none";
       snmpModalAuthVerified = false;
@@ -16728,18 +16747,66 @@
         return;
       }
       const timeoutSec = payload.request_timeout_sec || 30;
-      let elapsed = 0;
-      const updateStatus = () => {
-        if (prevEl) {
-          prevEl.style.display = "block";
-          prevEl.innerHTML = `<span class="snmp-spin" style="color:#0284c7;">↻</span> Testing SNMP authentication &amp; polling MIBs (timeout: <strong>${timeoutSec}s</strong> · ${elapsed}s elapsed)...`;
-        }
-      };
-      updateStatus();
-      const tickTimer = setInterval(() => { elapsed++; updateStatus(); }, 1000);
+      const isV3 = payload.snmp_version === "v3";
+      const authUser = isV3 ? (payload.v3_username || "-") : "Community";
+      const authSpec = isV3
+        ? `${payload.v3_auth_proto || "SHA"} (***) / ${payload.v3_priv_proto || "AES"} (***)`
+        : "SNMPv2c (***)";
+
+      document.getElementById("snmpAuthOverlay")?.remove();
+      const overlay = document.createElement("div");
+      overlay.id = "snmpAuthOverlay";
+      overlay.style.cssText = "position:absolute;inset:0;z-index:50;background:rgba(15,23,42,0.72);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:24px;border-radius:14px;";
+      overlay.innerHTML = `
+        <div style="width:100%;max-width:480px;background:var(--bg-card,#0f172a);border:1px solid rgba(56,189,248,0.35);border-radius:14px;padding:22px 24px;box-shadow:0 20px 50px rgba(0,0,0,0.45);display:flex;flex-direction:column;gap:14px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+            <div style="display:flex;align-items:center;gap:10px;">
+              <span id="snmpAuthSpinIcon" class="snmp-spin" style="display:inline-block;width:20px;height:20px;border:2.5px solid rgba(56,189,248,0.25);border-top-color:#38bdf8;border-radius:50%;"></span>
+              <span id="snmpAuthOverlayTitle" style="font-size:16px;color:var(--text-primary);font-weight:600;">Authenticating SNMP Endpoint...</span>
+            </div>
+            <span id="snmpAuthTimerBadge" class="color-pill pill-vcn" style="font-family:Consolas,monospace;font-size:12.5px;">0.0s / ${timeoutSec}s</span>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:12px 14px;border-radius:10px;background:var(--bg-subtle);border:1px solid var(--border-color);font-size:13px;">
+            <div>
+              <div style="font-size:11px;color:var(--text-muted);margin-bottom:2px;">Destination IP : Port</div>
+              <div style="color:var(--text-primary);font-family:Consolas,monospace;">${escapeHtml(payload.host)}:${payload.port}</div>
+            </div>
+            <div>
+              <div style="font-size:11px;color:var(--text-muted);margin-bottom:2px;">Username</div>
+              <div style="color:var(--text-primary);font-family:Consolas,monospace;">${escapeHtml(authUser)}</div>
+            </div>
+            <div style="grid-column:span 2;">
+              <div style="font-size:11px;color:var(--text-muted);margin-bottom:2px;">Auth &amp; Encryption</div>
+              <div style="color:var(--text-primary);">${escapeHtml(authSpec)}</div>
+            </div>
+          </div>
+          <div id="snmpAuthOverlayStatus" style="font-size:13px;color:var(--text-muted);line-height:1.45;">
+            Verifying SNMPv3 / SNMPv2c handshake and polling system MIBs...
+          </div>
+          <div id="snmpAuthOverlayActions" style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+            <button type="button" class="btn-danger" id="snmpAuthCancelBtn">Cancel</button>
+          </div>
+        </div>
+      `;
+      if (modalCard) modalCard.appendChild(overlay);
+
+      const tStart = Date.now();
+      let userCancelled = false;
       const ctrl = new AbortController();
+      window._snmpAuthCtrl = ctrl;
+      document.getElementById("snmpAuthCancelBtn")?.addEventListener("click", () => {
+        userCancelled = true;
+        try { ctrl.abort(); } catch (e) {}
+        overlay.remove();
+      });
+
+      const tickTimer = setInterval(() => {
+        const el = document.getElementById("snmpAuthTimerBadge");
+        if (el) el.textContent = `${((Date.now() - tStart) / 1000).toFixed(1)}s / ${timeoutSec}s`;
+      }, 200);
       const abortTimer = setTimeout(() => ctrl.abort(), (timeoutSec + 4) * 1000);
-      if (btn) { btn.disabled = true; btn.innerHTML = `<span class="snmp-spin">↻</span> Testing (${timeoutSec}s)...`; }
+      if (btn) { btn.disabled = true; btn.innerHTML = `<span class="snmp-spin">↻</span> Testing...`; }
+
       try {
         const res = await fetch(`${API_BASE}/snmp/test`, {
           method: "POST",
@@ -16748,30 +16815,70 @@
           signal: ctrl.signal
         });
         const d = await res.json().catch(() => ({}));
+        const elapsedSec = ((Date.now() - tStart) / 1000).toFixed(1);
+        clearInterval(tickTimer);
+        if (document.getElementById("snmpAuthTimerBadge")) {
+          document.getElementById("snmpAuthTimerBadge").textContent = `${elapsedSec}s`;
+        }
+        const spinEl = document.getElementById("snmpAuthSpinIcon");
+        if (spinEl) {
+          spinEl.classList.remove("snmp-spin");
+          spinEl.style.border = "none";
+          spinEl.style.width = "auto";
+          spinEl.style.height = "auto";
+        }
         if (!res.ok) {
-          if (prevEl) prevEl.style.display = "none";
-          if (errEl) { errEl.textContent = d.detail || "SNMP test failed."; errEl.style.display = "block"; }
+          if (spinEl) spinEl.innerHTML = `<span style="color:#ef4444;font-size:18px;">✕</span>`;
+          const titleEl = document.getElementById("snmpAuthOverlayTitle");
+          if (titleEl) { titleEl.textContent = "Authentication / Poll Failed"; titleEl.style.color = "#ef4444"; }
+          const stEl = document.getElementById("snmpAuthOverlayStatus");
+          if (stEl) stEl.innerHTML = `<div class="alert-error" style="margin:0;">${escapeHtml(d.detail || "SNMP test failed.")}</div>`;
+          const actEl = document.getElementById("snmpAuthOverlayActions");
+          if (actEl) actEl.innerHTML = `<button type="button" class="btn-secondary" onclick="document.getElementById('snmpAuthOverlay')?.remove()">Back to Edit</button>`;
           return;
         }
         snmpModalAuthVerified = true;
         if (saveBtn) saveBtn.style.display = "inline-flex";
         if (prevEl) {
+          prevEl.style.display = "block";
           prevEl.dataset.passed = "1";
-          const instTag = d.instance_id ? ` (${escapeHtml(d.instance_id)})` : "";
-          const zoneTag = d.availability_zone || d.region ? ` | Zone: ${escapeHtml(d.availability_zone || d.region)}` : "";
-          prevEl.innerHTML = `<div style="color:var(--status-enabled-text);"><strong>Auth Verified &amp; Connected:</strong> ${escapeHtml(d.name || d.sys_name)}${instTag}${zoneTag} | IP: ${escapeHtml(d.host)} | Uptime: ${escapeHtml(d.uptime)} | CPU: ${d.cpu_percent}% | RAM: ${d.memory_percent}% | Sessions: ${d.sessions_established} | Disks: ${(d.disks || []).length}</div>`;
+          prevEl.innerHTML = `<div style="color:var(--status-enabled-text);"><strong>Auth Verified:</strong> ${escapeHtml(d.name || d.sys_name)} | IP: ${escapeHtml(d.host)} | CPU: ${d.cpu_percent}% | RAM: ${d.memory_percent}% | Uptime: ${escapeHtml(d.uptime)}</div>`;
+        }
+        if (spinEl) spinEl.innerHTML = `<span style="color:#16a34a;font-size:18px;">✓</span>`;
+        const titleEl = document.getElementById("snmpAuthOverlayTitle");
+        if (titleEl) { titleEl.textContent = "SNMP Authentication Verified"; titleEl.style.color = "#16a34a"; }
+        const stEl = document.getElementById("snmpAuthOverlayStatus");
+        if (stEl) {
+          stEl.innerHTML = `<div style="padding:10px 12px;border-radius:8px;background:rgba(22,163,74,0.1);border:1px solid rgba(22,163,74,0.3);color:var(--text-primary);font-size:13px;">
+            <div><strong>Host:</strong> ${escapeHtml(d.name || d.sys_name)} (${escapeHtml(d.host)})</div>
+            <div><strong>CPU:</strong> ${d.cpu_percent}% · <strong>Memory:</strong> ${d.memory_percent}% · <strong>Sessions:</strong> ${d.sessions_established} · <strong>Uptime:</strong> ${escapeHtml(d.uptime)}</div>
+          </div>`;
+        }
+        const actEl = document.getElementById("snmpAuthOverlayActions");
+        if (actEl) {
+          actEl.innerHTML = `
+            <button type="button" class="btn-secondary" onclick="document.getElementById('snmpAuthOverlay')?.remove()">Edit Settings</button>
+            <button type="button" class="btn-primary" style="background:#16a34a;border-color:#16a34a;" onclick="document.getElementById('snmpAuthOverlay')?.remove(); saveSnmpModalTarget('${escapeAttr(targetId)}')">${targetId ? "Save Endpoint" : "Save &amp; Poll Now"}</button>
+          `;
         }
       } catch (err) {
-        if (prevEl) prevEl.style.display = "none";
-        if (errEl) {
-          errEl.textContent = err && err.name === "AbortError"
-            ? `SNMP test timed out after ${timeoutSec}s. Verify UDP ${payload.port}, firewall rules, or switch timeout to 60 Seconds.`
-            : "SNMP test request failed due to network interruption.";
-          errEl.style.display = "block";
-        }
+        clearInterval(tickTimer);
+        if (userCancelled) return;
+        const spinEl = document.getElementById("snmpAuthSpinIcon");
+        if (spinEl) { spinEl.classList.remove("snmp-spin"); spinEl.style.border = "none"; spinEl.style.width = "auto"; spinEl.style.height = "auto"; spinEl.innerHTML = `<span style="color:#ef4444;font-size:18px;">✕</span>`; }
+        const titleEl = document.getElementById("snmpAuthOverlayTitle");
+        if (titleEl) { titleEl.textContent = "Connection Timed Out / Error"; titleEl.style.color = "#ef4444"; }
+        const stEl = document.getElementById("snmpAuthOverlayStatus");
+        const errMsg = err && err.name === "AbortError"
+          ? `SNMP test timed out after ${timeoutSec}s. Verify UDP ${payload.port}, firewall rules, or switch timeout to 60 Seconds.`
+          : "SNMP test request failed due to network interruption.";
+        if (stEl) stEl.innerHTML = `<div class="alert-error" style="margin:0;">${escapeHtml(errMsg)}</div>`;
+        const actEl = document.getElementById("snmpAuthOverlayActions");
+        if (actEl) actEl.innerHTML = `<button type="button" class="btn-secondary" onclick="document.getElementById('snmpAuthOverlay')?.remove()">Back to Edit</button>`;
       } finally {
         clearInterval(tickTimer);
         clearTimeout(abortTimer);
+        window._snmpAuthCtrl = null;
         if (btn) { btn.disabled = false; btn.textContent = "Test SNMP Auth"; }
       }
     }

@@ -77,10 +77,14 @@ def record_firewall_metrics_batch(telemetry_map: Dict[str, Dict[str, Any]]) -> N
         if now_ts - last_ts < 55:
             continue
         _LAST_RECORDED[fw_id] = now_ts
+        cpu_v = _parse_float(fw.get("cpu"))
+        cpu_hist = [x for x in (fw.get("cpu_history") or []) if isinstance(x, (int, float))]
+        if cpu_hist and (cpu_v is None or cpu_v == 0.0):
+            cpu_v = round(sum(cpu_hist[-10:]) / len(cpu_hist[-10:]), 1)
         rows_to_insert.append((
             fw_id,
             now_ts,
-            _parse_float(fw.get("cpu")),
+            cpu_v,
             _parse_float(fw.get("memory")),
             _parse_float(fw.get("disk")),
             _parse_int(fw.get("sessions"), 0),

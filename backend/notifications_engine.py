@@ -857,11 +857,30 @@ _FIELD_DISPLAY_LABELS = {
     "max_size": "Max Size",
     "associated_rt_id": "Associated Route Table",
     "resource_id": "Attached Resource",
+    "attachments_count": "DRG Attachments",
+    "cidr_block": "CIDR Block",
+    "subnet_count": "Subnets Count",
+    "listeners_count": "Listeners Count",
+    "backends_count": "Backends Count",
+    "targets_count": "Targets Count",
+    "security_lists_count": "Security Lists Count",
+    "route_tables_count": "Route Tables Count",
+    "nsgs_count": "NSGs Count",
+    "gateways_count": "Gateways Count",
 }
 
 
-def _human_field_label(raw_key: str) -> str:
+def _human_field_label(raw_key: str, rtype: str = "") -> str:
     k = str(raw_key or "").strip()
+    if k == "attachments_count":
+        rt = str(rtype or "").lower()
+        if "drg" in rt:
+            return "DRG Attachments"
+        if "transit" in rt or "tgw" in rt:
+            return "Transit Gateway Attachments"
+        if "volume" in rt:
+            return "Volume Attachments"
+        return "Attached Resources"
     return _FIELD_DISPLAY_LABELS.get(k) or k.replace("_", " ").title()
 
 
@@ -884,7 +903,7 @@ def _format_details_html(details: Any, act: str = "", rtype: str = "", region: s
         if " -> " in part and ":" in part.split(" -> ", 1)[0]:
             left_side, new_val = part.split(" -> ", 1)
             field_lbl, old_val = left_side.split(":", 1)
-            pretty_lbl = _human_field_label(field_lbl.strip())
+            pretty_lbl = _human_field_label(field_lbl.strip(), rtype)
             lines.append(
                 f"<table role='presentation' cellpadding='0' cellspacing='0' width='100%' "
                 f"style='margin:0 0 6px 0;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;'>"
@@ -1000,6 +1019,7 @@ def _build_event_email_html(
                 c2 = "<td width='50%' style='padding:9px 14px;border-top:1px solid #f1f5f9;border-left:1px solid #f1f5f9;'></td>"
             grid_rows_html.append(f"<tr>{c1}{c2}</tr>")
 
+        is_snmp_item = ("snmp" in cat.lower()) or ("snmp" in rtype.lower())
         rid_block = (
             f"<tr>"
             f"  <td colspan='2' style='padding:9px 14px;border-top:1px solid #f1f5f9;vertical-align:top;'>"
@@ -1007,7 +1027,7 @@ def _build_event_email_html(
             f"    <div style='font-family:Consolas,monospace;font-size:12.5px;color:#1e293b;word-break:break-all;'>{html.escape(rid)}</div>"
             f"  </td>"
             f"</tr>"
-        ) if rid and rid != "-" else ""
+        ) if (rid and rid != "-" and not is_snmp_item) else ""
 
         cards_html.append(
             f"<table role='presentation' cellpadding='0' cellspacing='0' width='100%' style='border-collapse:separate;border-spacing:0;background:#ffffff;border:1px solid #cbd5e1;border-radius:10px;overflow:hidden;margin-bottom:16px;'>"
