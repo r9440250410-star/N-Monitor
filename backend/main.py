@@ -86,6 +86,8 @@ from monitoring_store import (
 from costing_engine import costing_router, start_costing_scheduler, stop_costing_scheduler
 from aws_router import aws_router, start_aws_sync, stop_aws_sync
 from notifications_engine import notifications_router
+from oci_db_collector import sync_tenancy_databases
+from oci_excel_report import oci_excel_router
 
 SYNC_INTERVAL_MINUTES = 60
 SYNC_INTERVAL_SECONDS = SYNC_INTERVAL_MINUTES * 60
@@ -97,6 +99,8 @@ COMPUTE_CACHE_FILE = os.path.join(BASE_DIR, "compute_cache.json")
 STORAGE_CACHE_FILE = os.path.join(BASE_DIR, "storage_cache.json")
 LB_CACHE_FILE = os.path.join(BASE_DIR, "lb_cache.json")
 CONNECTIVITY_CACHE_FILE = os.path.join(BASE_DIR, "connectivity_cache.json")
+OCI_DB_CACHE_FILE = os.path.join(BASE_DIR, "oci_db_cache.json")
+FRONTEND_OCI_DB_JS = os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "oci_db.js"))
 FRONTEND_INDEX = os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "index.html"))
 
 sync_lock = asyncio.Lock()
@@ -424,6 +428,8 @@ def empty_connectivity_cache() -> Dict[str, Any]:
         "ipsec_connections": [],
         "cpes": [],
         "drgs": [],
+        "api_gateways": [],
+        "apis": [],
     }
 
 
@@ -453,6 +459,8 @@ def _compute_connectivity_summary(cache: Dict[str, Any]) -> Dict[str, int]:
         "ipsec_connections": len(ipsecs),
         "cpes": len(cache.get("cpes", [])),
         "drgs": len(cache.get("drgs", [])),
+        "api_gateways": len(cache.get("api_gateways", [])),
+        "apis": len(cache.get("apis", [])),
         "ipsec_tunnels": total_tunnels,
         "ipsec_tunnels_up": up_tunnels,
     }
@@ -481,6 +489,8 @@ def _sync_connectivity_blocking() -> Dict[str, Any]:
             conn_cache["ipsec_connections"].extend(res["ipsec_connections"])
             conn_cache["cpes"].extend(res["cpes"])
             conn_cache.setdefault("drgs", []).extend(res.get("drgs", []))
+            conn_cache.setdefault("api_gateways", []).extend(res.get("api_gateways", []))
+            conn_cache.setdefault("apis", []).extend(res.get("apis", []))
             tenancy_results.append({
                 "tenancy_id": tenancy["id"],
                 "tenancy_name": tenancy["tenancy_name"],
@@ -508,6 +518,109 @@ def _sync_connectivity_blocking() -> Dict[str, Any]:
     }
     save_connectivity_cache(conn_cache)
     return conn_cache
+
+
+def empty_oci_db_cache() -> Dict[str, Any]:
+    return {
+        "sync_info": {
+            "last_sync_at": None,
+            "next_sync_at": None,
+            "sync_interval_minutes": SYNC_INTERVAL_MINUTES,
+            "is_syncing": False,
+            "last_error": "",
+            "tenancy_results": [],
+        },
+        "databases": [],
+        "backups": [],
+    }
+
+
+def load_oci_db_cache() -> Dict[str, Any]:
+    if not os.path.exists(OCI_DB_CACHE_FILE):
+        return empty_oci_db_cache()
+    try:
+        with open(OCI_DB_CACHE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            if isinstance(data, dict) and "sync_info" in data:
+                return data
+    except Exception:
+        pass
+    return empty_oci_db_cache()
+
+
+def save_oci_db_cache(cache: Dict[str, Any]) -> None:
+    _atomic_write_json(OCI_DB_CACHE_FILE, cache)
+    record_oci_cache_diff("databases", cache)
+
+
+def _compute_oci_db_summary(cache: Dict[str, Any]) -> Dict[str, int]:
+    dbs = cache.get("databases", [])
+    bkps = cache.get("backups", [])
+    avail = sum(1 for d in dbs if str(d.get("lifecycle_state", "")).upper() in ("AVAILABLE", "ACTIVE", "RUNNING"))
+    adb_cnt = sum(1 for d in dbs if d.get("service_family") == "Autonomous Database")
+    base_cnt = sum(1 for d in dbs if d.get("service_family") == "Base Database Service")
+    mysql_cnt = sum(1 for d in dbs if d.get("service_family") == "MySQL HeatWave")
+    psql_cnt = sum(1 for d in dbs if d.get("service_family") == "OCI PostgreSQL")
+    return {
+        "total_databases": len(dbs),
+        "available_databases": avail,
+        "autonomous_dbs": adb_cnt,
+        "base_dbs": base_cnt,
+        "mysql_dbs": mysql_cnt,
+        "postgresql_dbs": psql_cnt,
+        "total_backups": len(bkps),
+    }
+
+
+def _sync_oci_db_blocking() -> Dict[str, Any]:
+    tenancies = load_tenancies()
+    enabled_tenancies = [t for t in tenancies if t.get("enabled", True)]
+
+    db_cache = empty_oci_db_cache()
+    now_dt = datetime.now(timezone.utc)
+    next_dt = now_dt + timedelta(minutes=SYNC_INTERVAL_MINUTES)
+
+    if not enabled_tenancies:
+        db_cache["sync_info"]["last_sync_at"] = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        db_cache["sync_info"]["next_sync_at"] = next_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        save_oci_db_cache(db_cache)
+        return db_cache
+
+    errors: List[str] = []
+    tenancy_results: List[dict] = []
+
+    for tenancy in enabled_tenancies:
+        try:
+            res = sync_tenancy_databases(tenancy)
+            db_cache["databases"].extend(res.get("databases", []))
+            db_cache["backups"].extend(res.get("backups", []))
+            tenancy_results.append({
+                "tenancy_id": tenancy["id"],
+                "tenancy_name": tenancy["tenancy_name"],
+                "status": "ok",
+                "regions": res.get("regions", []),
+            })
+        except Exception as exc:
+            err_msg = str(exc)
+            errors.append(f"{tenancy['tenancy_name']}: {err_msg}")
+            tenancy_results.append({
+                "tenancy_id": tenancy["id"],
+                "tenancy_name": tenancy["tenancy_name"],
+                "status": "error",
+                "regions": [],
+                "message": err_msg,
+            })
+
+    db_cache["sync_info"] = {
+        "last_sync_at": now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "next_sync_at": next_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "sync_interval_minutes": SYNC_INTERVAL_MINUTES,
+        "is_syncing": False,
+        "last_error": " | ".join(errors),
+        "tenancy_results": tenancy_results,
+    }
+    save_oci_db_cache(db_cache)
+    return db_cache
 
 
 def _sync_lb_blocking() -> Dict[str, Any]:
@@ -733,6 +846,7 @@ def _sync_all_tenancies_blocking() -> Dict[str, Any]:
         _sync_storage_blocking()
         _sync_lb_blocking()
         _sync_connectivity_blocking()
+        _sync_oci_db_blocking()
         return cache
 
 
@@ -761,6 +875,11 @@ async def run_connectivity_sync_locked() -> Dict[str, Any]:
         return await asyncio.to_thread(_sync_connectivity_blocking)
 
 
+async def run_oci_db_sync_locked() -> Dict[str, Any]:
+    async with sync_lock:
+        return await asyncio.to_thread(_sync_oci_db_blocking)
+
+
 async def periodic_oci_sync_loop() -> None:
     """
     Background loop calling Oracle Cloud strictly every 60 minutes.
@@ -778,11 +897,13 @@ async def periodic_oci_sync_loop() -> None:
                 st_cache = load_storage_cache()
                 lb_cache = load_lb_cache()
                 conn_cache = load_connectivity_cache()
+                oci_db_cache = load_oci_db_cache()
                 last_sync = net_cache.get("sync_info", {}).get("last_sync_at")
                 comp_last_sync = comp_cache.get("sync_info", {}).get("last_sync_at")
                 st_last_sync = st_cache.get("sync_info", {}).get("last_sync_at")
                 lb_last_sync = lb_cache.get("sync_info", {}).get("last_sync_at")
                 conn_last_sync = conn_cache.get("sync_info", {}).get("last_sync_at")
+                oci_db_last_sync = oci_db_cache.get("sync_info", {}).get("last_sync_at")
 
                 if not last_sync:
                     await run_sync_locked()
@@ -802,6 +923,8 @@ async def periodic_oci_sync_loop() -> None:
                             await run_lb_sync_locked()
                         if not conn_last_sync:
                             await run_connectivity_sync_locked()
+                        if not oci_db_last_sync:
+                            await run_oci_db_sync_locked()
                         wait_seconds = max(5, int(SYNC_INTERVAL_SECONDS - elapsed))
         except Exception:
             wait_seconds = SYNC_INTERVAL_SECONDS
@@ -905,6 +1028,7 @@ app.include_router(monitoring_router)
 app.include_router(costing_router)
 app.include_router(aws_router)
 app.include_router(notifications_router)
+app.include_router(oci_excel_router)
 
 
 class TenancyValidatePayload(BaseModel):
@@ -1259,5 +1383,30 @@ async def trigger_oci_connectivity_sync():
     cache = await run_connectivity_sync_locked()
     return {
         "summary": _compute_connectivity_summary(cache),
+        **cache,
+    }
+
+
+@app.get("/oci-db-ui.js")
+def serve_oci_db_ui():
+    if os.path.exists(FRONTEND_OCI_DB_JS):
+        return FileResponse(FRONTEND_OCI_DB_JS, media_type="application/javascript")
+    return FileResponse("", status_code=404)
+
+
+@app.get("/api/databases/oci")
+def get_oci_databases():
+    cache = load_oci_db_cache()
+    return {
+        "summary": _compute_oci_db_summary(cache),
+        **cache,
+    }
+
+
+@app.post("/api/databases/oci/sync")
+async def trigger_oci_databases_sync():
+    cache = await run_oci_db_sync_locked()
+    return {
+        "summary": _compute_oci_db_summary(cache),
         **cache,
     }

@@ -18,6 +18,7 @@ from pysnmp.hlapi.v3arch.asyncio import (
     SnmpEngine,
     UdpTransportTarget,
     UsmUserData,
+    bulk_walk_cmd,
     get_cmd,
     usmAesCfb128Protocol,
     usmAesCfb192Protocol,
@@ -514,16 +515,20 @@ async def _snmp_walk_map(
     rows: Dict[str, Any] = {}
     prefix = base_oid + "."
     count = 0
+    bulk_failed = False
     try:
-        async for err_ind, err_stat, _err_idx, var_binds in walk_cmd(
+        async for err_ind, err_stat, _err_idx, var_binds in bulk_walk_cmd(
             engine,
             auth_data,
             transport,
             ContextData(),
+            0,
+            25,
             ObjectType(ObjectIdentity(base_oid)),
             lexicographicMode=False,
         ):
             if err_ind or err_stat:
+                bulk_failed = (count == 0)
                 break
             for vb in var_binds:
                 oid_str = str(vb[0])
@@ -535,7 +540,31 @@ async def _snmp_walk_map(
                 if count >= max_rows:
                     return rows
     except Exception:
-        pass
+        bulk_failed = (count == 0)
+
+    if bulk_failed:
+        try:
+            async for err_ind, err_stat, _err_idx, var_binds in walk_cmd(
+                engine,
+                auth_data,
+                transport,
+                ContextData(),
+                ObjectType(ObjectIdentity(base_oid)),
+                lexicographicMode=False,
+            ):
+                if err_ind or err_stat:
+                    break
+                for vb in var_binds:
+                    oid_str = str(vb[0])
+                    if not oid_str.startswith(prefix) and oid_str != base_oid:
+                        return rows
+                    suffix = oid_str[len(prefix):] if oid_str.startswith(prefix) else ""
+                    rows[suffix] = vb[1]
+                    count += 1
+                    if count >= max_rows:
+                        return rows
+        except Exception:
+            pass
     return rows
 
 
@@ -1747,8 +1776,17 @@ async def poll_all_snmp_targets() -> Dict[str, Any]:
             "summary": {"total": len(targets), "healthy": 0, "warning": 0, "critical": 0, "down": 0},
         }
 
+    # Bound concurrent SNMP polls based on host CPU cores (20 on 2 vCPU, up to 40 on 4-8+ vCPU)
+    # so 100-300+ targets never flood UDP sockets or stall the event loop waiting for a slot.
+    max_conc = max(12, min(40, (os.cpu_count() or 2) * 10))
+    sem = asyncio.Semaphore(max_conc)
+
+    async def _bounded_poll(t_cfg: Dict[str, Any]) -> Any:
+        async with sem:
+            return await poll_single_snmp_target(t_cfg, snmp_live_cache.get(t_cfg["id"]), gcfg)
+
     results = await asyncio.gather(
-        *[poll_single_snmp_target(t, snmp_live_cache.get(t["id"]), gcfg) for t in enabled],
+        *[_bounded_poll(t) for t in enabled],
         return_exceptions=True,
     )
     valid_ids = {t["id"] for t in targets}

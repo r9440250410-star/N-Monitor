@@ -1204,10 +1204,24 @@
     .inst-center-metrics {
       display: flex;
       align-items: center;
-      justify-content: center;
-      gap: 16px;
-      margin: 0 auto;
-      flex-wrap: wrap;
+      justify-content: flex-start;
+      gap: 14px;
+      margin: 0;
+      flex-wrap: nowrap;
+      width: 260px;
+      flex-shrink: 0;
+    }
+
+    @media (min-width: 1100px) {
+      .inst-flat-card > .vcn-group-header {
+        display: grid;
+        grid-template-columns: minmax(270px, 1.1fr) 260px minmax(340px, 1.6fr);
+        align-items: center;
+        gap: 14px;
+      }
+      .inst-flat-card > .vcn-group-header > .vcn-group-right {
+        justify-content: flex-end;
+      }
     }
 
     .color-pill {
@@ -3524,9 +3538,11 @@
       .form-group.full { grid-column: span 1; }
       .graphic-select, .filter-input { width: 100%; }
     }
+    body.auth-pending { background: #070b14; overflow: hidden; }
+    body.auth-pending .sidebar, body.auth-pending .main { visibility: hidden; opacity: 0; pointer-events: none; }
   </style>
 </head>
-<body>
+<body class="auth-pending">
 
   <!-- Clean Static Dark Login Gate -->
   <div id="nmonLoginGate" class="nmon-login-gate" role="dialog" aria-modal="true" aria-labelledby="nmonLoginTitle">
@@ -3595,10 +3611,6 @@
       <button class="nav-item" data-page="SNMP">
         <span class="nav-icon-badge nav-ico-snmp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><circle cx="7" cy="6.5" r="1"/><circle cx="7" cy="17.5" r="1"/><line x1="11" y1="6.5" x2="18" y2="6.5"/><line x1="11" y1="17.5" x2="18" y2="17.5"/></svg></span>
         SNMP Monitor
-      </button>
-      <button class="nav-item" data-page="Visual Flow">
-        <span class="nav-icon-badge nav-ico-flow"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></span>
-        Visual Flow
       </button>
       <button class="nav-item" data-page="Logging">
         <span class="nav-icon-badge nav-ico-log"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></span>
@@ -4000,6 +4012,8 @@
 
   <script src="/aws-ui.js"></script>
   <script src="/notifications-ui.js"></script>
+  <script src="/oci-db-ui.js"></script>
+  <script src="/oci-excel-ui.js"></script>
   <script>
     const API_BASE = window.location.protocol === "file:"
       ? "http://127.0.0.1:8000/api"
@@ -4040,6 +4054,8 @@
     const CUSTOMER_CONNECTIVITY_TABS = [
       { id: "ipsec", label: "IPsec" },
       { id: "drg", label: "DRG" },
+      { id: "apis", label: "APIs" },
+      { id: "gateways", label: "Gateways" },
       { id: "fastconnect", label: "FastConnect" }
     ];
 
@@ -4310,6 +4326,30 @@
       } else if (filterKind === "cc_state") {
         ccStateFilter = value;
         renderCcControlsAndBody(false);
+      } else if (filterKind === "oci_db_tenancy") {
+        ociDbTenancyFilter = value;
+        ociDbCompartmentFilter = "ALL";
+        renderPage(false);
+      } else if (filterKind === "oci_db_region") {
+        ociDbRegionFilter = value;
+        ociDbCompartmentFilter = "ALL";
+        renderPage(false);
+      } else if (filterKind === "oci_db_comp") {
+        ociDbCompartmentFilter = value;
+        renderPage(false);
+      } else if (filterKind === "oci_db_state") {
+        ociDbStateFilter = value;
+        renderPage(false);
+      } else if (filterKind === "cost_cloud") {
+        setCostingCloud(value);
+      } else if (filterKind === "cost_acct") {
+        costingAccountFilter = value;
+        sessionStorage.setItem("nmon_cost_acct", value);
+        updateCostAnalysisDynamicOnly();
+      } else if (filterKind === "rep_cloud") {
+        setReportCloud(value);
+      } else if (filterKind === "rep_acct") {
+        setReportAccount(value);
       }
     }
 
@@ -4390,10 +4430,16 @@
         fetchSnmpData(true);
       } else if (page === "Monitoring") {
         fetchMonitoringEvents(true);
-      } else if (page === "Databases" && typeof activeCloudProvider !== "undefined" && activeCloudProvider === "AWS" && typeof fetchAwsDbData === "function") {
-        fetchAwsDbData(true);
-      } else if (page === "Reports" && repTopTab === "costing") {
-        fetchCostingData(true);
+      } else if (page === "Databases") {
+        if (typeof activeCloudProvider !== "undefined" && activeCloudProvider === "AWS" && typeof fetchAwsDbData === "function") {
+          fetchAwsDbData(true);
+        } else if (typeof fetchOciDbData === "function") {
+          fetchOciDbData(true);
+        }
+      } else if (page === "Reports") {
+        if (typeof fetchFirewallsFleet === "function") fetchFirewallsFleet(false);
+        if (repTopTab === "costing") fetchCostingData(true);
+        if (repTopTab === "manual" && typeof fetchOciExcelReport === "function") fetchOciExcelReport(false);
       }
       renderPage(true);
     }
@@ -5468,19 +5514,216 @@
     let repVcnFilter = "ALL";
     let repViewVisible = false;
 
-    function getReportCatalog() {
-      const vcns = networkData.vcns || [];
-      const subnets = networkData.subnets || [];
-      const rts = networkData.route_tables || [];
-      const sls = networkData.security_lists || [];
-      const srules = networkData.security_rules || [];
-      const nsgs = networkData.nsgs || [];
-      const gws = networkData.gateways || [];
-      const vcnFilterFn = x => repVcnFilter === "ALL" || x.vcn_id === repVcnFilter || x.id === repVcnFilter;
+    let repCloud = sessionStorage.getItem("nmon_rep_cloud") || "OCI";
+    let repAccount = sessionStorage.getItem("nmon_rep_acct") || "ALL";
+    let awsRepLoadedOnce = false;
 
-      const insts = computeData.instances || [];
+    function setReportCloud(cloud) {
+      repCloud = cloud === "AWS" ? "AWS" : "OCI";
+      repAccount = "ALL";
+      repVcnFilter = "ALL";
+      repSelectedComps = new Set(["ALL"]);
+      repViewVisible = false;
+      sessionStorage.setItem("nmon_rep_cloud", repCloud);
+      sessionStorage.setItem("nmon_rep_acct", "ALL");
+      const cat = getReportCatalog();
+      if (!cat[repModule]) repModule = Object.keys(cat)[0] || "Networking";
+      renderPage(false);
+      if (repCloud === "AWS" && !awsRepLoadedOnce) {
+        awsRepLoadedOnce = true;
+        Promise.allSettled([
+          typeof fetchAwsAccounts === "function" ? fetchAwsAccounts(false) : Promise.resolve(),
+          typeof fetchAwsVpcData === "function" ? fetchAwsVpcData(false) : Promise.resolve(),
+          typeof fetchAwsComputeData === "function" ? fetchAwsComputeData(false) : Promise.resolve(),
+          typeof fetchAwsStorageData === "function" ? fetchAwsStorageData(false) : Promise.resolve(),
+          typeof fetchAwsLbData === "function" ? fetchAwsLbData(false) : Promise.resolve(),
+          typeof fetchAwsDbData === "function" ? fetchAwsDbData(false) : Promise.resolve(),
+          typeof fetchAwsCcData === "function" ? fetchAwsCcData(false) : Promise.resolve(),
+        ]).then(() => {
+          if (currentPage === "Reports" && repTopTab === "manual" && repCloud === "AWS") renderPage(false);
+        });
+      }
+    }
+
+    function setReportAccount(acct) {
+      repAccount = acct || "ALL";
+      repVcnFilter = "ALL";
+      repViewVisible = false;
+      sessionStorage.setItem("nmon_rep_acct", repAccount);
+      renderPage(false);
+    }
+
+    function _repMatchAcct(item) {
+      if (repAccount === "ALL") return true;
+      if (!item || typeof item !== "object") return true;
+      if (repCloud === "AWS") {
+        return item.account_id === repAccount || item.account_name === repAccount || item.account_label === repAccount;
+      }
+      if (item.tenancy_id || item.tenancy_name) {
+        return item.tenancy_id === repAccount || item.tenancy_name === repAccount;
+      }
+      return true;
+    }
+
+    function getReportCatalog() {
       const snmpTargets = snmpData.targets || [];
       const fws = (typeof fwDevices !== "undefined" ? fwDevices : []) || [];
+
+      if (repCloud === "AWS") {
+        const av = typeof awsVpcData !== "undefined" ? awsVpcData : {};
+        const ac = typeof awsComputeData !== "undefined" ? awsComputeData : {};
+        const ast = typeof awsStorageData !== "undefined" ? awsStorageData : {};
+        const alb = typeof awsLbData !== "undefined" ? awsLbData : {};
+        const adb = typeof awsDbData !== "undefined" ? awsDbData : {};
+        const acc = typeof awsCcData !== "undefined" ? awsCcData : {};
+        const vpcFilterFn = x => _repMatchAcct(x) && (repVcnFilter === "ALL" || x.vpc_id === repVcnFilter || x.id === repVcnFilter);
+
+        const vpcs = (av.vpcs || []).filter(vpcFilterFn);
+        const subnets = (av.subnets || []).filter(vpcFilterFn);
+        const rts = (av.route_tables || []).filter(vpcFilterFn);
+        const sgs = (av.security_groups || []).filter(vpcFilterFn);
+        const nacls = (av.network_acls || []).filter(vpcFilterFn);
+        const gws = (av.gateways || []).filter(vpcFilterFn);
+        const eps = (av.endpoints || []).filter(vpcFilterFn);
+
+        const insts = (ac.instances || []).filter(_repMatchAcct);
+        const amis = (ac.amis || []).filter(_repMatchAcct);
+        const eips = (ac.elastic_ips || []).filter(_repMatchAcct);
+        const enis = (ac.network_interfaces || []).filter(_repMatchAcct);
+        const asgs = (ac.auto_scaling_groups || []).filter(_repMatchAcct);
+
+        const vols = (ast.volumes || []).filter(_repMatchAcct);
+        const snaps = (ast.snapshots || []).filter(_repMatchAcct);
+        const dlms = (ast.lifecycle_policies || []).filter(_repMatchAcct);
+
+        const lbs = (alb.load_balancers || []).filter(_repMatchAcct);
+        const tgs = (alb.target_groups || []).filter(_repMatchAcct);
+
+        const dbClusters = (adb.db_clusters || []).filter(_repMatchAcct);
+        const dbInsts = (adb.db_instances || []).filter(_repMatchAcct);
+        const dbSnaps = ((adb.db_cluster_snapshots || []).concat(adb.db_snapshots || [])).filter(_repMatchAcct);
+
+        const cgws = (acc.customer_gateways || []).filter(_repMatchAcct);
+        const vgws = (acc.vpn_gateways || []).filter(_repMatchAcct);
+        const vpns = (acc.vpn_connections || []).filter(_repMatchAcct);
+        const cvpns = (acc.client_vpn_endpoints || []).filter(_repMatchAcct);
+        const tgws = (acc.transit_gateways || []).filter(_repMatchAcct);
+        const tgwAtts = (acc.tgw_attachments || []).filter(_repMatchAcct);
+        const tgwRts = (acc.tgw_route_tables || []).filter(_repMatchAcct);
+
+        return {
+          Networking: {
+            label: "Networking (VPC & Services)",
+            color: "#0284c7",
+            pill: "pill-vcn",
+            components: [
+              { id: "ALL", label: "All VPC Components", count: vpcs.length + subnets.length + rts.length + sgs.length + nacls.length + gws.length + eps.length },
+              { id: "vpcs", label: "VPCs", count: vpcs.length },
+              { id: "subnets", label: "Subnets", count: subnets.length },
+              { id: "route_tables", label: "Route Tables", count: rts.length },
+              { id: "security_groups", label: "Security Groups", count: sgs.length },
+              { id: "network_acls", label: "Network ACLs", count: nacls.length },
+              { id: "gateways", label: "Gateways (IGW / NAT)", count: gws.length },
+              { id: "endpoints", label: "VPC Endpoints", count: eps.length },
+            ]
+          },
+          Instances: {
+            label: "Compute (EC2 & ASG)",
+            color: "#7c3aed",
+            pill: "pill-rt",
+            components: [
+              { id: "ALL", label: "All Compute Resources", count: insts.length + amis.length + eips.length + enis.length + asgs.length },
+              { id: "ec2", label: "EC2 Instances", count: insts.length },
+              { id: "amis", label: "AMIs", count: amis.length },
+              { id: "eips", label: "Elastic IPs", count: eips.length },
+              { id: "enis", label: "Network Interfaces (ENI)", count: enis.length },
+              { id: "asgs", label: "Auto Scaling Groups", count: asgs.length },
+            ]
+          },
+          Storage: {
+            label: "Storage (EBS & DLM)",
+            color: "#d97706",
+            pill: "pill-sec",
+            components: [
+              { id: "ALL", label: "All Storage Components", count: vols.length + snaps.length + dlms.length },
+              { id: "volumes", label: "EBS Volumes", count: vols.length },
+              { id: "snapshots", label: "EBS Snapshots", count: snaps.length },
+              { id: "dlm", label: "DLM Lifecycle Policies", count: dlms.length },
+            ]
+          },
+          LoadBalancing: {
+            label: "Load Balancing (ELB)",
+            color: "#0d9488",
+            pill: "pill-subnet",
+            components: [
+              { id: "ALL", label: "All ELB Resources", count: lbs.length + tgs.length },
+              { id: "load_balancers", label: "Load Balancers (ALB / NLB)", count: lbs.length },
+              { id: "target_groups", label: "Target Groups", count: tgs.length },
+            ]
+          },
+          Databases: {
+            label: "Databases (RDS & Aurora)",
+            color: "#2563eb",
+            pill: "pill-vcn",
+            components: [
+              { id: "ALL", label: "All Database Resources", count: dbClusters.length + dbInsts.length + dbSnaps.length },
+              { id: "clusters", label: "Aurora / DB Clusters", count: dbClusters.length },
+              { id: "db_instances", label: "DB Instances", count: dbInsts.length },
+              { id: "db_snapshots", label: "DB Snapshots", count: dbSnaps.length },
+            ]
+          },
+          Connectivity: {
+            label: "Customer Connectivity (VPN & TGW)",
+            color: "#db2777",
+            pill: "pill-nsg",
+            components: [
+              { id: "ALL", label: "All Connectivity", count: cgws.length + vgws.length + vpns.length + cvpns.length + tgws.length + tgwAtts.length + tgwRts.length },
+              { id: "cgws", label: "Customer Gateways", count: cgws.length },
+              { id: "vgws", label: "Virtual Private Gateways", count: vgws.length },
+              { id: "vpns", label: "Site-to-Site VPNs", count: vpns.length },
+              { id: "cvpns", label: "Client VPN Endpoints", count: cvpns.length },
+              { id: "tgws", label: "Transit Gateways", count: tgws.length },
+              { id: "tgw_atts", label: "TGW Attachments", count: tgwAtts.length },
+              { id: "tgw_rts", label: "TGW Route Tables", count: tgwRts.length },
+            ]
+          },
+          SNMP: {
+            label: "SNMP Monitor",
+            color: "#16a34a",
+            pill: "pill-comp",
+            components: [
+              { id: "ALL", label: "All SNMP Endpoints", count: snmpTargets.length },
+              { id: "services", label: "Services Health", count: snmpTargets.reduce((a, t) => a + (t.service_checks || []).length, 0) },
+              { id: "ports", label: "Production Ports & Sessions", count: snmpTargets.reduce((a, t) => a + (t.port_checks || []).length, 0) },
+              { id: "disks", label: "Disks & Mounted Volumes", count: snmpTargets.reduce((a, t) => a + (t.disks || []).length, 0) },
+              { id: "block_devices", label: "Attached Block Drives", count: snmpTargets.reduce((a, t) => a + (t.block_devices || []).length, 0) },
+              { id: "interfaces", label: "Network Interfaces", count: snmpTargets.reduce((a, t) => a + (t.interfaces || []).length, 0) },
+              { id: "events", label: "Event Transition Log", count: snmpTargets.reduce((a, t) => a + (t.events || []).length, 0) }
+            ]
+          },
+          Firewalls: {
+            label: "Firewalls",
+            color: "#ea580c",
+            pill: "pill-gw",
+            components: [
+              { id: "ALL", label: "Firewall Fleet", count: fws.length },
+              { id: "interfaces", label: "Firewall Interfaces", count: fws.reduce((a, f) => a + ((f.interfaces || []).length), 0) },
+              { id: "vpns", label: "VPN / IPSec Tunnels", count: fws.reduce((a, f) => a + ((f.vpn_tunnels || f.ipsec_tunnels || []).length), 0) }
+            ]
+          }
+        };
+      }
+
+      const vcns = (networkData.vcns || []).filter(_repMatchAcct);
+      const subnets = (networkData.subnets || []).filter(_repMatchAcct);
+      const rts = (networkData.route_tables || []).filter(_repMatchAcct);
+      const sls = (networkData.security_lists || []).filter(_repMatchAcct);
+      const srules = (networkData.security_rules || []).filter(_repMatchAcct);
+      const nsgs = (networkData.nsgs || []).filter(_repMatchAcct);
+      const gws = (networkData.gateways || []).filter(_repMatchAcct);
+      const vcnFilterFn = x => repVcnFilter === "ALL" || x.vcn_id === repVcnFilter || x.id === repVcnFilter;
+
+      const insts = (computeData.instances || []).filter(_repMatchAcct);
 
       return {
         Networking: {
@@ -5559,7 +5802,9 @@
           color: "#ea580c",
           pill: "pill-gw",
           components: [
-            { id: "ALL", label: "Firewall Fleet", count: fws.length }
+            { id: "ALL", label: "Firewall Fleet", count: fws.length },
+            { id: "interfaces", label: "Firewall Interfaces", count: fws.reduce((a, f) => a + ((f.interfaces || []).length), 0) },
+            { id: "vpns", label: "VPN / IPSec Tunnels", count: fws.reduce((a, f) => a + ((f.vpn_tunnels || f.ipsec_tunnels || []).length), 0) }
           ]
         }
       };
@@ -5568,7 +5813,70 @@
     function buildSelectedReportDataset() {
       const cols = [];
       const rows = [];
-      const vcnFilterFn = x => repVcnFilter === "ALL" || x.vcn_id === repVcnFilter || x.id === repVcnFilter;
+      const vcnFilterFn = x => _repMatchAcct(x) && (repVcnFilter === "ALL" || x.vcn_id === repVcnFilter || x.id === repVcnFilter);
+
+      if (repCloud === "AWS") {
+        const av = typeof awsVpcData !== "undefined" ? awsVpcData : {};
+        const ac = typeof awsComputeData !== "undefined" ? awsComputeData : {};
+        const ast = typeof awsStorageData !== "undefined" ? awsStorageData : {};
+        const alb = typeof awsLbData !== "undefined" ? awsLbData : {};
+        const adb = typeof awsDbData !== "undefined" ? awsDbData : {};
+        const acc = typeof awsCcData !== "undefined" ? awsCcData : {};
+        const acctLbl = x => x.account_name || x.account_label || x.account_id || "-";
+
+        if (repModule === "Networking") {
+          const vpcF = x => _repMatchAcct(x) && (repVcnFilter === "ALL" || x.vpc_id === repVcnFilter || x.id === repVcnFilter);
+          cols.push("Account", "Component", "Name / ID", "VPC", "CIDR / Details", "Region", "State");
+          if (repComponent === "ALL" || repComponent === "vpcs") (av.vpcs || []).filter(vpcF).forEach(x => rows.push([acctLbl(x), "VPC", x.name || x.id || "-", x.id || "-", (x.cidr_blocks || [x.cidr_block]).filter(Boolean).join(", "), x.region || "-", x.state || "-"]));
+          if (repComponent === "ALL" || repComponent === "subnets") (av.subnets || []).filter(vpcF).forEach(x => rows.push([acctLbl(x), "Subnet", x.name || x.id || "-", x.vpc_name || x.vpc_id || "-", `${x.cidr_block || "-"} (${x.az || "-"})`, x.region || "-", x.state || "-"]));
+          if (repComponent === "ALL" || repComponent === "route_tables") (av.route_tables || []).filter(vpcF).forEach(x => rows.push([acctLbl(x), "Route Table", x.name || x.id || "-", x.vpc_name || x.vpc_id || "-", `${(x.routes || []).length} route(s)`, x.region || "-", x.is_main ? "Main" : "Custom"]));
+          if (repComponent === "ALL" || repComponent === "security_groups") (av.security_groups || []).filter(vpcF).forEach(x => rows.push([acctLbl(x), "Security Group", x.group_name || x.name || x.id || "-", x.vpc_name || x.vpc_id || "-", `In:${(x.inbound_rules || []).length} / Out:${(x.outbound_rules || []).length}`, x.region || "-", "ACTIVE"]));
+          if (repComponent === "ALL" || repComponent === "network_acls") (av.network_acls || []).filter(vpcF).forEach(x => rows.push([acctLbl(x), "Network ACL", x.name || x.id || "-", x.vpc_name || x.vpc_id || "-", `${(x.entries || []).length} rule(s)`, x.region || "-", x.is_default ? "Default" : "Custom"]));
+          if (repComponent === "ALL" || repComponent === "gateways") (av.gateways || []).filter(vpcF).forEach(x => rows.push([acctLbl(x), x.gateway_type || "Gateway", x.name || x.id || "-", x.vpc_name || x.vpc_id || "-", x.public_ip || "-", x.region || "-", x.state || "-"]));
+          if (repComponent === "ALL" || repComponent === "endpoints") (av.endpoints || []).filter(vpcF).forEach(x => rows.push([acctLbl(x), "VPC Endpoint", x.service_name || x.id || "-", x.vpc_id || "-", x.vpc_endpoint_type || "-", x.region || "-", x.state || "-"]));
+          return { cols, rows };
+        }
+        if (repModule === "Instances") {
+          cols.push("Account", "Type", "Name / ID", "Specs / Details", "Private / Public IP", "Region / AZ", "State");
+          if (repComponent === "ALL" || repComponent === "ec2") (ac.instances || []).filter(_repMatchAcct).forEach(x => rows.push([acctLbl(x), "EC2 Instance", `${x.name || "-"} (${x.id || "-"})`, `${x.instance_type || "-"} · ${x.vcpus || "-"} vCPU / ${x.memory_gib || "-"} GiB`, `${x.private_ip || "-"} / ${x.public_ip || "-"}`, x.az || x.region || "-", x.state || "-"]));
+          if (repComponent === "ALL" || repComponent === "amis") (ac.amis || []).filter(_repMatchAcct).forEach(x => rows.push([acctLbl(x), "AMI", x.name || x.id || "-", x.architecture || "-", "-", x.region || "-", x.state || "-"]));
+          if (repComponent === "ALL" || repComponent === "eips") (ac.elastic_ips || []).filter(_repMatchAcct).forEach(x => rows.push([acctLbl(x), "Elastic IP", x.public_ip || x.allocation_id || "-", x.association_id || "Unassociated", x.private_ip || "-", x.region || "-", x.instance_id ? "Associated" : "Free"]));
+          if (repComponent === "ALL" || repComponent === "enis") (ac.network_interfaces || []).filter(_repMatchAcct).forEach(x => rows.push([acctLbl(x), "ENI", x.id || "-", x.description || "-", x.private_ip || "-", x.az || x.region || "-", x.status || "-"]));
+          if (repComponent === "ALL" || repComponent === "asgs") (ac.auto_scaling_groups || []).filter(_repMatchAcct).forEach(x => rows.push([acctLbl(x), "ASG", x.name || "-", `Min:${x.min_size} Des:${x.desired_capacity} Max:${x.max_size}`, "-", x.region || "-", `${(x.instances || []).length} inst`]));
+          return { cols, rows };
+        }
+        if (repModule === "Storage") {
+          cols.push("Account", "Type", "Name / ID", "Size / Details", "AZ / Region", "State");
+          if (repComponent === "ALL" || repComponent === "volumes") (ast.volumes || []).filter(_repMatchAcct).forEach(x => rows.push([acctLbl(x), "EBS Volume", x.name || x.id || "-", `${x.size_gb || 0} GiB (${x.volume_type || "-"})`, x.az || x.region || "-", x.state || "-"]));
+          if (repComponent === "ALL" || repComponent === "snapshots") (ast.snapshots || []).filter(_repMatchAcct).forEach(x => rows.push([acctLbl(x), "EBS Snapshot", x.name || x.id || "-", `${x.volume_size_gb || 0} GiB`, x.region || "-", x.state || "-"]));
+          if (repComponent === "ALL" || repComponent === "dlm") (ast.lifecycle_policies || []).filter(_repMatchAcct).forEach(x => rows.push([acctLbl(x), "DLM Policy", x.description || x.policy_id || "-", x.resource_types || "-", x.region || "-", x.state || "-"]));
+          return { cols, rows };
+        }
+        if (repModule === "LoadBalancing") {
+          cols.push("Account", "Type", "Name", "DNS / Target", "Scheme / Protocol", "Region", "State");
+          if (repComponent === "ALL" || repComponent === "load_balancers") (alb.load_balancers || []).filter(_repMatchAcct).forEach(x => rows.push([acctLbl(x), x.type || "ELB", x.name || "-", x.dns_name || "-", x.scheme || "-", x.region || "-", x.state || "-"]));
+          if (repComponent === "ALL" || repComponent === "target_groups") (alb.target_groups || []).filter(_repMatchAcct).forEach(x => rows.push([acctLbl(x), "Target Group", x.name || "-", `${x.protocol || "-"}:${x.port || "-"}`, `${x.healthy_count ?? 0} Healthy`, x.region || "-", "ACTIVE"]));
+          return { cols, rows };
+        }
+        if (repModule === "Databases") {
+          cols.push("Account", "Type", "Identifier", "Engine", "Class / Size", "Region / AZ", "Status");
+          if (repComponent === "ALL" || repComponent === "clusters") (adb.db_clusters || []).filter(_repMatchAcct).forEach(x => rows.push([acctLbl(x), "DB Cluster", x.identifier || "-", `${x.engine || "-"} ${x.engine_version || ""}`, x.capacity_mode || "-", x.region || "-", x.status || "-"]));
+          if (repComponent === "ALL" || repComponent === "db_instances") (adb.db_instances || []).filter(_repMatchAcct).forEach(x => rows.push([acctLbl(x), "DB Instance", x.identifier || "-", `${x.engine || "-"} ${x.engine_version || ""}`, x.instance_class || "-", x.az || x.region || "-", x.status || "-"]));
+          if (repComponent === "ALL" || repComponent === "db_snapshots") ((adb.db_cluster_snapshots || []).concat(adb.db_snapshots || [])).filter(_repMatchAcct).forEach(x => rows.push([acctLbl(x), "DB Snapshot", x.identifier || "-", x.engine || "-", `${x.allocated_storage || "-"} GB`, x.region || "-", x.status || "-"]));
+          return { cols, rows };
+        }
+        if (repModule === "Connectivity") {
+          cols.push("Account", "Type", "Name / ID", "Gateway / IP", "Tunnels / CIDR", "Region", "State");
+          if (repComponent === "ALL" || repComponent === "cgws") (acc.customer_gateways || []).filter(_repMatchAcct).forEach(x => rows.push([acctLbl(x), "Customer Gateway", x.name || x.id || "-", x.ip_address || "-", `ASN ${x.bgp_asn || "-"}`, x.region || "-", x.state || "-"]));
+          if (repComponent === "ALL" || repComponent === "vgws") (acc.vpn_gateways || []).filter(_repMatchAcct).forEach(x => rows.push([acctLbl(x), "Virtual Private Gateway", x.name || x.id || "-", x.type || "-", `ASN ${x.amazon_side_asn || "-"}`, x.region || "-", x.state || "-"]));
+          if (repComponent === "ALL" || repComponent === "vpns") (acc.vpn_connections || []).filter(_repMatchAcct).forEach(x => rows.push([acctLbl(x), "Site-to-Site VPN", x.name || x.id || "-", x.target_gateway || "-", `${x.tunnels_up ?? 0}/${x.tunnels_total ?? 0} UP`, x.region || "-", x.state || "-"]));
+          if (repComponent === "ALL" || repComponent === "cvpns") (acc.client_vpn_endpoints || []).filter(_repMatchAcct).forEach(x => rows.push([acctLbl(x), "Client VPN", x.name || x.id || "-", x.dns_name || "-", x.client_cidr_block || "-", x.region || "-", x.state || "-"]));
+          if (repComponent === "ALL" || repComponent === "tgws") (acc.transit_gateways || []).filter(_repMatchAcct).forEach(x => rows.push([acctLbl(x), "Transit Gateway", x.name || x.id || "-", x.owner_id || "-", `ASN ${x.amazon_side_asn || "-"}`, x.region || "-", x.state || "-"]));
+          if (repComponent === "ALL" || repComponent === "tgw_atts") (acc.tgw_attachments || []).filter(_repMatchAcct).forEach(x => rows.push([acctLbl(x), "TGW Attachment", x.name || x.id || "-", x.transit_gateway_id || "-", x.resource_type || "-", x.region || "-", x.state || "-"]));
+          if (repComponent === "ALL" || repComponent === "tgw_rts") (acc.tgw_route_tables || []).filter(_repMatchAcct).forEach(x => rows.push([acctLbl(x), "TGW Route Table", x.name || x.id || "-", x.transit_gateway_id || "-", x.default_association ? "Default" : "Custom", x.region || "-", x.state || "-"]));
+          return { cols, rows };
+        }
+      }
 
       if (repModule === "Networking") {
         cols.push("Component", "Name", "VCN", "CIDR / Details", "Region", "State");
@@ -5650,18 +5958,58 @@
           tgts.forEach(t => rows.push([t.name || t.host, `${t.host}:${t.port || 161}`, t.os_type || "-", `${t.cpu_percent ?? 0}%`, `${t.memory_percent ?? 0}%`, t.sessions_established ?? 0, t.uptime || "-", t.status || "-"]));
         }
       } else if (repModule === "Firewalls") {
-        cols.push("Name", "Vendor", "Host", "Status");
         const fws = (typeof fwDevices !== "undefined" ? fwDevices : []) || [];
-        fws.forEach(f => rows.push([f.name || "-", f.vendor || "-", f.host || "-", f.status || "-"]));
+        if (repComponent === "interfaces") {
+          cols.push("Firewall", "Interface", "IP / Subnet", "Link Speed", "RX / TX Mbps", "Status");
+          fws.forEach(f => (f.interfaces || []).forEach(ifc => rows.push([
+            f.name || "-", ifc.name || "-", ifc.ip || ifc.subnet || "-",
+            ifc.speed || "Auto", `${ifc.rx_mbps ?? 0} / ${ifc.tx_mbps ?? 0}`, ifc.status || "-"
+          ])));
+        } else if (repComponent === "vpns") {
+          cols.push("Firewall", "Tunnel Name", "Remote Gateway", "Status");
+          fws.forEach(f => (f.vpn_tunnels || f.ipsec_tunnels || []).forEach(vt => rows.push([
+            f.name || "-", vt.name || "-", vt.remote_gw || vt.peer_ip || "-", vt.status || "-"
+          ])));
+        } else {
+          cols.push("Name", "Vendor / OS", "Host IP", "Site", "Version", "CPU %", "RAM %", "Sessions", "Interfaces", "Status");
+          fws.forEach(f => rows.push([
+            f.name || "-", f.os || f.vendor || "-", f.host || "-", f.site || "-",
+            f.version || "-", f.cpu_percent !== undefined ? `${f.cpu_percent}%` : "-",
+            f.ram_percent !== undefined ? `${f.ram_percent}%` : "-", f.sessions ?? "-",
+            (f.interfaces || []).length, f.status || "-"
+          ]));
+        }
       }
       return { cols, rows };
     }
 
     let repTopTab = sessionStorage.getItem("nmon_rep_tab") || "manual";
+    if (repTopTab === "oci_excel") repTopTab = "manual";
+    let repExpandedSections = new Set();
+    function toggleRepSectionExpand(key, domId) {
+      if (repExpandedSections.has(key)) repExpandedSections.delete(key);
+      else repExpandedSections.add(key);
+      const el = document.getElementById(domId);
+      if (el) el.classList.toggle("expanded", repExpandedSections.has(key));
+      else renderPage(false);
+    }
+    function expandAllRepSections() {
+      document.querySelectorAll("[data-rep-sec]").forEach(el => {
+        repExpandedSections.add(el.getAttribute("data-rep-sec"));
+        el.classList.add("expanded");
+      });
+    }
+    function collapseAllRepSections() {
+      repExpandedSections.clear();
+      document.querySelectorAll("[data-rep-sec]").forEach(el => el.classList.remove("expanded"));
+    }
     let repSelectedComps = new Set(["ALL"]);
-    let costingData = { sync_info: {}, window: "daily", windows: {}, currency: "SGD", total_cost: 0, total_cost_inr: null, services: [], resources: [] };
+    let costingDataByCloud = { oci: null, aws: null };
+    let costingData = { cloud: "oci", sync_info: {}, window: "mtd", windows: {}, currency: "SGD", total_cost: 0, total_cost_inr: null, services: [], resources: [] };
     let costingCustomData = null;
-    let costingWindow = sessionStorage.getItem("nmon_cost_win") || "daily";
+    let costingCloud = sessionStorage.getItem("nmon_cost_cloud") || "oci";
+    let costingAccountFilter = sessionStorage.getItem("nmon_cost_acct") || "ALL";
+    let costingWindow = sessionStorage.getItem("nmon_cost_win") || "mtd";
     let costingCustomStart = sessionStorage.getItem("nmon_cost_cs") || "";
     let costingCustomEnd = sessionStorage.getItem("nmon_cost_ce") || "";
     let costingServiceFilter = "ALL";
@@ -5684,21 +6032,45 @@
 
     function fmtCostDual(sgdVal, inrVal, cur = "SGD") {
       const s = Number(sgdVal || 0);
-      const fx = Number((costingData.sync_info || {}).fx_sgd_to_inr || 0);
+      const si = costingData.sync_info || {};
+      const fx = Number(si.fx_sgd_to_inr || si.fx_usd_to_inr || 0);
       const inr = inrVal != null ? Number(inrVal) : (fx > 0 ? s * fx : null);
-      const sTxt = `${cur} ${s.toFixed(s > 0 && s < 0.01 ? 4 : 2)}`;
+      const sTxt = `${cur} ${s.toFixed(Math.abs(s) > 0 && Math.abs(s) < 0.01 ? 4 : 2)}`;
       if (inr != null && !isNaN(inr)) {
         return `${sTxt} / ₹${inr.toFixed(2)}`;
       }
       return sTxt;
     }
 
+    function setCostingCloud(cloud) {
+      costingCloud = cloud === "aws" ? "aws" : "oci";
+      costingAccountFilter = "ALL";
+      costingServiceFilter = "ALL";
+      costingCustomData = null;
+      sessionStorage.setItem("nmon_cost_cloud", costingCloud);
+      sessionStorage.setItem("nmon_cost_acct", "ALL");
+      if (costingDataByCloud[costingCloud]) {
+        costingData = costingDataByCloud[costingCloud];
+      } else {
+        costingData = { cloud: costingCloud, sync_info: {}, window: costingWindow, windows: {}, currency: costingCloud === "aws" ? "USD" : "SGD", total_cost: 0, total_cost_inr: null, services: [], resources: [] };
+      }
+      if (currentPage === "Reports" && repTopTab === "costing") {
+        if (!updateCostAnalysisDynamicOnly()) renderPage(false);
+      }
+      fetchCostingData(true);
+    }
+
     async function fetchCostingData(reRender = true) {
+      const targetCloud = costingCloud;
       try {
-        const res = await fetch(`${API_BASE}/costing?window=${encodeURIComponent(costingWindow === "custom" ? "daily" : costingWindow)}`);
-        if (res.ok) costingData = await res.json();
+        const res = await fetch(`${API_BASE}/costing?cloud=${encodeURIComponent(targetCloud)}&window=${encodeURIComponent(costingWindow === "custom" ? "mtd" : costingWindow)}`);
+        if (res.ok) {
+          const d = await res.json();
+          costingDataByCloud[targetCloud] = d;
+          if (costingCloud === targetCloud) costingData = d;
+        }
       } catch (e) {}
-      if (reRender && currentPage === "Reports" && repTopTab === "costing") {
+      if (reRender && currentPage === "Reports" && repTopTab === "costing" && costingCloud === targetCloud) {
         if (!updateCostAnalysisDynamicOnly()) renderPage(false);
       }
     }
@@ -5708,16 +6080,16 @@
       costingSyncing = true;
       if (!updateCostAnalysisDynamicOnly()) renderPage(false);
       try {
-        const res = await fetch(`${API_BASE}/costing/sync?window=${encodeURIComponent(costingWindow === "custom" ? "daily" : costingWindow)}`, { method: "POST" });
+        const res = await fetch(`${API_BASE}/costing/sync?cloud=${encodeURIComponent(costingCloud)}&window=${encodeURIComponent(costingWindow === "custom" ? "mtd" : costingWindow)}`, { method: "POST" });
         const d = await res.json().catch(() => ({}));
         if (res.ok) {
           costingData = d;
-          showFwToast("Synced OCI Cost Analysis data");
+          showFwToast(`Synced ${costingCloud.toUpperCase()} Cost Analysis data`);
         } else {
-          showFwToast(d.detail || "Costing sync limit reached (2 per hour)");
+          showFwToast(d.detail || "Costing sync limit reached");
         }
       } catch (e) {
-        showFwToast("OCI Cost Analysis sync error");
+        showFwToast(`${costingCloud.toUpperCase()} Cost Analysis sync error`);
       } finally {
         costingSyncing = false;
         if (currentPage === "Reports" && repTopTab === "costing") {
@@ -5734,10 +6106,10 @@
       costingSyncing = true;
       if (!updateCostAnalysisDynamicOnly()) renderPage(false);
       try {
-        const res = await fetch(`${API_BASE}/costing/custom?start_ist=${encodeURIComponent(costingCustomStart)}&end_ist=${encodeURIComponent(costingCustomEnd)}`);
+        const res = await fetch(`${API_BASE}/costing/custom?cloud=${encodeURIComponent(costingCloud)}&start_ist=${encodeURIComponent(costingCustomStart)}&end_ist=${encodeURIComponent(costingCustomEnd)}`);
         if (res.ok) {
           costingCustomData = await res.json();
-          showFwToast("Loaded custom IST range from OCI");
+          showFwToast(`Loaded custom IST range from ${costingCloud.toUpperCase()}`);
         } else {
           const err = await res.json().catch(() => ({}));
           showFwToast(err.detail || "Custom range query failed");
@@ -5802,6 +6174,7 @@
       repTopTab = tab;
       sessionStorage.setItem("nmon_rep_tab", tab);
       if (tab === "costing") fetchCostingData(true);
+      if (tab === "manual" && typeof fetchOciExcelReport === "function") fetchOciExcelReport(false);
       renderPage(false);
     }
 
@@ -5838,7 +6211,7 @@
       const vcnFilterFn = x => repVcnFilter === "ALL" || x.vcn_id === repVcnFilter || x.id === repVcnFilter;
       const sections = [];
 
-      if (repModule === "Networking") {
+      if (repModule === "Networking" && repCloud === "OCI") {
         const vcns = (networkData.vcns || []).filter(vcnFilterFn);
         const subnets = (networkData.subnets || []).filter(vcnFilterFn);
         const rts = (networkData.route_tables || []).filter(vcnFilterFn);
@@ -6016,15 +6389,35 @@
     function renderReportsModule(container, stageClass) {
       const catalog = getReportCatalog();
       const modKeys = Object.keys(catalog);
-      const curCat = catalog[repModule] || catalog.Networking;
+      if (!catalog[repModule]) repModule = modKeys[0] || "Networking";
+      const curCat = catalog[repModule] || catalog[modKeys[0]];
       const comps = curCat.components || [];
-      const vcns = networkData.vcns || [];
+      const vcns = repCloud === "AWS"
+        ? ((typeof awsVpcData !== "undefined" ? awsVpcData.vpcs : []) || []).filter(_repMatchAcct)
+        : (networkData.vcns || []).filter(_repMatchAcct);
+      const repCloudOpts = [
+        { value: "OCI", label: "Oracle Cloud (OCI)", color: "#c74634" },
+        { value: "AWS", label: "AWS", color: "#d97706" },
+      ];
+      const repAccts = repCloud === "AWS"
+        ? (typeof awsAccounts !== "undefined" ? awsAccounts : [])
+        : ociTenancies;
+      const repAcctOpts = [
+        { value: "ALL", label: `${repCloud === "AWS" ? "All AWS Accounts" : "All OCI Tenancies"} (${repAccts.length})`, color: "#64748b" },
+        ...repAccts.map(a => {
+          const val = repCloud === "AWS" ? (a.account_id || a.account_label || a.id) : (a.id || a.tenancy_name);
+          const lbl = repCloud === "AWS"
+            ? `${a.account_label || a.account_name || a.account_id}${a.account_id ? " (" + a.account_id + ")" : ""}`
+            : `${a.tenancy_name || "Tenancy"}${a.region ? " (" + a.region + ")" : ""}`;
+          return { value: val, label: lbl, color: repCloud === "AWS" ? "#d97706" : "#c74634" };
+        }),
+      ];
 
       const topTabs = `
         <div class="inner-tabs" style="margin-bottom:12px;">
           <button type="button" class="inner-tab ${repTopTab === "manual" ? "active" : ""}" onclick="setReportTopTab('manual')">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-            Manual Reports
+            Reports
           </button>
           <button type="button" class="inner-tab ${repTopTab === "scheduled" ? "active" : ""}" onclick="setReportTopTab('scheduled')">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
@@ -6038,75 +6431,256 @@
       `;
 
       const buildCostAnalysisKpisAndTableHtml = () => {
+        const isAws = costingCloud === "aws";
         const slice = getActiveCostingSlice();
         const si = costingData.sync_info || slice.sync_info || {};
-        const cur = slice.currency || "SGD";
-        const fx = Number(si.fx_sgd_to_inr || 0);
-        const svcs = slice.services || [];
-        const allRes = slice.resources || [];
+        const cur = slice.currency || (isAws ? "USD" : "SGD");
+        const fx = Number((isAws ? si.fx_usd_to_inr : si.fx_sgd_to_inr) || si.fx_sgd_to_inr || si.fx_usd_to_inr || 0);
+        const rawRes = slice.resources || [];
+        const acctList = isAws ? (si.accounts || []) : (si.tenancies || []);
+
+        // Filter by selected Account / Tenancy first so KPIs, charts, and table all match
+        const acctScopedRes = costingAccountFilter === "ALL"
+          ? rawRes
+          : rawRes.filter(r => (r.tenancy_name === costingAccountFilter || r.account_id === costingAccountFilter));
+
+        // Recompute service breakdown if scoped to a specific account
+        let svcs = slice.services || [];
+        let sliceTotalCost = Number(slice.total_cost || 0);
+        let sliceGrossCost = Number(slice.gross_cost || 0);
+        let sliceCreditCost = Number(slice.credit_cost || 0);
+        let sliceTotalInr = slice.total_cost_inr;
+        if (costingAccountFilter !== "ALL") {
+          const sMap = new Map();
+          acctScopedRes.forEach(r => {
+            const prev = sMap.get(r.service) || { service: r.service, cost: 0, gross_cost: 0, credit_cost: 0, cost_inr: 0, resource_count: 0, sku_count: 0 };
+            prev.cost += Number(r.cost || 0);
+            prev.gross_cost += Number(r.gross_cost || 0);
+            prev.credit_cost += Number(r.credit_cost || 0);
+            prev.cost_inr = fx > 0 ? prev.cost * fx : null;
+            prev.sku_count += 1;
+            sMap.set(r.service, prev);
+          });
+          svcs = Array.from(sMap.values()).sort((a, b) => (b.gross_cost || b.cost) - (a.gross_cost || a.cost));
+          sliceTotalCost = acctScopedRes.reduce((acc, r) => acc + Number(r.cost || 0), 0);
+          sliceGrossCost = acctScopedRes.reduce((acc, r) => acc + Number(r.gross_cost || 0), 0);
+          sliceCreditCost = acctScopedRes.reduce((acc, r) => acc + Number(r.credit_cost || 0), 0);
+          sliceTotalInr = fx > 0 ? sliceTotalCost * fx : null;
+        }
+
         const q = costingSearch.trim().toLowerCase();
-        const filteredRes = allRes.filter(r => {
+        const filteredRes = acctScopedRes.filter(r => {
           if (costingServiceFilter !== "ALL" && r.service !== costingServiceFilter) return false;
           if (!q) return true;
-          return `${r.tenancy_name || ""} ${r.service} ${r.resource_name} ${r.resource_id} ${r.compartment} ${r.sku_name}`.toLowerCase().includes(q);
+          return `${r.tenancy_name || ""} ${r.account_id || ""} ${r.service} ${r.resource_name} ${r.resource_id} ${r.compartment} ${r.sku_name}`.toLowerCase().includes(q);
         });
         const filteredCost = filteredRes.reduce((acc, r) => acc + (Number(r.cost) || 0), 0);
         const filteredInr = filteredRes.reduce((acc, r) => acc + (Number(r.cost_inr) || (fx > 0 ? (Number(r.cost) || 0) * fx : 0)), 0);
         const topSvc = svcs[0];
         const svcPalette = ["#0284c7", "#7c3aed", "#d97706", "#0d9488", "#db2777", "#16a34a", "#6366f1", "#ea580c"];
-        const winTitle = costingWindow === "daily" ? "Per Day" : (costingWindow === "weekly" ? "Weekly (7d)" : (costingWindow === "mtd" ? "Month-to-Date" : (costingWindow === "custom" ? "Custom IST Range" : "Last 30 Days")));
+        const winTitle = costingWindow === "daily" ? "Per Day" : (costingWindow === "weekly" ? "Weekly (7d)" : (costingWindow === "mtd" ? "Month-to-Date" : (costingWindow === "lifetime" ? "Lifetime Saved" : (costingWindow === "custom" ? "Custom IST Range" : "Last 30 Days"))));
         const cred = si.credits || {};
-        const tenancies = si.tenancies || [];
-        const tenancyTxt = tenancies.map(t => `${t.name} (${t.home_region})`).join(", ") || "Configured OCI Tenancy";
-        const remSync = si.manual_sync_remaining ?? 2;
+        const credTot = Number(cred.total || 0);
+        const credUsed = Number(cred.used || 0);
+        const credFree = Number(cred.free || 0);
+        const credUsedPct = credTot > 0 ? Math.min(100, Math.round((credUsed / credTot) * 100)) : 0;
+        const credFreePct = credTot > 0 ? Math.max(0, 100 - credUsedPct) : 0;
+        const tenancyTxt = isAws
+          ? (acctList.map(a => `${a.name} (${a.status === "ok" ? "CE OK" : "CE Restricted"})`).join(", ") || "Configured AWS Accounts")
+          : (acctList.map(t => `${t.name} (${t.home_region})`).join(", ") || "Configured OCI Tenancy");
+        const cloudLabel = isAws ? "AWS" : "OCI";
+
+        const renderCostingDropdownsHtml = () => {
+          const cloudOpts = [
+            { value: "oci", label: "Oracle Cloud (OCI)", color: "#c74634" },
+            { value: "aws", label: "AWS", color: "#d97706" },
+          ];
+          const acctOpts = [
+            { value: "ALL", label: `${isAws ? "All AWS Accounts" : "All OCI Tenancies"} (${acctList.length})`, color: "#64748b" },
+            ...acctList.map(a => ({
+              value: a.name,
+              label: `${a.name}${a.account_id ? " (" + a.account_id + ")" : (a.home_region ? " (" + a.home_region + ")" : "")}`,
+              color: isAws ? "#d97706" : "#c74634",
+            })),
+          ];
+          return `
+            ${buildGraphicDropdown("cost-cloud", "cost_cloud", costingCloud, cloudOpts, "#c74634")}
+            ${buildGraphicDropdown("cost-acct", "cost_acct", costingAccountFilter, acctOpts, isAws ? "#d97706" : "#c74634")}
+          `;
+        };
+        const controlsSlot = document.getElementById("costAnalysisControlsSlot");
+        if (controlsSlot) {
+          controlsSlot.innerHTML = renderCostingDropdownsHtml();
+        }
 
         return `
-          ${si.last_error ? `<div class="alert-error"><span>OCI Usage API Notice: ${escapeHtml(si.last_error)}</span></div>` : ""}
+          ${si.last_error ? `<div class="alert-error"><span>${cloudLabel} Cost API Notice: ${escapeHtml(si.last_error)}</span></div>` : ""}
           <div class="fw-kpi-grid" style="grid-template-columns:repeat(4,minmax(0,1fr));">
-            <div class="fw-kpi-card" style="padding:14px 16px;">
+            <div class="fw-kpi-card" style="padding:14px 16px;border-top:3px solid #0284c7;">
               <div>
-                <div class="lb-kpi-label">Total Cost (${winTitle})</div>
-                <div class="lb-kpi-value" style="font-size:18px;">${escapeHtml(fmtCostDual(slice.total_cost, slice.total_cost_inr, cur))}</div>
+                <div class="lb-kpi-label">${isAws ? `Net Cost (${winTitle})` : `Total Cost (${winTitle})`}</div>
+                <div class="lb-kpi-value" style="font-size:18px;color:#0284c7;">${escapeHtml(fmtCostDual(sliceTotalCost, sliceTotalInr, cur))}</div>
+                ${isAws ? `<div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">Gross: ${escapeHtml(fmtCostDual(sliceGrossCost, null, cur))} · Credits: -${escapeHtml(fmtCostDual(sliceCreditCost, null, cur))}</div>` : ""}
               </div>
               <span class="color-pill pill-vcn">${escapeHtml(slice.time_start || "-")} → ${escapeHtml(slice.time_end || "-")}</span>
             </div>
-            <div class="fw-kpi-card" style="padding:14px 16px;">
+            <div class="fw-kpi-card" style="padding:14px 16px;border-top:3px solid #7c3aed;">
               <div>
                 <div class="lb-kpi-label">Daily Avg / Weekly Est.</div>
-                <div class="lb-kpi-value" style="font-size:15.5px;">${escapeHtml(fmtCostDual(slice.daily_avg_cost, slice.daily_avg_inr, cur))}/day</div>
+                <div class="lb-kpi-value" style="font-size:15.5px;color:#7c3aed;">${escapeHtml(fmtCostDual(slice.daily_avg_cost, slice.daily_avg_inr, cur))}/day</div>
               </div>
               <span class="color-pill pill-rt">Wk: ${escapeHtml(fmtCostDual(slice.weekly_est_cost, slice.weekly_est_inr, cur))}</span>
             </div>
-            <div class="fw-kpi-card" style="padding:14px 16px;">
-              <div>
-                <div class="lb-kpi-label">Credits (Total / Used / Free)</div>
-                <div class="lb-kpi-value" style="font-size:14.5px;">${escapeHtml(fmtCostDual(cred.total || 0, cred.total_inr, cred.currency || cur))}</div>
-                <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">Used: ${escapeHtml(fmtCostDual(cred.used || 0, cred.used_inr, cred.currency || cur))} · Free: ${escapeHtml(fmtCostDual(cred.free || 0, cred.free_inr, cred.currency || cur))}</div>
+            <div class="fw-kpi-card" style="padding:14px 16px;border-top:3px solid #16a34a;">
+              <div style="width:100%;">
+                <div class="lb-kpi-label">Credits &amp; Active Subscription</div>
+                <div class="lb-kpi-value" style="font-size:14.5px;color:#16a34a;margin-top:2px;">Total: ${credTot > 0 ? escapeHtml(fmtCostDual(credTot, cred.total_inr, cred.currency || cur)) : '<span style="color:var(--text-muted);font-size:12.5px;">Not exposed by API</span>'}</div>
+                <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">
+                  <span style="color:#d97706;">Used: ${escapeHtml(fmtCostDual(credUsed, cred.used_inr, cred.currency || cur))}</span> ·
+                  <span style="color:#16a34a;">Remaining: ${credTot > 0 ? escapeHtml(fmtCostDual(credFree, cred.free_inr, cred.currency || cur)) : "-"}</span>
+                </div>
+                <div style="height:6px;border-radius:999px;background:var(--bg-subtle);overflow:hidden;margin-top:6px;display:flex;">
+                  <div style="width:${credUsedPct}%;background:#d97706;"></div>
+                  <div style="width:${credFreePct}%;background:#16a34a;"></div>
+                </div>
+                ${(() => {
+                  const cSub = cred.subscription || {};
+                  const lines = [];
+                  if (cSub.tier) {
+                    const subParts = [cSub.tier, cSub.service_name, cSub.sku ? ("SKU " + cSub.sku) : ""].filter(Boolean);
+                    const dateRange = (cSub.start_date && cSub.end_date) ? (cSub.start_date + " -> " + cSub.end_date) : "";
+                    const csiPart = cSub.csi_number ? ("CSI " + cSub.csi_number) : "";
+                    const metaParts = [dateRange, csiPart].filter(Boolean);
+                    lines.push(`<div>${escapeHtml(subParts.join(" · "))}</div>`);
+                    if (metaParts.length) lines.push(`<div>${escapeHtml(metaParts.join(" · "))}</div>`);
+                  }
+                  return lines.length ? `<div style="font-size:11px;color:var(--text-muted);margin-top:5px;line-height:1.4;">${lines.join("")}</div>` : "";
+                })()}
               </div>
-              <span class="color-pill pill-neutral" style="font-size:11px;">${escapeHtml(cred.note || "PAYG")}</span>
+              <span class="color-pill ${credTot > 0 ? "pill-subnet" : "pill-neutral"}" style="font-size:11px;">${escapeHtml(cred.note || "PAYG")}</span>
             </div>
-            <div class="fw-kpi-card" style="padding:14px 16px;">
+            <div class="fw-kpi-card" style="padding:14px 16px;border-top:3px solid #0d9488;">
               <div>
-                <div class="lb-kpi-label">Tenancy · 6h Sync (IST)</div>
-                <div class="lb-kpi-value" style="font-size:14.5px;">${escapeHtml(tenancyTxt)}</div>
+                <div class="lb-kpi-label">${isAws ? "AWS Accounts · Cost Explorer" : "Tenancy · 60m Sync (IST)"}</div>
+                <div class="lb-kpi-value" style="font-size:13.5px;">${escapeHtml(tenancyTxt)}</div>
                 <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">Last: ${escapeHtml(si.last_sync_at || "Pending")}</div>
               </div>
               <span class="status-pill status-enabled">${fx > 0 ? `1 ${cur} = ₹${fx.toFixed(2)} INR` : "FX Pending"}</span>
             </div>
           </div>
 
+          ${(() => {
+            const coreOciServices = isAws ? [] : ["Compute", "Block Storage", "Object Storage", "Virtual Cloud Network", "Load Balancer", "Database", "API Gateway", "Logging & Monitoring"];
+            const svcMap = new Map();
+            svcs.forEach(s => svcMap.set(s.service, s));
+            coreOciServices.forEach(name => {
+              if (!svcMap.has(name)) {
+                svcMap.set(name, { service: name, cost: 0, gross_cost: 0, credit_cost: 0, cost_inr: 0, resource_count: 0, sku_count: 0 });
+              }
+            });
+            const allSvcsMerged = Array.from(svcMap.values()).sort((a, b) => (Number(isAws ? (b.gross_cost || b.cost) : b.cost) || 0) - (Number(isAws ? (a.gross_cost || a.cost) : a.cost) || 0));
+            const metricVal = s => isAws ? Math.max(0, Number(s.gross_cost || s.cost || 0)) : Math.max(0, Number(s.cost || 0));
+            const totCostVal = Math.max(0.0001, allSvcsMerged.reduce((acc, s) => acc + metricVal(s), 0));
+            const hasDonutVal = allSvcsMerged.some(s => metricVal(s) > 0);
+            const r = 68, cx = 92, cy = 92, circ = 2 * Math.PI * r;
+            let offset = 0;
+            const slicesHtml = !hasDonutVal
+              ? `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--border-color)" stroke-width="22" />`
+              : allSvcsMerged.map((s, idx) => {
+                  const val = metricVal(s);
+                  if (val <= 0) return "";
+                  const dash = (val / totCostVal) * circ;
+                  const gap = circ - dash;
+                  const col = svcPalette[idx % svcPalette.length];
+                  const seg = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${col}" stroke-width="22" class="oci-excel-slice" stroke-dasharray="${dash.toFixed(2)} ${gap.toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" onclick="costingServiceFilter='${escapeAttr(s.service)}'; updateCostAnalysisDynamicOnly();" />`;
+                  offset += dash;
+                  return seg;
+                }).join("");
+
+            const resAggMap = new Map();
+            filteredRes.forEach(resItem => {
+              const rkey = `${resItem.service}::${resItem.resource_name || resItem.resource_id}`;
+              const prev = resAggMap.get(rkey) || { name: resItem.resource_name || resItem.resource_id, service: resItem.service, cost: 0, cost_inr: 0 };
+              prev.cost += Number(isAws ? (resItem.gross_cost || Math.abs(resItem.cost || 0)) : resItem.cost) || 0;
+              prev.cost_inr = fx > 0 ? prev.cost * fx : null;
+              resAggMap.set(rkey, prev);
+            });
+            const topResources = Array.from(resAggMap.values()).sort((a, b) => b.cost - a.cost).slice(0, 12);
+            const maxResCost = Math.max(0.0001, ...topResources.map(x => x.cost));
+
+            return `
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:12px;">
+                <div class="fw-panel-card" style="padding:14px 16px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+                    <span style="font-size:14px;color:var(--text-primary);">${cloudLabel} Service Cost Breakdown (${winTitle})</span>
+                    <span class="color-pill pill-vcn">${allSvcsMerged.length} ${cloudLabel} Services</span>
+                  </div>
+                  <div style="display:grid;grid-template-columns:190px minmax(0,1fr);gap:12px;align-items:center;">
+                    <div style="position:relative;width:184px;height:184px;margin:0 auto;">
+                      <svg width="184" height="184" viewBox="0 0 184 184" style="transform:rotate(-90deg);">${slicesHtml}</svg>
+                      <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none;text-align:center;padding:12px;">
+                        <div style="font-size:15px;color:var(--text-primary);">${escapeHtml(fmtCostDual(isAws ? sliceGrossCost : sliceTotalCost, isAws ? null : sliceTotalInr, cur))}</div>
+                        <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(isAws ? `Gross (${winTitle})` : winTitle)}</div>
+                      </div>
+                    </div>
+                    <div style="display:flex;flex-direction:column;gap:3px;max-height:220px;overflow:auto;">
+                      ${allSvcsMerged.map((s, idx) => {
+                        const val = metricVal(s);
+                        const pct = hasDonutVal ? Math.round((val / totCostVal) * 100) : 0;
+                        const col = svcPalette[idx % svcPalette.length];
+                        const isAct = costingServiceFilter === s.service;
+                        return `
+                          <div class="oci-excel-row-bar" style="border:1px solid ${isAct ? col : "transparent"};background:${isAct ? "var(--bg-card-tint)" : "transparent"};" onclick="costingServiceFilter='${escapeAttr(costingServiceFilter === s.service ? "ALL" : s.service)}'; updateCostAnalysisDynamicOnly();">
+                            <span class="dot-indicator" style="background:${col};flex-shrink:0;"></span>
+                            <span style="min-width:140px;font-size:12.5px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(s.service)}</span>
+                            <div style="flex:1;height:7px;border-radius:999px;background:var(--bg-subtle);overflow:hidden;">
+                              <div style="width:${val > 0 ? Math.max(4, pct) : 0}%;height:100%;background:${col};border-radius:999px;transition:width 0.4s ease;"></div>
+                            </div>
+                            <span style="min-width:110px;text-align:right;font-size:11.5px;color:var(--text-muted);">${escapeHtml(fmtCostDual(val, null, cur))} (${pct}%)</span>
+                          </div>
+                        `;
+                      }).join("")}
+                    </div>
+                  </div>
+                </div>
+
+                <div class="fw-panel-card" style="padding:14px 16px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+                    <span style="font-size:14px;color:var(--text-primary);">Per-Resource / Charge Breakdown (${escapeHtml(costingServiceFilter === "ALL" ? "All Services" : costingServiceFilter)})</span>
+                    <span class="color-pill pill-rt">${topResources.length} Item(s)</span>
+                  </div>
+                  <div style="display:flex;flex-direction:column;gap:5px;max-height:220px;overflow:auto;">
+                    ${topResources.length === 0 ? `<div class="field-hint">No billable resources for this filter.</div>` : topResources.map((tr, i) => {
+                      const pct = Math.max(4, Math.round((tr.cost / maxResCost) * 100));
+                      const col = svcPalette[i % svcPalette.length];
+                      return `
+                        <div style="display:flex;align-items:center;gap:10px;font-size:12.5px;padding:3px 6px;">
+                          <span style="min-width:170px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeAttr(tr.name)}">${escapeHtml(tr.name)}</span>
+                          <div style="flex:1;height:7px;border-radius:999px;background:var(--bg-subtle);overflow:hidden;">
+                            <div style="width:${pct}%;height:100%;background:${col};border-radius:999px;transition:width 0.4s ease;"></div>
+                          </div>
+                          <span style="min-width:105px;text-align:right;color:var(--text-muted);">${escapeHtml(fmtCostDual(tr.cost, tr.cost_inr, cur))}</span>
+                        </div>
+                      `;
+                    }).join("")}
+                  </div>
+                </div>
+              </div>
+            `;
+          })()}
+
           <div class="fw-panel-card" style="padding:16px 18px;display:flex;flex-direction:column;gap:12px;">
             <div class="mon-cat-bar">
               <button type="button" class="mon-cat-tab ${costingServiceFilter === "ALL" ? "active" : ""}" onclick="costingServiceFilter='ALL'; updateCostAnalysisDynamicOnly();">
                 <span class="mon-cat-dot" style="background:#0284c7;"></span>
                 <span>All Services</span>
-                <span class="color-pill pill-neutral" style="font-size:11.5px;">${escapeHtml(fmtCostDual(slice.total_cost, slice.total_cost_inr, cur))}</span>
+                <span class="color-pill pill-neutral" style="font-size:11.5px;">${escapeHtml(fmtCostDual(sliceTotalCost, sliceTotalInr, cur))}</span>
               </button>
               ${svcs.map((s, idx) => `
                 <button type="button" class="mon-cat-tab ${costingServiceFilter === s.service ? "active" : ""}" onclick="costingServiceFilter='${escapeAttr(s.service)}'; updateCostAnalysisDynamicOnly();">
                   <span class="mon-cat-dot" style="background:${svcPalette[idx % svcPalette.length]};"></span>
                   <span>${escapeHtml(s.service)}</span>
-                  <span class="color-pill pill-neutral" style="font-size:11.5px;">${escapeHtml(fmtCostDual(s.cost, s.cost_inr, cur))}</span>
+                  <span class="color-pill pill-neutral" style="font-size:11.5px;">${escapeHtml(fmtCostDual(isAws ? (s.gross_cost || s.cost) : s.cost, s.cost_inr, cur))}</span>
                 </button>
               `).join("")}
             </div>
@@ -6119,9 +6693,10 @@
                   <button type="button" class="snmp-win-btn ${costingWindow === "weekly" ? "active" : ""}" onclick="setCostingWindow('weekly')">Weekly</button>
                   <button type="button" class="snmp-win-btn ${costingWindow === "mtd" ? "active" : ""}" onclick="setCostingWindow('mtd')">Month-to-Date</button>
                   <button type="button" class="snmp-win-btn ${costingWindow === "30d" ? "active" : ""}" onclick="setCostingWindow('30d')">30d</button>
+                  <button type="button" class="snmp-win-btn ${costingWindow === "lifetime" ? "active" : ""}" onclick="setCostingWindow('lifetime')">Lifetime</button>
                   <button type="button" class="snmp-win-btn ${costingWindow === "custom" ? "active" : ""}" onclick="setCostingWindow('custom')">Custom Date &amp; Time</button>
                 </div>
-                <button type="button" class="btn-secondary" ${costingSyncing ? "disabled" : ""} title="Syncs OCI Cost Analysis only" onclick="syncCostingNow()">${costingSyncing ? "Syncing OCI..." : "Sync OCI Costing"}</button>
+                <button type="button" class="btn-secondary" ${costingSyncing ? "disabled" : ""} title="Syncs ${cloudLabel} Cost Analysis" onclick="syncCostingNow()">${costingSyncing ? `Syncing ${cloudLabel}...` : `Sync ${cloudLabel} Costing`}</button>
                 <button type="button" class="btn-primary" onclick="downloadCostingCsv()">Download CSV</button>
               </div>
             </div>
@@ -6132,7 +6707,7 @@
                 <input type="datetime-local" class="fw-input" style="width:auto;" value="${escapeAttr(costingCustomStart)}" onchange="costingCustomStart=this.value; sessionStorage.setItem('nmon_cost_cs', this.value);" />
                 <span style="font-size:13px;color:var(--text-muted);">End (IST):</span>
                 <input type="datetime-local" class="fw-input" style="width:auto;" value="${escapeAttr(costingCustomEnd)}" onchange="costingCustomEnd=this.value; sessionStorage.setItem('nmon_cost_ce', this.value);" />
-                <button type="button" class="btn-primary" ${costingSyncing ? "disabled" : ""} onclick="applyCustomCostingRange()">${costingSyncing ? "Querying OCI..." : "Apply Custom Range"}</button>
+                <button type="button" class="btn-primary" ${costingSyncing ? "disabled" : ""} onclick="applyCustomCostingRange()">${costingSyncing ? `Querying ${cloudLabel}...` : "Apply Custom Range"}</button>
               </div>
             ` : ""}
 
@@ -6140,30 +6715,30 @@
               <table>
                 <thead>
                   <tr>
-                    <th>Tenancy</th>
+                    <th>${isAws ? "AWS Account" : "Tenancy"}</th>
                     <th>Service</th>
-                    <th>Resource Name</th>
-                    <th>Resource OCID / ID</th>
-                    <th>SKU / Meter</th>
-                    <th>Per-Day Rate (SGD / INR)</th>
-                    <th>Weekly Rate (SGD / INR)</th>
-                    <th>Total Cost (SGD / INR)</th>
+                    <th>${isAws ? "Charge Type (RECORD_TYPE)" : "Resource Name"}</th>
+                    <th>${isAws ? "Account ID" : "Resource OCID / ID"}</th>
+                    <th>${isAws ? "Gross Usage (USD / INR)" : "SKU / Meter"}</th>
+                    <th>${isAws ? "Credits Applied (USD / INR)" : "Per-Day Rate (SGD / INR)"}</th>
+                    <th>${isAws ? "Weekly Net Est. (USD / INR)" : "Weekly Rate (SGD / INR)"}</th>
+                    <th>${isAws ? "Net Cost (USD / INR)" : "Total Cost (SGD / INR)"}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  ${filteredRes.length === 0 ? `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:24px;">${allRes.length === 0 ? "No OCI costing rows cached yet. Click 'Sync OCI Costing' above to fetch real data." : "No costing rows match the current filter."}</td></tr>` : filteredRes.map(r => `
+                  ${filteredRes.length === 0 ? `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:24px;">${rawRes.length === 0 ? `No ${cloudLabel} costing rows cached yet. Click 'Sync ${cloudLabel} Costing' above to fetch real data.` : "No costing rows match the current filter."}</td></tr>` : filteredRes.map(r => `
                     <tr>
                       <td><span class="color-pill pill-neutral">${escapeHtml(r.tenancy_name || "-")}</span></td>
                       <td><span class="color-pill pill-vcn">${escapeHtml(r.service || "-")}</span></td>
-                      <td style="color:var(--text-primary);">${escapeHtml(r.resource_name || "-")}</td>
+                      <td style="color:var(--text-primary);">${escapeHtml(isAws ? (r.record_type || r.sku_name || "Usage") : (r.resource_name || "-"))}</td>
                       <td>
                         <div style="display:flex;align-items:center;gap:6px;max-width:250px;">
                           <span style="color:var(--text-muted);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" title="${escapeAttr(r.resource_id || "")}">${escapeHtml(r.resource_id || "-")}</span>
-                          ${r.resource_id && r.resource_id !== "-" ? `<button type="button" class="btn-outline" style="padding:2px 5px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;" title="Copy OCID / ID" onclick="event.stopPropagation(); navigator.clipboard.writeText('${escapeAttr(r.resource_id)}'); showFwToast('Copied OCID');"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>` : ""}
+                          ${r.resource_id && r.resource_id !== "-" ? `<button type="button" class="btn-outline" style="padding:2px 5px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;" title="Copy ID" onclick="event.stopPropagation(); navigator.clipboard.writeText('${escapeAttr(r.resource_id)}'); showFwToast('Copied ID');"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>` : ""}
                         </div>
                       </td>
-                      <td>${escapeHtml(r.sku_name || "-")}</td>
-                      <td style="white-space:nowrap;">${escapeHtml(fmtCostDual(r.daily_rate ?? r.cost, r.daily_rate_inr, r.currency || cur))}</td>
+                      <td style="white-space:nowrap;">${isAws ? escapeHtml(fmtCostDual(r.gross_cost || 0, null, r.currency || cur)) : escapeHtml(r.sku_name || "-")}</td>
+                      <td style="white-space:nowrap;${isAws && Number(r.credit_cost || 0) > 0 ? "color:#16a34a;" : ""}">${isAws ? (Number(r.credit_cost || 0) > 0 ? ("-" + escapeHtml(fmtCostDual(r.credit_cost, null, r.currency || cur))) : "-") : escapeHtml(fmtCostDual(r.daily_rate ?? r.cost, r.daily_rate_inr, r.currency || cur))}</td>
                       <td style="white-space:nowrap;">${escapeHtml(fmtCostDual(r.weekly_rate ?? ((r.daily_rate ?? r.cost) * 7), r.weekly_rate_inr, r.currency || cur))}</td>
                       <td style="color:var(--text-primary);white-space:nowrap;">${escapeHtml(fmtCostDual(r.cost, r.cost_inr, r.currency || cur))}</td>
                     </tr>
@@ -6178,12 +6753,30 @@
       window.__buildCostAnalysisDynamicHtml = buildCostAnalysisKpisAndTableHtml;
 
       if (repTopTab === "costing") {
+        const siTop = costingData.sync_info || {};
+        const isAwsTop = costingCloud === "aws";
+        const topAccts = isAwsTop ? (siTop.accounts || []) : (siTop.tenancies || []);
+        const cloudOptsTop = [
+          { value: "oci", label: "Oracle Cloud (OCI)", color: "#c74634" },
+          { value: "aws", label: "AWS", color: "#d97706" },
+        ];
+        const acctOptsTop = [
+          { value: "ALL", label: `${isAwsTop ? "All AWS Accounts" : "All OCI Tenancies"} (${topAccts.length})`, color: "#64748b" },
+          ...topAccts.map(a => ({
+            value: a.name,
+            label: `${a.name}${a.account_id ? " (" + a.account_id + ")" : (a.home_region ? " (" + a.home_region + ")" : "")}`,
+            color: isAwsTop ? "#d97706" : "#c74634",
+          })),
+        ];
         container.innerHTML = `
           <div class="${stageClass}" style="display:flex;flex-direction:column;gap:14px;">
             ${topTabs}
             <div class="fw-panel-card" style="padding:12px 16px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
-              <input type="text" id="costAnalysisSearchInput" class="fw-input" style="min-width:320px;flex:1;max-width:560px;" placeholder="Filter by Tenancy, Service, Resource Name, or exact OCID..." value="${escapeAttr(costingSearch)}" oninput="costingSearch = this.value; updateCostAnalysisDynamicOnly();" />
-              <span class="sync-chip"><span class="dot-indicator" style="background:#10b981;"></span>Cost Analysis · Instant Local Switching · 6h OCI Auto-Sync</span>
+              <div id="costAnalysisControlsSlot" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                ${buildGraphicDropdown("cost-cloud", "cost_cloud", costingCloud, cloudOptsTop, "#c74634")}
+                ${buildGraphicDropdown("cost-acct", "cost_acct", costingAccountFilter, acctOptsTop, isAwsTop ? "#d97706" : "#c74634")}
+              </div>
+              <input type="text" id="costAnalysisSearchInput" class="fw-input" style="min-width:260px;flex:1;max-width:420px;" placeholder="Filter by Account/Tenancy, Service, Resource, or ID..." value="${escapeAttr(costingSearch)}" oninput="costingSearch = this.value; updateCostAnalysisDynamicOnly();" />
             </div>
             <div id="costAnalysisDynamicBody" style="display:flex;flex-direction:column;gap:14px;">
               ${buildCostAnalysisKpisAndTableHtml()}
@@ -6216,9 +6809,13 @@
             <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
               <div>
                 <div style="font-size:15.5px;color:var(--text-primary);">Manual Infrastructure Report Builder</div>
-                <div style="font-size:13px;color:var(--text-muted);">Generates directly from already-loaded local UI data — zero OCI API calls.</div>
+                <div style="font-size:13px;color:var(--text-muted);">Select Cloud &amp; Account/Tenancy to inspect and export live resources — zero extra API calls.</div>
               </div>
-              <span class="sync-chip"><span class="dot-indicator" style="background:#10b981;"></span>Local UI Cache · Instant Export</span>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                ${buildGraphicDropdown("rep-cloud", "rep_cloud", repCloud, repCloudOpts, "#c74634")}
+                ${buildGraphicDropdown("rep-acct", "rep_acct", repAccount, repAcctOpts, repCloud === "AWS" ? "#d97706" : "#c74634")}
+                <span class="sync-chip"><span class="dot-indicator" style="background:#10b981;"></span>Local UI Cache · Instant Export</span>
+              </div>
             </div>
 
             <div>
@@ -6235,12 +6832,12 @@
 
             ${repModule === "Networking" ? `
               <div>
-                <div style="font-size:13px;color:var(--text-muted);margin-bottom:6px;">2. Select VCN</div>
+                <div style="font-size:13px;color:var(--text-muted);margin-bottom:6px;">2. Select ${repCloud === "AWS" ? "VPC" : "VCN"}</div>
                 <div class="mon-cat-bar">
-                  <button type="button" class="mon-cat-tab ${repVcnFilter === "ALL" ? "active" : ""}" onclick="repVcnFilter='ALL'; renderPage(false);">All VCNs (${vcns.length})</button>
+                  <button type="button" class="mon-cat-tab ${repVcnFilter === "ALL" ? "active" : ""}" onclick="repVcnFilter='ALL'; renderPage(false);">All ${repCloud === "AWS" ? "VPCs" : "VCNs"} (${vcns.length})</button>
                   ${vcns.map(v => `
                     <button type="button" class="mon-cat-tab ${repVcnFilter === v.id ? "active" : ""}" onclick="repVcnFilter='${escapeAttr(v.id)}'; renderPage(false);">
-                      <span>${escapeHtml(v.display_name || v.id)}</span>
+                      <span>${escapeHtml(v.display_name || v.name || v.id)}</span>
                       <span class="color-pill pill-vcn" style="font-size:11.5px;">${escapeHtml((v.cidr_blocks || [v.cidr_block]).filter(Boolean).join(", ") || "-")}</span>
                     </button>
                   `).join("")}
@@ -6273,33 +6870,52 @@
             </div>
 
             <div style="display:flex;align-items:center;justify-content:flex-end;gap:10px;padding-top:6px;border-top:1px solid var(--border-color);flex-wrap:wrap;">
-              <button type="button" class="btn-secondary" ${repSelectedComps.size === 0 ? "disabled" : ""} onclick="repViewVisible = true; renderPage(false);">View Report</button>
-              <button type="button" class="btn-primary" ${repSelectedComps.size === 0 ? "disabled" : ""} onclick="downloadLiveReportCsv();">Download Report (CSV)</button>
+              <button type="button" class="btn-secondary" ${repSelectedComps.size === 0 ? "disabled" : ""} onclick="repViewVisible = true; if(repCloud==='OCI' && typeof fetchOciExcelReport==='function') fetchOciExcelReport(false); renderPage(false);">View Report</button>
+              <button type="button" class="btn-secondary" ${repSelectedComps.size === 0 ? "disabled" : ""} onclick="downloadLiveReportCsv();">Download Report (CSV)</button>
+              ${repCloud === "OCI" ? `<button type="button" class="btn-primary" style="background:#38B000;border-color:#38B000;" onclick="if(typeof downloadOciExcelWorkbook==='function') downloadOciExcelWorkbook();">Download OCI Excel (.xlsx)</button>` : ""}
             </div>
           </div>
 
+          ${repCloud === "OCI" && repViewVisible && typeof _renderOciExcelRotatorGraph === "function" ? _renderOciExcelRotatorGraph() : ""}
+
           ${repViewVisible ? `
-            <div class="fw-panel-card" style="padding:16px 18px;display:flex;flex-direction:column;gap:14px;">
+            <div class="fw-panel-card" style="padding:16px 18px;display:flex;flex-direction:column;gap:12px;">
               <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
                 <div style="font-size:15.5px;color:var(--text-primary);">${escapeHtml(curCat.label)} — Generated Report (${sections.length} Section(s) · ${totalRows} Row(s))</div>
-                <button type="button" class="btn-secondary" onclick="downloadLiveReportCsv();">Download CSV</button>
-              </div>
-              ${sections.length === 0 ? `<div class="empty-state">Select at least one component checkbox above and click View Report.</div>` : sections.map(sec => `
-                <div class="fw-subcard" style="padding:12px 14px;display:flex;flex-direction:column;gap:8px;">
-                  <div style="display:flex;align-items:center;justify-content:space-between;">
-                    <span style="font-size:14.5px;color:var(--vcn-accent);">${escapeHtml(sec.title)}</span>
-                    <span class="color-pill pill-vcn">${sec.rows.length} Row(s)</span>
-                  </div>
-                  <div class="table-wrap">
-                    <table>
-                      <thead><tr>${sec.cols.map(col => `<th>${escapeHtml(col)}</th>`).join("")}</tr></thead>
-                      <tbody>
-                        ${sec.rows.length === 0 ? `<tr><td colspan="${sec.cols.length}" style="color:var(--text-muted);">No items in this component.</td></tr>` : sec.rows.map(r => `<tr>${r.map(cell => `<td>${escapeHtml(String(cell ?? "-"))}</td>`).join("")}</tr>`).join("")}
-                      </tbody>
-                    </table>
-                  </div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn-secondary" onclick="expandAllRepSections()">Expand All</button>
+                  <button type="button" class="btn-secondary" onclick="collapseAllRepSections()">Collapse All</button>
+                  <button type="button" class="btn-secondary" onclick="downloadLiveReportCsv();">Download CSV</button>
                 </div>
-              `).join("")}
+              </div>
+              ${sections.length === 0 ? `<div class="empty-state">Select at least one component checkbox above and click View Report.</div>` : sections.map((sec, sIdx) => {
+                const secKey = `${repModule}::${sec.title}`;
+                const domId = `repSec_${sIdx}`;
+                const isOpen = repExpandedSections.has(secKey);
+                return `
+                  <div class="vcn-group-card inst-flat-card ${isOpen ? "expanded" : ""}" id="${domId}" data-rep-sec="${escapeAttr(secKey)}">
+                    <button type="button" class="vcn-group-header" onclick="toggleRepSectionExpand('${escapeAttr(secKey)}','${domId}')">
+                      <div class="vcn-group-left">
+                        ${chevronSvg()}
+                        <span style="color:var(--text-primary);font-weight:400;font-size:14px;">${escapeHtml(sec.title)}</span>
+                      </div>
+                      <div class="vcn-group-right">
+                        <span class="color-pill pill-vcn">${sec.rows.length} Row(s)</span>
+                      </div>
+                    </button>
+                    <div class="vcn-group-body">
+                      <div class="table-wrap">
+                        <table>
+                          <thead><tr>${sec.cols.map(col => `<th>${escapeHtml(col)}</th>`).join("")}</tr></thead>
+                          <tbody>
+                            ${sec.rows.length === 0 ? `<tr><td colspan="${sec.cols.length}" style="color:var(--text-muted);">No items in this component.</td></tr>` : sec.rows.map(r => `<tr>${r.map(cell => `<td>${escapeHtml(String(cell ?? "-"))}</td>`).join("")}</tr>`).join("")}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+                `;
+              }).join("")}
             </div>
           ` : ""}
         </div>
@@ -6667,6 +7283,10 @@
           renderAwsDatabasesModule(container, stageClass);
           return;
         }
+        if (typeof renderOciDatabasesModule === "function") {
+          renderOciDatabasesModule(container, stageClass);
+          return;
+        }
       }
 
       if (currentPage === "Reports") {
@@ -6747,9 +7367,12 @@
         } else if (portalRequireLogin && !currentAuthUser) {
           openAuthModal(true);
         } else {
+          document.body.classList.remove("auth-pending");
           document.getElementById("nmonLoginGate")?.classList.remove("open");
         }
-      } catch (e) {}
+      } catch (e) {
+        document.body.classList.remove("auth-pending");
+      }
     }
 
     async function fetchUsersList(reRender = false) {
@@ -6944,6 +7567,7 @@
 
     function closeAuthModal() {
       if (portalRequireLogin && (!currentAuthUser || currentAuthUser.must_change_password)) return;
+      document.body.classList.remove("auth-pending");
       document.getElementById("nmonLoginGate")?.classList.remove("open");
     }
 
@@ -11859,7 +12483,11 @@
               ? `<span class="tab-count">${summary.ipsec_connections || 0}</span>`
               : (tab.id === "drg"
                 ? `<span class="tab-count">${summary.drgs ?? (ccData.drgs || []).length ?? 0}</span>`
-                : `<span class="badge-soon">Coming Soon</span>`)
+                : (tab.id === "apis"
+                  ? `<span class="tab-count">${summary.apis ?? (ccData.apis || []).length ?? 0}</span>`
+                  : (tab.id === "gateways"
+                    ? `<span class="tab-count">${summary.api_gateways ?? (ccData.api_gateways || []).length ?? 0}</span>`
+                    : `<span class="badge-soon">Coming Soon</span>`)))
             }
           </button>
         `).join("");
@@ -11870,7 +12498,11 @@
         if (activeCcTab === "fastconnect") {
           toolbarEl.innerHTML = "";
         } else {
-          const sourceList = activeCcTab === "drg" ? (ccData.drgs || []) : (ccData.ipsec_connections || []);
+          const sourceList = activeCcTab === "drg"
+            ? (ccData.drgs || [])
+            : (activeCcTab === "apis"
+              ? (ccData.apis || [])
+              : (activeCcTab === "gateways" ? (ccData.api_gateways || []) : (ccData.ipsec_connections || [])));
           const baseItems = sourceList.filter(item => {
             if (ccTenancyFilter !== "ALL" && item.tenancy_id && item.tenancy_id !== ccTenancyFilter) return false;
             if (ccRegionFilter !== "ALL" && item.region !== ccRegionFilter) return false;
@@ -11934,6 +12566,160 @@
           return;
         }
         target.innerHTML = `<div class="${animClass} vcn-group-list">${drgItems.map(renderDrgCard).join("")}</div>`;
+        return;
+      }
+
+      if (activeCcTab === "apis") {
+        const apiItems = (ccData.apis || []).filter(a => {
+          if (ccTenancyFilter !== "ALL" && a.tenancy_id && a.tenancy_id !== ccTenancyFilter) return false;
+          if (ccRegionFilter !== "ALL" && a.region !== ccRegionFilter) return false;
+          if (ccCompartmentFilter !== "ALL" && a.compartment_name !== ccCompartmentFilter) return false;
+          if (ccStateFilter !== "ALL" && a.lifecycle_state !== ccStateFilter) return false;
+          const q = ccSearchFilter.trim().toLowerCase();
+          return !q || `${a.display_name} ${a.specification_type} ${a.compartment_name} ${a.region}`.toLowerCase().includes(q);
+        });
+        if (!apiItems.length) {
+          target.innerHTML = `<div class="empty-state ${animClass}" style="padding:20px;">No OCI APIs found in your synced tenancy. Create an API under OCI API Gateway and click Sync Now.</div>`;
+          return;
+        }
+        window._ccApiExp = window._ccApiExp || new Set();
+        window._ccApiInnerTab = window._ccApiInnerTab || {};
+        target.innerHTML = `<div class="${animClass} vcn-group-list">${apiItems.map((api, idx) => {
+          const isOpen = window._ccApiExp.has(api.id);
+          const curTab = window._ccApiInnerTab[api.id] || "details";
+          const deps = api.deployments || [];
+          const cas = api.certificate_authorities || [];
+          const mon = api.monitoring || {};
+          let panelHtml = "";
+          if (curTab === "details") {
+            panelHtml = `
+              <div class="line-section inst-card-place">
+                <div class="line-section-head"><span style="color:var(--comp-accent);">API Details</span><span class="color-pill pill-comp">${escapeHtml(api.region)}</span></div>
+                <div class="line-kv-list">
+                  <div class="line-kv-row"><span class="line-kv-label">API Name</span><span class="line-kv-val">${escapeHtml(api.display_name)}</span></div>
+                  <div class="line-kv-row"><span class="line-kv-label">Specification Type</span><span class="line-kv-val">${escapeHtml(api.specification_type || "OpenAPI")}</span></div>
+                  <div class="line-kv-row"><span class="line-kv-label">Compartment</span><span class="line-kv-val">${escapeHtml(api.compartment_name || "-")}</span></div>
+                  <div class="line-kv-row"><span class="line-kv-label">Created</span><span class="line-kv-val">${escapeHtml(formatUtc(api.time_created))}</span></div>
+                  <div class="line-kv-row"><span class="line-kv-label">State</span><span class="line-kv-val">${statePillHtml(api.lifecycle_state)}</span></div>
+                </div>
+              </div>`;
+          } else if (curTab === "deployments") {
+            panelHtml = `
+              <div class="line-section inst-card-net">
+                <div class="line-section-head"><span style="color:var(--vcn-accent);">Deployments</span><span class="color-pill pill-vcn">${deps.length} Deployment(s)</span></div>
+                <div class="table-wrap"><table>
+                  <thead><tr><th>Deployment</th><th>Gateway</th><th>Path Prefix</th><th>Endpoint</th><th>State</th></tr></thead>
+                  <tbody>${deps.length ? deps.map(d => `<tr><td>${escapeHtml(d.display_name)}</td><td>${escapeHtml(d.gateway_name)}</td><td><code>${escapeHtml(d.path_prefix)}</code></td><td><code>${escapeHtml(d.endpoint)}</code></td><td>${statePillHtml(d.lifecycle_state)}</td></tr>`).join("") : `<tr><td colspan="5">No deployments found.</td></tr>`}</tbody>
+                </table></div>
+              </div>`;
+          } else if (curTab === "cas") {
+            panelHtml = `
+              <div class="line-section inst-card-agent">
+                <div class="line-section-head"><span style="color:var(--nsg-accent);">Certificate Authorities &amp; TLS</span><span class="color-pill pill-nsg">${cas.length} Gateway(s)</span></div>
+                <div class="table-wrap"><table>
+                  <thead><tr><th>Gateway</th><th>Certificate OCID</th><th>CA Bundles</th></tr></thead>
+                  <tbody>${cas.length ? cas.map(c => `<tr><td>${escapeHtml(c.gateway_name)}</td><td><code>${escapeHtml(c.certificate_id || "-")}</code></td><td>${(c.ca_bundles || []).length ? c.ca_bundles.map(b => escapeHtml(b.certificate_authority_id || b.ca_bundle_id || b.type)).join(", ") : "-"}</td></tr>`).join("") : `<tr><td colspan="3">No certificate authorities attached.</td></tr>`}</tbody>
+                </table></div>
+              </div>`;
+          } else {
+            panelHtml = `
+              <div class="line-section inst-card-compute">
+                <div class="line-section-head"><span style="color:var(--rt-accent);">OCI API Gateway Monitoring (Last 15m)</span></div>
+                <div class="line-kv-list">
+                  <div class="line-kv-row"><span class="line-kv-label">HTTP Requests</span><span class="line-kv-val">${mon.http_requests ?? "N/A"}</span></div>
+                  <div class="line-kv-row"><span class="line-kv-label">HTTP Responses</span><span class="line-kv-val">${mon.http_responses ?? "N/A"}</span></div>
+                  <div class="line-kv-row"><span class="line-kv-label">Latency (ms)</span><span class="line-kv-val">${mon.latency_ms ?? "N/A"}</span></div>
+                  <div class="line-kv-row"><span class="line-kv-label">Internal Errors</span><span class="line-kv-val">${mon.internal_errors ?? "N/A"}</span></div>
+                </div>
+              </div>`;
+          }
+          return `
+            <div class="vcn-group-card inst-flat-card ${isOpen ? "expanded" : ""}">
+              <button type="button" class="vcn-group-header" onclick="if(window._ccApiExp.has('${escapeAttr(api.id)}'))window._ccApiExp.delete('${escapeAttr(api.id)}');else window._ccApiExp.add('${escapeAttr(api.id)}');renderCcBodyOnly(false);">
+                <div class="vcn-group-left">
+                  ${chevronSvg()}
+                  <span style="color:var(--text-primary);font-weight:400;font-size:14.5px;">${escapeHtml(api.display_name)}</span>
+                  <span class="color-pill pill-vcn">${escapeHtml(api.specification_type || "OpenAPI")}</span>
+                </div>
+                <div class="vcn-group-right">
+                  <span class="color-pill pill-subnet">${deps.length} Deployment(s)</span>
+                  <span class="color-pill pill-comp">Compartment: ${escapeHtml(api.compartment_name)}</span>
+                  <span class="color-pill pill-neutral">${escapeHtml(api.region)}</span>
+                  ${statePillHtml(api.lifecycle_state)}
+                </div>
+              </button>
+              <div class="vcn-group-body">
+                <div class="inner-tabs">
+                  <button type="button" class="inner-tab ${curTab === "details" ? "active" : ""}" onclick="event.stopPropagation();window._ccApiInnerTab['${escapeAttr(api.id)}']='details';renderCcBodyOnly(false);">Details</button>
+                  <button type="button" class="inner-tab ${curTab === "deployments" ? "active" : ""}" onclick="event.stopPropagation();window._ccApiInnerTab['${escapeAttr(api.id)}']='deployments';renderCcBodyOnly(false);">Deployments <span class="tab-count">${deps.length}</span></button>
+                  <button type="button" class="inner-tab ${curTab === "cas" ? "active" : ""}" onclick="event.stopPropagation();window._ccApiInnerTab['${escapeAttr(api.id)}']='cas';renderCcBodyOnly(false);">Certificate authorities</button>
+                  <button type="button" class="inner-tab ${curTab === "monitoring" ? "active" : ""}" onclick="event.stopPropagation();window._ccApiInnerTab['${escapeAttr(api.id)}']='monitoring';renderCcBodyOnly(false);">Monitoring</button>
+                </div>
+                ${panelHtml}
+              </div>
+            </div>`;
+        }).join("")}</div>`;
+        return;
+      }
+
+      if (activeCcTab === "gateways") {
+        const gwItems = (ccData.api_gateways || []).filter(g => {
+          if (ccTenancyFilter !== "ALL" && g.tenancy_id && g.tenancy_id !== ccTenancyFilter) return false;
+          if (ccRegionFilter !== "ALL" && g.region !== ccRegionFilter) return false;
+          if (ccCompartmentFilter !== "ALL" && g.compartment_name !== ccCompartmentFilter) return false;
+          if (ccStateFilter !== "ALL" && g.lifecycle_state !== ccStateFilter) return false;
+          const q = ccSearchFilter.trim().toLowerCase();
+          return !q || `${g.display_name} ${g.hostname} ${(g.ip_addresses || []).join(" ")} ${g.subnet_name} ${g.endpoint_type}`.toLowerCase().includes(q);
+        });
+        if (!gwItems.length) {
+          target.innerHTML = `<div class="empty-state ${animClass}" style="padding:20px;">No OCI API Gateways found in your synced tenancy. Create an API Gateway in OCI and click Sync Now.</div>`;
+          return;
+        }
+        window._ccGwExp = window._ccGwExp || new Set();
+        target.innerHTML = `<div class="${animClass} vcn-group-list">${gwItems.map(gw => {
+          const isOpen = window._ccGwExp.has(gw.id);
+          const deps = gw.deployments || [];
+          const m = gw.metrics || {};
+          return `
+            <div class="vcn-group-card inst-flat-card ${isOpen ? "expanded" : ""}">
+              <button type="button" class="vcn-group-header" onclick="if(window._ccGwExp.has('${escapeAttr(gw.id)}'))window._ccGwExp.delete('${escapeAttr(gw.id)}');else window._ccGwExp.add('${escapeAttr(gw.id)}');renderCcBodyOnly(false);">
+                <div class="vcn-group-left">
+                  ${chevronSvg()}
+                  <span style="color:var(--text-primary);font-weight:400;font-size:14.5px;">${escapeHtml(gw.display_name)}</span>
+                  <span class="color-pill ${gw.endpoint_type === "PUBLIC" ? "pill-gw" : "pill-subnet"}">${escapeHtml(gw.endpoint_type)}</span>
+                  <span class="color-pill pill-neutral">${escapeHtml((gw.ip_addresses || []).join(", ") || gw.hostname || "-")}</span>
+                </div>
+                <div class="vcn-group-right">
+                  <span class="color-pill pill-vcn">${deps.length} Deployment(s)</span>
+                  <span class="color-pill pill-subnet">Subnet: ${escapeHtml(gw.subnet_name || "-")}</span>
+                  <span class="color-pill pill-comp">Compartment: ${escapeHtml(gw.compartment_name)}</span>
+                  ${statePillHtml(gw.lifecycle_state)}
+                </div>
+              </button>
+              <div class="vcn-group-body">
+                <div class="inst-detail-grid">
+                  <div class="line-section inst-card-net">
+                    <div class="line-section-head"><span style="color:var(--vcn-accent);">Gateway Endpoints &amp; Security</span></div>
+                    <div class="line-kv-list">
+                      <div class="line-kv-row"><span class="line-kv-label">Hostname</span><span class="line-kv-val"><code>${escapeHtml(gw.hostname || "-")}</code></span></div>
+                      <div class="line-kv-row"><span class="line-kv-label">IP Address(es)</span><span class="line-kv-val"><code>${escapeHtml((gw.ip_addresses || []).join(", ") || "-")}</code></span></div>
+                      <div class="line-kv-row"><span class="line-kv-label">Subnet / NSGs</span><span class="line-kv-val">${escapeHtml(gw.subnet_name || "-")} / ${escapeHtml((gw.nsg_names || []).join(", ") || "None")}</span></div>
+                      <div class="line-kv-row"><span class="line-kv-label">Certificate OCID</span><span class="line-kv-val"><code>${escapeHtml(gw.certificate_id || "Oracle Managed")}</code></span></div>
+                    </div>
+                  </div>
+                  <div class="line-section inst-card-compute">
+                    <div class="line-section-head"><span style="color:var(--rt-accent);">Live Gateway Metrics (15m)</span></div>
+                    <div class="line-kv-list">
+                      <div class="line-kv-row"><span class="line-kv-label">HTTP Requests</span><span class="line-kv-val">${m.http_requests ?? "N/A"}</span></div>
+                      <div class="line-kv-row"><span class="line-kv-label">HTTP Responses</span><span class="line-kv-val">${m.http_responses ?? "N/A"}</span></div>
+                      <div class="line-kv-row"><span class="line-kv-label">Avg Latency (ms)</span><span class="line-kv-val">${m.latency_ms ?? "N/A"}</span></div>
+                      <div class="line-kv-row"><span class="line-kv-label">Internal Errors</span><span class="line-kv-val">${m.internal_errors ?? "N/A"}</span></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>`;
+        }).join("")}</div>`;
         return;
       }
 
@@ -12207,6 +12993,70 @@
         showFwToast(`${fwVendorLabel(vendorKey).name} ${fwVendorEnabled[vendorKey] ? "Enabled" : "Disabled"}`);
       } catch (e) {}
       if (currentPage === "Firewalls") renderFwTabBody(false);
+    }
+
+    window.fwMetricsWindowById = window.fwMetricsWindowById || {};
+    window.fwMetricsCustomById = window.fwMetricsCustomById || {};
+    window.fwMetricsCacheById = window.fwMetricsCacheById || {};
+    window._fwMetricsPending = window._fwMetricsPending || new Set();
+    window.fetchFwMetricsHistory = async function(fwId, sec = 86400, customRange = null) {
+      const isCust = sec === "custom" && customRange && customRange.start_ts && customRange.end_ts;
+      const ck = isCust ? `${fwId}:custom:${customRange.start_ts}:${customRange.end_ts}` : `${fwId}:${sec}`;
+      if (window._fwMetricsPending.has(ck)) return;
+      window._fwMetricsPending.add(ck);
+      try {
+        const qs = isCust
+          ? `start_ts=${customRange.start_ts}&end_ts=${customRange.end_ts}`
+          : `window_seconds=${sec}`;
+        const res = await fetch(`${API_BASE}/firewalls/${encodeURIComponent(fwId)}/metrics?${qs}&_ts=${Date.now()}`, { cache: "no-store" });
+        if (res.ok) {
+          window.fwMetricsCacheById[ck] = await res.json();
+          if (currentPage === "Firewalls") renderFwTabBody(false);
+        }
+      } catch (e) {} finally {
+        window._fwMetricsPending.delete(ck);
+      }
+    };
+    function setFwMetricsWindow(fwId, sec) {
+      window.fwMetricsWindowById[fwId] = sec;
+      if (sec === "custom") {
+        if (!window.fwMetricsCustomById[fwId]) {
+          const nowIst = new Date(Date.now() + 5.5 * 3600000);
+          const pad = n => String(n).padStart(2, "0");
+          const fmt = d => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+          const prev = new Date(nowIst.getTime() - 24 * 3600000);
+          const sStr = fmt(prev), eStr = fmt(nowIst);
+          window.fwMetricsCustomById[fwId] = {
+            start_ist: sStr,
+            end_ist: eStr,
+            start_ts: Math.floor(Date.now() / 1000) - 86400,
+            end_ts: Math.floor(Date.now() / 1000),
+          };
+        }
+        const cr = window.fwMetricsCustomById[fwId];
+        window.fetchFwMetricsHistory(fwId, "custom", cr);
+      } else {
+        delete window.fwMetricsCacheById[`${fwId}:${sec}`];
+        window.fetchFwMetricsHistory(fwId, sec);
+      }
+      renderFwTabBody(false);
+    }
+    function applyFwCustomMetricsRange(fwId) {
+      const cr = window.fwMetricsCustomById[fwId] || {};
+      if (!cr.start_ist || !cr.end_ist) return;
+      const toUtcSec = s => Math.floor((new Date(s.replace(" ", "T") + ":00Z").getTime() - 5.5 * 3600000) / 1000);
+      const sts = toUtcSec(cr.start_ist);
+      const ets = toUtcSec(cr.end_ist);
+      if (!sts || !ets || ets <= sts) {
+        showFwToast("End date/time must be after Start date/time");
+        return;
+      }
+      cr.start_ts = sts;
+      cr.end_ts = ets;
+      window.fwMetricsCustomById[fwId] = cr;
+      delete window.fwMetricsCacheById[`${fwId}:custom:${sts}:${ets}`];
+      window.fetchFwMetricsHistory(fwId, "custom", cr);
+      renderFwTabBody(false);
     }
 
     async function fetchFirewallsFleet(shouldRender = true) {
@@ -13126,14 +13976,52 @@
               })()}
             </div>
           `;
-          const chartsHtml = `
-            <div class="fw-chart-grid">
-              ${renderFwSparkChartSvg("CPU Utilization Trend", "Real-Time Appliance Telemetry", fw.cpu_time_series, fw.cpu_history, cpu, "%", "#0ea5e9")}
-              ${renderFwSparkChartSvg("Memory Usage Trend", "RAM Allocation History", fw.mem_time_series, fw.mem_history, mem, "%", "#8b5cf6")}
-              ${renderFwSparkChartSvg("Active Sessions Trend", "Concurrent Flow Count", fw.session_time_series || fw.sessions_time_series, fw.session_history || fw.sessions_history, sess, "", "#16a34a")}
+          const fwWinSec = (window.fwMetricsWindowById && window.fwMetricsWindowById[fw.id]) || 86400;
+          const fwCr = (window.fwMetricsCustomById && window.fwMetricsCustomById[fw.id]) || {};
+          const fwCk = fwWinSec === "custom" ? `${fw.id}:custom:${fwCr.start_ts || 0}:${fwCr.end_ts || 0}` : `${fw.id}:${fwWinSec}`;
+          const fwHistData = window.fwMetricsCacheById && window.fwMetricsCacheById[fwCk];
+          if (!fwHistData && typeof window.fetchFwMetricsHistory === "function") {
+            window.fetchFwMetricsHistory(fw.id, fwWinSec, fwCr);
+          }
+          const histPts = (fwHistData && fwHistData.points) || [];
+          const cpuSeries = histPts.length ? histPts.map(p => ({ ts: p.ts, val: p.cpu })) : fw.cpu_time_series;
+          const memSeries = histPts.length ? histPts.map(p => ({ ts: p.ts, val: p.memory })) : fw.mem_time_series;
+          const sessSeries = histPts.length ? histPts.map(p => ({ ts: p.ts, val: p.sessions })) : (fw.session_time_series || fw.sessions_time_series);
+          const winLabelMap = { 3600: "1 Hour", 21600: "6 Hours", 86400: "24 Hours", 604800: "7 Days", 2592000: "30 Days", custom: "Custom Range" };
+          const durBarHtml = `
+            <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+                <span style="font-size:13.5px;color:var(--text-muted);">Metrics History Window (Local Firewall DB · 30d Retention · ${histPts.length} sample(s))</span>
+                <div class="snmp-win-bar">
+                  ${[
+                    [3600, "1h"],
+                    [21600, "6h"],
+                    [86400, "24h"],
+                    [604800, "7d"],
+                    [2592000, "30d"],
+                    ["custom", "Custom"]
+                  ].map(([sec, lbl]) => `<button type="button" class="snmp-win-btn ${fwWinSec === sec ? "active" : ""}" onclick="setFwMetricsWindow('${escapeAttr(fw.id)}',${typeof sec === "string" ? `'${sec}'` : sec})">${lbl}</button>`).join("")}
+                </div>
+              </div>
+              ${fwWinSec === "custom" ? `
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px;border-radius:10px;background:var(--bg-subtle);border:1px solid var(--border-color);">
+                  <span style="font-size:12.5px;color:var(--text-muted);">Start (IST):</span>
+                  <input type="datetime-local" class="fw-input" style="width:auto;" value="${escapeAttr(fwCr.start_ist || "")}" onchange="window.fwMetricsCustomById['${escapeAttr(fw.id)}']=window.fwMetricsCustomById['${escapeAttr(fw.id)}']||{}; window.fwMetricsCustomById['${escapeAttr(fw.id)}'].start_ist=this.value;" />
+                  <span style="font-size:12.5px;color:var(--text-muted);">End (IST):</span>
+                  <input type="datetime-local" class="fw-input" style="width:auto;" value="${escapeAttr(fwCr.end_ist || "")}" onchange="window.fwMetricsCustomById['${escapeAttr(fw.id)}']=window.fwMetricsCustomById['${escapeAttr(fw.id)}']||{}; window.fwMetricsCustomById['${escapeAttr(fw.id)}'].end_ist=this.value;" />
+                  <button type="button" class="btn-primary" style="padding:5px 12px;font-size:12.5px;" onclick="applyFwCustomMetricsRange('${escapeAttr(fw.id)}')">Apply Range</button>
+                </div>
+              ` : ""}
             </div>
           `;
-          subContent = gaugesHtml + chartsHtml;
+          const chartsHtml = `
+            <div class="fw-chart-grid">
+              ${renderFwSparkChartSvg("CPU Utilization Trend", `Firewall Poll History (${winLabelMap[fwWinSec] || "24 Hours"} Saved)`, cpuSeries, fw.cpu_history, cpu, "%", "#0ea5e9", { inlineSub: true })}
+              ${renderFwSparkChartSvg("Memory Usage Trend", `Physical RAM History (${winLabelMap[fwWinSec] || "24 Hours"} Saved)`, memSeries, fw.mem_history, mem, "%", "#8b5cf6", { inlineSub: true })}
+              ${renderFwSparkChartSvg("Active Sessions Trend", `Concurrent Sessions (${winLabelMap[fwWinSec] || "24 Hours"} Saved)`, sessSeries, fw.session_history || fw.sessions_history, sess, "", "#16a34a", { inlineSub: true })}
+            </div>
+          `;
+          subContent = gaugesHtml + durBarHtml + chartsHtml;
         } else if (activeSub === "quarantine") {
           const qlist = fw.quarantined_ips || [];
           const qRows = qlist.length === 0
@@ -16033,7 +16921,7 @@
     updateTopbarUserBadge();
     if (typeof updateCloudProviderChrome === "function") updateCloudProviderChrome();
     renderPage(false);
-    Promise.allSettled([fetchAuthSession(), fetchUsersList(false), fetchSnmpData(false), fetchTenancies(false), fetchNetworkData(false), fetchComputeData(false), fetchStorageData(false), fetchLbData(false), fetchCcData(false), fetchAwsAccounts(false), fetchAwsVpcData(false), fetchAwsComputeData(false), fetchAwsStorageData(false), fetchAwsLbData(false), fetchAwsDbData(false), fetchAwsCcData(false), fetchFirewallsFleet(false), fetchNotificationsConfig(false)]).then(() => {
+    Promise.allSettled([fetchAuthSession(), fetchUsersList(false), fetchSnmpData(false), fetchTenancies(false), fetchNetworkData(false), fetchComputeData(false), fetchStorageData(false), fetchLbData(false), fetchCcData(false), fetchOciDbData(false), fetchAwsAccounts(false), fetchAwsVpcData(false), fetchAwsComputeData(false), fetchAwsStorageData(false), fetchAwsLbData(false), fetchAwsDbData(false), fetchAwsCcData(false), fetchFirewallsFleet(false), fetchNotificationsConfig(false)]).then(() => {
       updateTopbarUserBadge();
       if (typeof updateCloudProviderChrome === "function") updateCloudProviderChrome();
       renderPage(false);
@@ -16042,7 +16930,7 @@
     // Background local-cache refresh every 60s (reads compute_cache.json / aws_compute_cache.json; never triggers Cloud API directly from browser)
     setInterval(() => {
       if (currentPage === "Dashboard") {
-        Promise.allSettled([fetchSnmpData(false), fetchNetworkData(false), fetchComputeData(false), fetchStorageData(false), fetchLbData(false), fetchCcData(false), fetchAwsVpcData(false), fetchAwsComputeData(false), fetchAwsStorageData(false), fetchAwsLbData(false), fetchAwsDbData(false), fetchAwsCcData(false), fetchFirewallsFleet(false)]).then(() => {
+        Promise.allSettled([fetchSnmpData(false), fetchNetworkData(false), fetchComputeData(false), fetchStorageData(false), fetchLbData(false), fetchCcData(false), fetchOciDbData(false), fetchAwsVpcData(false), fetchAwsComputeData(false), fetchAwsStorageData(false), fetchAwsLbData(false), fetchAwsDbData(false), fetchAwsCcData(false), fetchFirewallsFleet(false)]).then(() => {
           if (currentPage === "Dashboard") renderPage(false);
         });
       } else if (currentPage === "Instances") {

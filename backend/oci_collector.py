@@ -2783,6 +2783,8 @@ def sync_tenancy_connectivity(tenancy: dict) -> Dict[str, Any]:
     ipsec_connections: List[dict] = []
     cpes_list: List[dict] = []
     drgs_list: List[dict] = []
+    api_gateways_list: List[dict] = []
+    apis_list: List[dict] = []
 
     t_id = tenancy["id"]
     t_name = tenancy["tenancy_name"]
@@ -3265,10 +3267,176 @@ def sync_tenancy_connectivity(tenancy: dict) -> Dict[str, Any]:
         if "attachments" not in d_item or not d_item["attachments"]:
             d_item["attachments"] = drg_att_by_drg.get(d_item["id"], [])
 
+    # Collect OCI API Gateways, Deployments, APIs & Monitoring Metrics per region/compartment
+    for region in regions:
+        reg_config = build_oci_config(tenancy, region_override=region)
+        try:
+            gw_client = oci.apigateway.GatewayClient(reg_config)
+            api_client = oci.apigateway.ApiGatewayClient(reg_config)
+            dep_client = oci.apigateway.DeploymentClient(reg_config)
+            vnet_apigw = oci.core.VirtualNetworkClient(reg_config)
+            mon_apigw = oci.monitoring.MonitoringClient(reg_config)
+        except Exception:
+            continue
+
+        sub_name_map: Dict[str, str] = {}
+        nsg_name_map: Dict[str, str] = {}
+        for comp_id in compartments:
+            try:
+                for s in _safe_list_all(vnet_apigw.list_subnets, compartment_id=comp_id):
+                    sub_name_map[s.id] = s.display_name or s.id
+            except Exception:
+                pass
+            try:
+                for n in _safe_list_all(vnet_apigw.list_network_security_groups, compartment_id=comp_id):
+                    nsg_name_map[n.id] = n.display_name or n.id
+            except Exception:
+                pass
+
+        for comp_id, comp_name in compartments.items():
+            comp_gws = []
+            try:
+                comp_gws = _safe_list_all(gw_client.list_gateways, compartment_id=comp_id)
+            except Exception:
+                comp_gws = []
+
+            comp_deps = []
+            try:
+                comp_deps = _safe_list_all(dep_client.list_deployments, compartment_id=comp_id)
+            except Exception:
+                comp_deps = []
+
+            gw_by_id: Dict[str, dict] = {}
+            deps_by_gw: Dict[str, List[dict]] = {}
+            for dep in comp_deps:
+                gid = getattr(dep, "gateway_id", "") or ""
+                dep_item = {
+                    "id": dep.id,
+                    "display_name": getattr(dep, "display_name", "") or "-",
+                    "path_prefix": getattr(dep, "path_prefix", "") or "/",
+                    "endpoint": getattr(dep, "endpoint", "") or "-",
+                    "gateway_id": gid,
+                    "lifecycle_state": getattr(dep, "lifecycle_state", "") or "-",
+                    "time_created": _serialize_dt(getattr(dep, "time_created", None)),
+                }
+                deps_by_gw.setdefault(gid, []).append(dep_item)
+
+            for gw in comp_gws:
+                ca_list = []
+                for ca in (getattr(gw, "ca_bundles", None) or []):
+                    ca_list.append({
+                        "type": getattr(ca, "type", "") or "CA_BUNDLE",
+                        "ca_bundle_id": getattr(ca, "ca_bundle_id", "") or "",
+                        "certificate_authority_id": getattr(ca, "certificate_authority_id", "") or "",
+                    })
+                ips = [getattr(ip, "ip_address", "") for ip in (getattr(gw, "ip_addresses", None) or []) if getattr(ip, "ip_address", None)]
+                sub_id = getattr(gw, "subnet_id", "") or ""
+                nsg_ids = list(getattr(gw, "network_security_group_ids", None) or [])
+
+                # Live OCI Monitoring metrics for API Gateway
+                gw_metrics = {"http_requests": None, "http_responses": None, "latency_ms": None, "internal_errors": None}
+                for mname, mkey in [("HttpRequests", "http_requests"), ("HttpResponses", "http_responses"), ("Latency", "latency_ms"), ("InternalErrors", "internal_errors")]:
+                    try:
+                        end_dt = datetime.now(timezone.utc)
+                        start_dt = end_dt - timedelta(minutes=15)
+                        det = oci.monitoring.models.SummarizeMetricsDataDetails(
+                            namespace="oci_apigateway",
+                            query=f'{mname}[5m]{{resourceId = "{gw.id}"}}.sum()' if "Latency" not in mname else f'{mname}[5m]{{resourceId = "{gw.id}"}}.mean()',
+                            start_time=start_dt,
+                            end_time=end_dt,
+                            resolution="5m",
+                        )
+                        mresp = mon_apigw.summarize_metrics_data(compartment_id=comp_id, summarize_metrics_data_details=det)
+                        for mi in (mresp.data or []):
+                            pts = getattr(mi, "aggregated_datapoints", None) or []
+                            if pts and getattr(pts[-1], "value", None) is not None:
+                                gw_metrics[mkey] = round(float(pts[-1].value), 2)
+                    except Exception:
+                        pass
+
+                gw_obj = {
+                    "id": gw.id,
+                    "display_name": getattr(gw, "display_name", "") or "-",
+                    "endpoint_type": getattr(gw, "endpoint_type", "") or "PUBLIC",
+                    "hostname": getattr(gw, "hostname", "") or "-",
+                    "ip_addresses": ips,
+                    "subnet_id": sub_id,
+                    "subnet_name": sub_name_map.get(sub_id, sub_id or "-"),
+                    "nsg_names": [nsg_name_map.get(nid, nid) for nid in nsg_ids],
+                    "certificate_id": getattr(gw, "certificate_id", "") or "",
+                    "ca_bundles": ca_list,
+                    "deployments": deps_by_gw.get(gw.id, []),
+                    "deployments_count": len(deps_by_gw.get(gw.id, [])),
+                    "metrics": gw_metrics,
+                    "lifecycle_state": getattr(gw, "lifecycle_state", "") or "-",
+                    "time_created": _serialize_dt(getattr(gw, "time_created", None)),
+                    "compartment_id": comp_id,
+                    "compartment_name": comp_name,
+                    "region": region,
+                    "tenancy_id": t_id,
+                    "tenancy_name": t_name,
+                }
+                gw_by_id[gw.id] = gw_obj
+                api_gateways_list.append(gw_obj)
+
+            comp_apis = []
+            try:
+                comp_apis = _safe_list_all(api_client.list_apis, compartment_id=comp_id)
+            except Exception:
+                comp_apis = []
+
+            for api in comp_apis:
+                # Match deployments & CAs in the same compartment/gateway
+                api_deps = []
+                for dep in comp_deps:
+                    gobj = gw_by_id.get(getattr(dep, "gateway_id", "") or "", {})
+                    api_deps.append({
+                        "id": dep.id,
+                        "display_name": getattr(dep, "display_name", "") or "-",
+                        "path_prefix": getattr(dep, "path_prefix", "") or "/",
+                        "endpoint": getattr(dep, "endpoint", "") or "-",
+                        "gateway_name": gobj.get("display_name") or getattr(dep, "gateway_id", "-"),
+                        "lifecycle_state": getattr(dep, "lifecycle_state", "") or "-",
+                        "time_created": _serialize_dt(getattr(dep, "time_created", None)),
+                    })
+                ca_entries = []
+                for gobj in gw_by_id.values():
+                    if gobj.get("certificate_id") or gobj.get("ca_bundles"):
+                        ca_entries.append({
+                            "gateway_name": gobj["display_name"],
+                            "certificate_id": gobj.get("certificate_id") or "",
+                            "ca_bundles": gobj.get("ca_bundles") or [],
+                        })
+                # Aggregate monitoring across compartment gateways
+                agg_mon = {"http_requests": None, "http_responses": None, "latency_ms": None, "internal_errors": None}
+                for gobj in gw_by_id.values():
+                    gm = gobj.get("metrics") or {}
+                    for k in agg_mon:
+                        if gm.get(k) is not None:
+                            agg_mon[k] = round((agg_mon[k] or 0) + gm[k], 2)
+
+                apis_list.append({
+                    "id": api.id,
+                    "display_name": getattr(api, "display_name", "") or "-",
+                    "specification_type": getattr(api, "specification_type", "") or "OpenAPI",
+                    "lifecycle_state": getattr(api, "lifecycle_state", "") or "-",
+                    "time_created": _serialize_dt(getattr(api, "time_created", None)),
+                    "deployments": api_deps,
+                    "certificate_authorities": ca_entries,
+                    "monitoring": agg_mon,
+                    "compartment_id": comp_id,
+                    "compartment_name": comp_name,
+                    "region": region,
+                    "tenancy_id": t_id,
+                    "tenancy_name": t_name,
+                })
+
     return {
         "regions": regions,
         "compartments_count": len(compartments),
         "ipsec_connections": _dedupe_by_id(ipsec_connections),
         "cpes": _dedupe_by_id(cpes_list),
         "drgs": _dedupe_by_id(drgs_list),
+        "api_gateways": _dedupe_by_id(api_gateways_list),
+        "apis": _dedupe_by_id(apis_list),
     }

@@ -1598,9 +1598,19 @@ function renderAwsNetworking(container, stageClass) {
   renderAwsNetworkingControlsAndBody(false);
 }
 
+function _awsMatchesAccount(item, acctFilter) {
+  if (!acctFilter || acctFilter === "ALL") return true;
+  if (item.account_db_id === acctFilter || item.account_id === acctFilter) return true;
+  const matchedAcct = (typeof awsAccounts !== "undefined" ? awsAccounts : []).find(a => a.id === acctFilter || a.account_id === acctFilter);
+  if (matchedAcct) {
+    return item.account_db_id === matchedAcct.id || item.account_id === matchedAcct.account_id;
+  }
+  return false;
+}
+
 function getAwsScopedVpcs() {
   return (awsVpcData.vpcs || []).filter(v => {
-    if (awsAccountFilter !== "ALL" && v.account_db_id !== awsAccountFilter) return false;
+    if (!_awsMatchesAccount(v, awsAccountFilter)) return false;
     if (awsRegionFilter !== "ALL" && v.region !== awsRegionFilter) return false;
     return true;
   });
@@ -1609,7 +1619,7 @@ function getAwsScopedVpcs() {
 function filterAwsResourceList(items, extraFn) {
   const q = awsSearchFilter.trim().toLowerCase();
   return (items || []).filter(item => {
-    if (awsAccountFilter !== "ALL" && item.account_db_id !== awsAccountFilter) return false;
+    if (!_awsMatchesAccount(item, awsAccountFilter)) return false;
     if (awsRegionFilter !== "ALL" && item.region !== awsRegionFilter) return false;
     if (awsVpcFilter !== "ALL" && item.vpc_id !== awsVpcFilter && item.id !== awsVpcFilter) return false;
     if (!q) return true;
@@ -2427,9 +2437,10 @@ function awsFmtBytes(b) {
 function awsStatePill(state) {
   const s = String(state || "-");
   const lower = s.toLowerCase();
-  const isGood = ["running", "available", "active", "ok", "inservice", "enabled"].includes(lower);
-  const isWarn = ["pending", "stopping", "initializing", "insufficient-data"].includes(lower);
-  const cls = isGood ? "status-enabled" : (isWarn ? "status-warning" : "status-disabled");
+  const isGood = ["running", "available", "active", "ok", "inservice", "enabled", "up", "attached", "associated", "healthy", "issued"].includes(lower);
+  const isWarn = ["pending", "stopping", "initializing", "insufficient-data", "modifying", "creating", "backing-up", "rebooting", "starting", "restarting"].includes(lower);
+  const isBad = ["down", "stopped", "terminated", "deleting", "deleted", "failed", "error", "unhealthy", "detached", "disassociated", "disabled"].includes(lower);
+  const cls = isGood ? "status-enabled" : (isWarn ? "status-warning" : (isBad ? "status-error" : "status-disabled"));
   return `<span class="status-pill ${cls}">${escapeHtml(s)}</span>`;
 }
 
@@ -2602,7 +2613,7 @@ function renderAwsComputeControlsAndBody(animateBody) {
       toolbarEl.innerHTML = "";
     } else {
       const scopedInsts = (awsComputeData.instances || []).filter(x => {
-        if (awsCompAccountFilter !== "ALL" && x.account_db_id !== awsCompAccountFilter) return false;
+        if (!_awsMatchesAccount(x, awsCompAccountFilter)) return false;
         if (awsCompRegionFilter !== "ALL" && x.region !== awsCompRegionFilter) return false;
         return true;
       });
@@ -2642,7 +2653,7 @@ function renderAwsComputeControlsAndBody(animateBody) {
 function filterAwsComputeList(items, extraFn) {
   const q = awsCompSearchFilter.trim().toLowerCase();
   return (items || []).filter(item => {
-    if (awsCompAccountFilter !== "ALL" && item.account_db_id !== awsCompAccountFilter) return false;
+    if (!_awsMatchesAccount(item, awsCompAccountFilter)) return false;
     if (awsCompRegionFilter !== "ALL" && item.region !== awsCompRegionFilter) return false;
     if (activeAwsCompTab === "instances" && awsCompVpcFilter !== "ALL" && item.vpc_id !== awsCompVpcFilter) return false;
     if (activeAwsCompTab === "instances" && awsCompStateFilter !== "ALL" && item.state !== awsCompStateFilter) return false;
@@ -3458,10 +3469,10 @@ function buildAwsAcctAndRegionOptions(items) {
 function filterAwsScopedItems(items, acctFilter, regFilter, query, extraFn) {
   const q = (query || "").trim().toLowerCase();
   return (items || []).filter(item => {
-    if (acctFilter !== "ALL" && item.account_db_id !== acctFilter) return false;
+    if (!_awsMatchesAccount(item, acctFilter)) return false;
     if (regFilter !== "ALL" && item.region !== regFilter) return false;
     if (!q) return true;
-    const base = `${item.display_name || ""} ${item.id || ""} ${item.region || ""} ${item.account_label || ""} ${extraFn ? extraFn(item) : ""}`.toLowerCase();
+    const base = `${item.display_name || ""} ${item.id || ""} ${item.region || ""} ${item.account_label || ""} ${item.account_id || ""} ${extraFn ? extraFn(item) : ""}`.toLowerCase();
     return base.includes(q);
   });
 }
@@ -4722,12 +4733,20 @@ function renderAwsConnectivityModule(container, stageClass) {
     awsCcData.tgw_multicast_domains || [],
     awsCcData.tgw_metering_policies || []
   );
+  const acctMap = new Map();
+  (typeof awsAccounts !== "undefined" ? awsAccounts : []).forEach(a => {
+    const aid = a.account_id || a.id;
+    const lbl = a.account_label || a.account_name || a.label || "";
+    if (aid) acctMap.set(aid, lbl ? `${lbl} (${aid})` : `AWS-${aid}`);
+  });
+  allItems.forEach(x => {
+    if (x.account_id && !acctMap.has(x.account_id)) {
+      acctMap.set(x.account_id, x.account_label ? `${x.account_label} (${x.account_id})` : `AWS-${x.account_id}`);
+    }
+  });
   const acctOptions = [
     { value: "ALL", label: "All Accounts", color: "#ff9900" },
-    ...Array.from(new Set(allItems.map(x => `${x.account_id}::${x.account_label || x.account_id}`))).sort().map(o => {
-      const [id, lbl] = o.split("::");
-      return { value: id, label: lbl === id ? `AWS-${id}` : `${lbl} (${id})`, color: "#ff9900" };
-    })
+    ...Array.from(acctMap.entries()).sort((a, b) => a[1].localeCompare(b[1])).map(([id, label]) => ({ value: id, label, color: "#ff9900" }))
   ];
   const regOptions = [
     { value: "ALL", label: "All Regions", color: "#0ea5e9" },
@@ -4960,11 +4979,18 @@ function renderAwsConnectivityModule(container, stageClass) {
       ${si.last_error ? `<div class="alert-error">${escapeHtml(si.last_error)}</div>` : ""}
 
       <div class="fw-kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));">
-        <div class="fw-kpi-card"><div><div class="lb-kpi-label">Site-to-Site VPNs</div><div class="lb-kpi-value">${sum.vpn_connections ?? vpns.length}</div></div><span class="color-pill pill-vcn">${sum.vpn_tunnels_up ?? 0}/${sum.vpn_tunnels_total ?? 0} Tunnels UP</span></div>
-        <div class="fw-kpi-card"><div><div class="lb-kpi-label">CGWs &amp; VGWs</div><div class="lb-kpi-value">${(sum.customer_gateways ?? 0) + (sum.vpn_gateways ?? 0)}</div></div><span class="color-pill pill-subnet">VPN Gateways</span></div>
-        <div class="fw-kpi-card"><div><div class="lb-kpi-label">Client VPN</div><div class="lb-kpi-value">${sum.client_vpn_endpoints ?? cvpns.length}</div></div><span class="color-pill pill-rt">Endpoints</span></div>
-        <div class="fw-kpi-card"><div><div class="lb-kpi-label">Transit Gateways</div><div class="lb-kpi-value">${sum.transit_gateways ?? tgws.length}</div></div><span class="color-pill pill-nsg">${sum.tgw_attachments ?? atts.length} Attachments</span></div>
-        <div class="fw-kpi-card"><div><div class="lb-kpi-label">TGW Route Tables</div><div class="lb-kpi-value">${sum.tgw_route_tables ?? rts.length}</div></div><span class="color-pill pill-neutral">Routing</span></div>
+        ${(() => {
+          const tunUp = vpns.reduce((a, v) => a + (Number(v.tunnels_up) || 0), 0);
+          const tunTot = vpns.reduce((a, v) => a + (Number(v.tunnels_total) || 0), 0);
+          const tunCls = tunTot === 0 ? "pill-neutral" : (tunUp === tunTot ? "status-enabled" : (tunUp > 0 ? "status-warning" : "status-error"));
+          return `
+            <div class="fw-kpi-card"><div><div class="lb-kpi-label">Site-to-Site VPNs</div><div class="lb-kpi-value">${vpns.length}</div></div><span class="status-pill ${tunCls}">${tunUp}/${tunTot} Tunnels UP</span></div>
+            <div class="fw-kpi-card"><div><div class="lb-kpi-label">CGWs &amp; VGWs</div><div class="lb-kpi-value">${cgws.length + vgws.length}</div></div><span class="color-pill pill-subnet">VPN Gateways</span></div>
+            <div class="fw-kpi-card"><div><div class="lb-kpi-label">Client VPN</div><div class="lb-kpi-value">${cvpns.length}</div></div><span class="color-pill pill-rt">Endpoints</span></div>
+            <div class="fw-kpi-card"><div><div class="lb-kpi-label">Transit Gateways</div><div class="lb-kpi-value">${tgws.length}</div></div><span class="color-pill pill-nsg">${atts.length} Attachments</span></div>
+            <div class="fw-kpi-card"><div><div class="lb-kpi-label">TGW Route Tables</div><div class="lb-kpi-value">${rts.length}</div></div><span class="color-pill pill-neutral">Routing</span></div>
+          `;
+        })()}
       </div>
 
       <div class="net-tabs">

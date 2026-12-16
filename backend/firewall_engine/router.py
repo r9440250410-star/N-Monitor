@@ -28,6 +28,7 @@ from .alert_db import (
     record_processed_event, save_security_flag, get_active_security_flags,
     clear_security_flags_db, get_security_cutoff, clear_threat_flags_db, get_threat_cutoff
 )
+from .metrics_db import record_firewall_metrics_batch, query_firewall_metrics, backfill_firewall_metrics_from_cache
 from .email_notifier import (
     load_email_config, get_masked_config, save_email_config, send_test_email,
     notify_firewall_unreachable, notify_interface_down, notify_interface_admin_down,
@@ -444,6 +445,10 @@ def load_cached_telemetry() -> Dict[str, Dict[str, Any]]:
                             if r.get("type") == "connection_error":
                                 r["text"] = clean_e
                                 r["title"] = summ
+                try:
+                    backfill_firewall_metrics_from_cache(data)
+                except Exception:
+                    pass
                 return data
         except Exception:
             pass
@@ -455,6 +460,10 @@ def save_cached_telemetry(data: Dict[str, Dict[str, Any]]):
             json.dump(data, f, indent=2)
     except Exception as e:
         print(f"[Cache] Error saving telemetry cache: {e}")
+    try:
+        record_firewall_metrics_batch(data)
+    except Exception:
+        pass
 
 def compute_fleet_summary(results: List[Dict[str, Any]]) -> Dict[str, Any]:
     total_fw = len(results)
@@ -2959,3 +2968,13 @@ async def update_vendors_config(cfg: Dict[str, bool]):
             current[k] = bool(cfg[k])
     save_vendor_config(current)
     return {"status": "ok", "vendors": current}
+
+
+@fw_router.get("/api/firewalls/{fw_id}/metrics")
+async def get_firewall_metrics_history(
+    fw_id: str,
+    window_seconds: int = 86400,
+    start_ts: Optional[int] = None,
+    end_ts: Optional[int] = None,
+):
+    return await asyncio.to_thread(query_firewall_metrics, fw_id, window_seconds, start_ts, end_ts)
