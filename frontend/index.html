@@ -1121,6 +1121,7 @@
     .vcn-group-list {
       display: flex;
       flex-direction: column;
+      gap: 18px;
       gap: 11px;
     }
 
@@ -6993,6 +6994,8 @@
 
     let monExpandedIds = new Set();
 
+    function toggleMonEventExpand(evId) {
+      if (monExpandedIds.has(evId)) monExpandedIds.delete(evId);
     function openMonitoringResourcePage(cat, cloud) {
       const c = String(cat || "").toLowerCase();
       const cl = String(cloud || "").toUpperCase();
@@ -7139,7 +7142,7 @@
               <td colspan="8" style="background:var(--bg-subtle);padding:12px 16px;animation:vcnExpandReveal 0.18s ease;">
                 <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:10px;margin-bottom:8px;font-size:13px;">
                   <div><span style="color:var(--text-muted);">Cloud:</span> <span class="color-pill ${cloudPillCls}">${escapeHtml(cloudLbl)}</span></div>
-                  <div><span style="color:var(--text-muted);">Tenancy / Account:</span> <span style="color:var(--text-primary);">${escapeHtml(tenancyLbl)}</span></div>
+                  <div><span style="color:var(--text-muted);">Tenancy / Account:</span> <span class="color-pill pill-neutral">${escapeHtml(tenancyLbl)}</span></div>
                   <div><span style="color:var(--text-muted);">Resource Name:</span> <span style="color:var(--text-primary);">${escapeHtml(ev.resource_name || "-")}</span></div>
                   <div><span style="color:var(--text-muted);">Resource ID / OCID:</span> <span style="color:var(--text-primary);word-break:break-all;">${escapeHtml(ev.resource_id || "-")}</span></div>
                   <div><span style="color:var(--text-muted);">Environment:</span> <span class="color-pill pill-neutral">${escapeHtml(ev.environment || "Production")}</span></div>
@@ -11095,6 +11098,7 @@
       const q = lbSearchFilter.trim().toLowerCase();
       return (items || []).filter(item => {
         if (lbTenancyFilter !== "ALL" && item.tenancy_id !== lbTenancyFilter) return false;
+... [truncated for diff preview]
         if (lbRegionFilter !== "ALL" && item.region !== lbRegionFilter) return false;
         if (lbCompartmentFilter !== "ALL" && item.compartment_name !== lbCompartmentFilter) return false;
         if (lbNameFilter !== "ALL" && item.display_name !== lbNameFilter) return false;
