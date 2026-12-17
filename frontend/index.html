@@ -4132,6 +4132,7 @@
     let instInnerTab = {};
     let expandedStorageSections = new Set();
     let expandedStorageItems = new Set();
+    let bucketInnerTab = {};
     let expandedLbItems = new Set();
     let expandedIpsecItems = new Set();
     let expandedIpsecTunnels = new Set();
@@ -10571,6 +10572,197 @@
       renderStorageBodyOnly(false);
     }
 
+    function setBucketInnerTab(bucketId, tabKey) {
+      bucketInnerTab[bucketId] = tabKey;
+      const b = (storageData.buckets || []).find(x => x.id === bucketId);
+      const bodyEl = Array.from(document.querySelectorAll("[data-bucket-body]")).find(el => el.getAttribute("data-bucket-body") === bucketId);
+      if (b && bodyEl) {
+        bodyEl.innerHTML = renderBucketInnerContent(b);
+        return;
+      }
+      renderStorageBodyOnly(false);
+    }
+
+    function renderBucketInnerContent(b) {
+      const curTab = bucketInnerTab[b.id] || "details";
+      const objs = b.objects || [];
+      const lifecycleRules = b.lifecycle_rules || [];
+      const replPolicies = b.replication_policies || [];
+      const pars = b.preauthenticated_requests || [];
+      const retentionRules = b.retention_rules || [];
+      const bm = b.metrics || {};
+      const freeTags = b.freeform_tags || {};
+      const defTags = b.defined_tags || {};
+      const freeKeys = Object.keys(freeTags);
+      const defCount = Object.values(defTags).reduce((s, ns) => s + Object.keys(ns || {}).length, 0);
+      const totalTags = freeKeys.length + defCount;
+      const mgmtCount = lifecycleRules.length + replPolicies.length + pars.length;
+
+      const tabBtn = (tId, label, badge = null) => `<button type="button" class="inner-tab ${curTab === tId ? "active" : ""}" onclick="setBucketInnerTab('${escapeAttr(b.id)}', '${tId}')">${label}${badge !== null ? ` <span class="tab-count">${badge}</span>` : ""}</button>`;
+      const kvRow = (label, val) => `<div class="line-kv-row"><span class="line-kv-label">${label}</span><span class="line-kv-val">${val}</span></div>`;
+
+      let panelHtml = "";
+      if (curTab === "details") {
+        const encLabel = b.kms_key_id ? `<span class="color-pill pill-sec">Customer-Managed (KMS)</span>` : `<span class="color-pill pill-subnet">Oracle-Managed Key</span>`;
+        panelHtml = `
+          <div class="line-kv-grid">
+            <div class="kv-card">
+              <div class="kv-card-title">General &amp; Tiering Configuration</div>
+              ${kvRow("Bucket Name", escapeHtml(b.display_name || "-"))}
+              ${kvRow("Namespace", escapeHtml(b.namespace || "-"))}
+              ${kvRow("Default Storage Tier", `<span class="color-pill ${b.storage_tier === "Archive" ? "pill-sec" : "pill-gw"}">${escapeHtml(b.storage_tier || "Standard")}</span>`)}
+              ${kvRow("Auto-Tiering", escapeHtml(b.auto_tiering || "Disabled"))}
+              ${kvRow("Object Versioning", escapeHtml(b.versioning || "Disabled"))}
+              ${kvRow("Object Events", b.object_events_enabled ? `<span class="color-pill pill-subnet">Enabled</span>` : "Disabled")}
+              ${kvRow("Replication", b.replication_enabled ? `<span class="color-pill pill-gw">Enabled</span>` : "Disabled")}
+              ${kvRow("Read-Only Mode", b.is_read_only ? `<span class="color-pill pill-sec">Read-Only</span>` : "Read/Write")}
+            </div>
+            <div class="kv-card">
+              <div class="kv-card-title">Capacity, Identity &amp; Encryption</div>
+              ${kvRow("Approximate Object Count", b.approximate_count !== null && b.approximate_count !== undefined ? String(b.approximate_count) : "-")}
+              ${kvRow("Approximate Size", formatBytesHuman(b.approximate_size))}
+              ${kvRow("Visibility / Access", `<span class="color-pill ${(b.public_access_type || "NoPublicAccess") === "NoPublicAccess" ? "pill-subnet" : "pill-sec"}">${escapeHtml(b.public_access_type || "NoPublicAccess")}</span>`)}
+              ${kvRow("Encryption", encLabel)}
+              ${kvRow("Compartment", `<span class="color-pill pill-comp">${escapeHtml(b.compartment_name || "-")}</span>`)}
+              ${kvRow("Region", escapeHtml(b.region || "-"))}
+              ${kvRow("Created Time", escapeHtml(formatUtc(b.time_created)))}
+              ${kvRow("ETag", `<span style="font-family:monospace;font-size:11px;">${escapeHtml(b.etag || "-")}</span>`)}
+            </div>
+          </div>
+        `;
+      } else if (curTab === "objects") {
+        if (objs.length === 0) {
+          panelHtml = `<div class="empty-state" style="padding:18px;">No objects found in this bucket.</div>`;
+        } else {
+          const rows = objs.map(o => `
+            <tr>
+              <td style="font-family:monospace;font-size:12px;">${escapeHtml(o.name)}</td>
+              <td>${formatBytesHuman(o.size)}</td>
+              <td><span class="color-pill ${o.tier === "Archive" ? "pill-sec" : "pill-gw"}">${escapeHtml(o.tier || "Standard")}</span></td>
+              <td>${escapeHtml(o.archival_state || "-")}</td>
+              <td>${escapeHtml(formatUtc(o.time_modified || o.time_created))}</td>
+              <td style="font-family:monospace;font-size:11px;">${escapeHtml(o.etag || o.md5 || "-")}</td>
+            </tr>
+          `).join("");
+          panelHtml = `<div class="table-wrap"><table><thead><tr><th>Object Name</th><th>Size</th><th>Storage Tier</th><th>Archival State</th><th>Last Modified</th><th>ETag</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+        }
+      } else if (curTab === "management") {
+        const lcHtml = lifecycleRules.length === 0
+          ? `<div class="empty-state" style="padding:12px;">No Object Lifecycle Policy rules configured.</div>`
+          : `<div class="table-wrap"><table><thead><tr><th>Rule Name</th><th>Action</th><th>Target</th><th>Age</th><th>Inclusion Prefixes</th><th>Status</th></tr></thead><tbody>${lifecycleRules.map(r => `
+              <tr>
+                <td>${escapeHtml(r.name)}</td>
+                <td><span class="color-pill pill-vcn">${escapeHtml(r.action)}</span></td>
+                <td>${escapeHtml(r.target)}</td>
+                <td>${r.time_amount ?? "-"} ${escapeHtml(r.time_unit || "")}</td>
+                <td>${(r.inclusion_prefixes || []).map(escapeHtml).join(", ") || "All"}</td>
+                <td>${r.is_enabled ? `<span class="color-pill pill-subnet">Enabled</span>` : `<span class="color-pill pill-neutral">Disabled</span>`}</td>
+              </tr>`).join("")}</tbody></table></div>`;
+        const rpHtml = replPolicies.length === 0
+          ? `<div class="empty-state" style="padding:12px;">No Replication Policies configured.</div>`
+          : `<div class="table-wrap"><table><thead><tr><th>Policy Name</th><th>Destination Region</th><th>Destination Bucket</th><th>Status</th><th>Last Sync</th></tr></thead><tbody>${replPolicies.map(rp => `
+              <tr>
+                <td>${escapeHtml(rp.name)}</td>
+                <td>${escapeHtml(rp.destination_region)}</td>
+                <td>${escapeHtml(rp.destination_bucket)}</td>
+                <td><span class="color-pill pill-gw">${escapeHtml(rp.status)}</span></td>
+                <td>${escapeHtml(formatUtc(rp.time_last_sync))}</td>
+              </tr>`).join("")}</tbody></table></div>`;
+        const parHtml = pars.length === 0
+          ? `<div class="empty-state" style="padding:12px;">No active Pre-Authenticated Requests (PARs).</div>`
+          : `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Access Type</th><th>Target</th><th>Listing</th><th>Created</th><th>Expires</th></tr></thead><tbody>${pars.map(p => `
+              <tr>
+                <td>${escapeHtml(p.name)}</td>
+                <td><span class="color-pill pill-rt">${escapeHtml(p.access_type)}</span></td>
+                <td>${escapeHtml(p.object_name)}</td>
+                <td>${escapeHtml(p.bucket_listing_action)}</td>
+                <td>${escapeHtml(formatUtc(p.time_created))}</td>
+                <td>${escapeHtml(formatUtc(p.time_expires))}</td>
+              </tr>`).join("")}</tbody></table></div>`;
+        panelHtml = `
+          <div style="display:flex;flex-direction:column;gap:12px;">
+            <div class="kv-card"><div class="kv-card-title">Object Lifecycle Policies (${lifecycleRules.length})</div>${lcHtml}</div>
+            <div class="kv-card"><div class="kv-card-title">Replication Policies (${replPolicies.length})</div>${rpHtml}</div>
+            <div class="kv-card"><div class="kv-card-title">Pre-Authenticated Requests (${pars.length})</div>${parHtml}</div>
+          </div>
+        `;
+      } else if (curTab === "monitoring") {
+        const fmtNum = v => (v === null || v === undefined) ? "-" : String(v);
+        panelHtml = `
+          <div class="line-kv-grid">
+            <div class="kv-card">
+              <div class="kv-card-title">Capacity Metrics (oci_objectstorage, 1h)</div>
+              ${kvRow("StoredBytes (Mean)", bm.stored_bytes !== null && bm.stored_bytes !== undefined ? formatBytesHuman(bm.stored_bytes) : (b.approximate_size !== null && b.approximate_size !== undefined ? `${formatBytesHuman(b.approximate_size)} (Approx)` : "-"))}
+              ${kvRow("ObjectCount (Mean)", bm.object_count !== null && bm.object_count !== undefined ? String(bm.object_count) : (b.approximate_count !== null && b.approximate_count !== undefined ? `${b.approximate_count} (Approx)` : "-"))}
+              ${kvRow("AllRequests (1h Sum)", fmtNum(bm.all_requests))}
+              ${kvRow("ListRequests (1h Sum)", fmtNum(bm.list_requests))}
+            </div>
+            <div class="kv-card">
+              <div class="kv-card-title">Request &amp; Error Telemetry (1h Sum)</div>
+              ${kvRow("GetRequests", fmtNum(bm.get_requests))}
+              ${kvRow("PutRequests", fmtNum(bm.put_requests))}
+              ${kvRow("ClientErrors (4xx)", fmtNum(bm.client_errors))}
+              ${kvRow("ServerErrors (5xx)", fmtNum(bm.server_errors))}
+            </div>
+          </div>
+        `;
+      } else if (curTab === "policies") {
+        const retHtml = retentionRules.length === 0
+          ? `<div class="empty-state" style="padding:12px;">No Retention Rules (WORM locks) configured on this bucket.</div>`
+          : `<div class="table-wrap"><table><thead><tr><th>Rule Name</th><th>Retention Duration</th><th>Lock Status</th><th>Created</th><th>Modified</th></tr></thead><tbody>${retentionRules.map(rr => `
+              <tr>
+                <td>${escapeHtml(rr.display_name)}</td>
+                <td>${rr.time_amount ? `${rr.time_amount} ${escapeHtml(rr.time_unit)}` : "Indefinite"}</td>
+                <td>${rr.time_rule_locked ? `<span class="color-pill pill-sec">Locked (${escapeHtml(formatUtc(rr.time_rule_locked))})</span>` : `<span class="color-pill pill-subnet">Unlocked</span>`}</td>
+                <td>${escapeHtml(formatUtc(rr.time_created))}</td>
+                <td>${escapeHtml(formatUtc(rr.time_modified))}</td>
+              </tr>`).join("")}</tbody></table></div>`;
+        panelHtml = `
+          <div style="display:flex;flex-direction:column;gap:12px;">
+            <div class="line-kv-grid">
+              <div class="kv-card">
+                <div class="kv-card-title">Access &amp; Security Posture</div>
+                ${kvRow("Public Access Type", `<span class="color-pill ${(b.public_access_type || "NoPublicAccess") === "NoPublicAccess" ? "pill-subnet" : "pill-sec"}">${escapeHtml(b.public_access_type || "NoPublicAccess")}</span>`)}
+                ${kvRow("Encryption Key", b.kms_key_id ? escapeHtml(b.kms_key_id) : "Oracle-managed encryption key")}
+                ${kvRow("IAM Policy Scope", `Compartment: ${escapeHtml(b.compartment_name || "-")}`)}
+                ${kvRow("Versioning / Read-Only", `${escapeHtml(b.versioning || "Disabled")} / ${b.is_read_only ? "Read-Only" : "Read/Write"}`)}
+              </div>
+            </div>
+            <div class="kv-card">
+              <div class="kv-card-title">Retention Rules / WORM Locks (${retentionRules.length})</div>
+              ${retHtml}
+            </div>
+          </div>
+        `;
+      } else if (curTab === "tags") {
+        const freeRows = freeKeys.map(k => `<tr><td>${escapeHtml(k)}</td><td>${escapeHtml(String(freeTags[k]))}</td></tr>`).join("");
+        const defRows = [];
+        Object.keys(defTags).forEach(ns => {
+          Object.keys(defTags[ns] || {}).forEach(k => {
+            defRows.push(`<tr><td><span class="color-pill pill-comp">${escapeHtml(ns)}</span></td><td>${escapeHtml(k)}</td><td>${escapeHtml(String(defTags[ns][k]))}</td></tr>`);
+          });
+        });
+        panelHtml = totalTags === 0
+          ? `<div class="empty-state" style="padding:18px;">No freeform or defined tags attached to this bucket.</div>`
+          : `<div style="display:flex;flex-direction:column;gap:12px;">
+              ${freeKeys.length ? `<div class="kv-card"><div class="kv-card-title">Freeform Tags (${freeKeys.length})</div><div class="table-wrap"><table><thead><tr><th>Key</th><th>Value</th></tr></thead><tbody>${freeRows}</tbody></table></div></div>` : ""}
+              ${defRows.length ? `<div class="kv-card"><div class="kv-card-title">Defined Tags (${defRows.length})</div><div class="table-wrap"><table><thead><tr><th>Namespace</th><th>Key</th><th>Value</th></tr></thead><tbody>${defRows.join("")}</tbody></table></div></div>` : ""}
+            </div>`;
+      }
+
+      return `
+        <div class="inner-tabs" style="margin-bottom:12px;">
+          ${tabBtn("details", "Details")}
+          ${tabBtn("objects", "Objects", objs.length)}
+          ${tabBtn("management", "Management", mgmtCount)}
+          ${tabBtn("monitoring", "Monitoring")}
+          ${tabBtn("policies", "Policies", retentionRules.length)}
+          ${tabBtn("tags", "Tags", totalTags)}
+        </div>
+        ${panelHtml}
+      `;
+    }
+
     function renderStorageModule(container, stageClass) {
       const syncInfo = storageData.sync_info || {};
       const errorHtml = apiError
@@ -10924,20 +11116,35 @@
       }
 
       if (compKey === "buckets") {
-        const rows = items.map(b => `
-          <tr>
-            <td>${escapeHtml(b.display_name)}</td>
-            <td><span class="color-pill ${b.storage_tier === "Archive" ? "pill-sec" : "pill-gw"}">${escapeHtml(b.storage_tier)}</span></td>
-            <td>${escapeHtml(b.namespace)}</td>
-            <td>${escapeHtml(b.public_access_type)}</td>
-            <td>${escapeHtml(b.versioning)} / Auto-Tier: ${escapeHtml(b.auto_tiering)}</td>
-            <td>${b.approximate_count ?? "-"} obj (${formatBytesHuman(b.approximate_size)})</td>
-            <td>${b.replication_enabled ? "Replication On" : "No Replication"}${b.is_read_only ? " | Read-Only" : ""}</td>
-            <td>${escapeHtml(b.compartment_name)}</td>
-            <td>${escapeHtml(b.region)}</td>
-          </tr>
-        `).join("");
-        return `<div class="table-wrap"><table><thead><tr><th>Bucket Name</th><th>Storage Tier</th><th>Namespace</th><th>Visibility</th><th>Versioning &amp; Auto-Tier</th><th>Objects &amp; Size</th><th>Flags</th><th>Compartment</th><th>Region</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+        return `<div class="vcn-group-list" style="gap:11px;">${items.map(b => {
+          const itemKey = `bucket::${b.id}`;
+          const isOpen = expandedStorageItems.has(itemKey);
+          const visClass = (b.public_access_type || "NoPublicAccess") === "NoPublicAccess" ? "pill-subnet" : "pill-sec";
+          return `
+            <div class="vcn-group-card st-item-card ${isOpen ? "expanded" : ""}" data-st-item="${escapeAttr(itemKey)}">
+              <button type="button" class="vcn-group-header" onclick="toggleStorageItem('${escapeAttr(itemKey)}')">
+                <div class="vcn-group-left">
+                  ${chevronSvg()}
+                  <span class="icon-badge icon-gw">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/></svg>
+                  </span>
+                  <span class="vcn-group-title">${escapeHtml(b.display_name)}</span>
+                  <span class="color-pill ${b.storage_tier === "Archive" ? "pill-sec" : "pill-gw"}">${escapeHtml(b.storage_tier || "Standard")}</span>
+                </div>
+                <div class="vcn-group-right">
+                  <span class="color-pill pill-neutral">${escapeHtml(b.namespace || "-")}</span>
+                  <span class="color-pill ${visClass}">${escapeHtml(b.public_access_type || "NoPublicAccess")}</span>
+                  <span class="color-pill pill-vcn">${b.approximate_count ?? (b.objects || []).length} obj (${formatBytesHuman(b.approximate_size)})</span>
+                  <span class="color-pill pill-comp">${escapeHtml(b.compartment_name || "-")}</span>
+                  <span class="color-pill pill-rt">${escapeHtml(b.region || "-")}</span>
+                </div>
+              </button>
+              <div class="vcn-group-body" data-bucket-body="${escapeAttr(b.id)}">
+                ${renderBucketInnerContent(b)}
+              </div>
+            </div>
+          `;
+        }).join("")}</div>`;
       }
 
       if (compKey === "private_endpoints") {

@@ -1723,6 +1723,7 @@ def sync_tenancy_storage(tenancy: dict) -> Dict[str, Any]:
         bs = oci.core.BlockstorageClient(reg_config)
         fs = oci.file_storage.FileStorageClient(reg_config)
         obj_client = oci.object_storage.ObjectStorageClient(reg_config)
+        mon_storage = oci.monitoring.MonitoringClient(reg_config)
         compute = oci.core.ComputeClient(reg_config)
         vnet = oci.core.VirtualNetworkClient(reg_config)
 
@@ -2189,6 +2190,8 @@ def sync_tenancy_storage(tenancy: dict) -> Dict[str, Any]:
             if os_namespace:
                 # Buckets (Standard & Archive tiers)
                 try:
+                    now_os = datetime.now(timezone.utc)
+                    start_os = now_os - timedelta(hours=1)
                     for bsum in _safe_list_all(obj_client.list_buckets, namespace_name=os_namespace, compartment_id=comp_id):
                         storage_tier = "Standard"
                         public_access = "NoPublicAccess"
@@ -2199,12 +2202,25 @@ def sync_tenancy_storage(tenancy: dict) -> Dict[str, Any]:
                         repl_enabled = False
                         is_ro = False
                         obj_events = False
+                        bucket_ocid = ""
+                        etag = ""
+                        created_by = ""
+                        kms_key_id = ""
+                        time_created = _serialize_dt(getattr(bsum, "time_created", None))
+                        freeform_tags: Dict[str, str] = getattr(bsum, "freeform_tags", None) or {}
+                        defined_tags: Dict[str, dict] = getattr(bsum, "defined_tags", None) or {}
                         try:
                             full_b = obj_client.get_bucket(
                                 namespace_name=os_namespace,
                                 bucket_name=bsum.name,
                                 fields=["approximateCount", "approximateSize", "autoTiering"],
                             ).data
+                            bucket_ocid = getattr(full_b, "id", "") or ""
+                            etag = getattr(full_b, "etag", "") or ""
+                            created_by = getattr(full_b, "created_by", "") or ""
+                            kms_key_id = getattr(full_b, "kms_key_id", "") or ""
+                            if getattr(full_b, "time_created", None):
+                                time_created = _serialize_dt(full_b.time_created)
                             storage_tier = getattr(full_b, "storage_tier", "") or "Standard"
                             public_access = getattr(full_b, "public_access_type", "") or "NoPublicAccess"
                             versioning = getattr(full_b, "versioning", "") or "Disabled"
@@ -2214,13 +2230,177 @@ def sync_tenancy_storage(tenancy: dict) -> Dict[str, Any]:
                             repl_enabled = bool(getattr(full_b, "replication_enabled", False))
                             is_ro = bool(getattr(full_b, "is_read_only", False))
                             obj_events = bool(getattr(full_b, "object_events_enabled", False))
+                            freeform_tags = getattr(full_b, "freeform_tags", None) or freeform_tags
+                            defined_tags = getattr(full_b, "defined_tags", None) or defined_tags
                         except oci.exceptions.ServiceError:
                             pass
 
+                        # Objects (up to 500 objects for fast, accurate live inspection)
+                        bucket_objects: List[dict] = []
+                        try:
+                            lo_resp = obj_client.list_objects(
+                                namespace_name=os_namespace,
+                                bucket_name=bsum.name,
+                                limit=500,
+                                fields="name,size,tier,timeCreated,timeModified,etag,md5,archivalState",
+                            ).data
+                            for obj in (getattr(lo_resp, "objects", None) or []):
+                                bucket_objects.append({
+                                    "name": getattr(obj, "name", "") or "",
+                                    "size": getattr(obj, "size", None),
+                                    "tier": getattr(obj, "storage_tier", "") or "Standard",
+                                    "archival_state": getattr(obj, "archival_state", "") or "-",
+                                    "time_created": _serialize_dt(getattr(obj, "time_created", None)),
+                                    "time_modified": _serialize_dt(getattr(obj, "time_modified", None)),
+                                    "etag": getattr(obj, "etag", "") or "",
+                                    "md5": getattr(obj, "md5", "") or "",
+                                })
+                        except oci.exceptions.ServiceError:
+                            pass
+
+                        # Lifecycle Policy Rules (404 when none configured)
+                        lifecycle_rules: List[dict] = []
+                        try:
+                            lp = obj_client.get_object_lifecycle_policy(
+                                namespace_name=os_namespace,
+                                bucket_name=bsum.name,
+                            ).data
+                            for rule in (getattr(lp, "items", None) or []):
+                                lifecycle_rules.append({
+                                    "name": getattr(rule, "name", "") or "-",
+                                    "action": getattr(rule, "action", "") or "-",
+                                    "target": getattr(rule, "target", "") or "objects",
+                                    "time_amount": getattr(rule, "time_amount", None),
+                                    "time_unit": getattr(rule, "time_unit", "") or "",
+                                    "is_enabled": bool(getattr(rule, "is_enabled", True)),
+                                    "inclusion_prefixes": list(getattr(getattr(rule, "object_name_filter", None), "inclusion_prefixes", None) or []),
+                                    "exclusion_prefixes": list(getattr(getattr(rule, "object_name_filter", None), "exclusion_prefixes", None) or []),
+                                })
+                        except oci.exceptions.ServiceError as e:
+                            if getattr(e, "status", None) != 404:
+                                pass
+
+                        # Replication Policies
+                        replication_policies: List[dict] = []
+                        try:
+                            for rp in _safe_list_all(
+                                obj_client.list_replication_policies,
+                                namespace_name=os_namespace,
+                                bucket_name=bsum.name,
+                            ):
+                                replication_policies.append({
+                                    "id": getattr(rp, "id", "") or "",
+                                    "name": getattr(rp, "name", "") or "-",
+                                    "destination_region": getattr(rp, "destination_region_name", "") or "-",
+                                    "destination_bucket": getattr(rp, "destination_bucket_name", "") or "-",
+                                    "status": getattr(rp, "status", "") or "-",
+                                    "status_message": getattr(rp, "status_message", "") or "",
+                                    "time_created": _serialize_dt(getattr(rp, "time_created", None)),
+                                    "time_last_sync": _serialize_dt(getattr(rp, "time_last_sync", None)),
+                                })
+                        except oci.exceptions.ServiceError:
+                            pass
+
+                        # Pre-Authenticated Requests (PARs)
+                        par_list: List[dict] = []
+                        try:
+                            for par in _safe_list_all(
+                                obj_client.list_preauthenticated_requests,
+                                namespace_name=os_namespace,
+                                bucket_name=bsum.name,
+                            ):
+                                par_list.append({
+                                    "id": getattr(par, "id", "") or "",
+                                    "name": getattr(par, "name", "") or "-",
+                                    "access_type": getattr(par, "access_type", "") or "-",
+                                    "object_name": getattr(par, "object_name", "") or "(Bucket-level)",
+                                    "bucket_listing_action": getattr(par, "bucket_listing_action", "") or "-",
+                                    "time_created": _serialize_dt(getattr(par, "time_created", None)),
+                                    "time_expires": _serialize_dt(getattr(par, "time_expires", None)),
+                                })
+                        except oci.exceptions.ServiceError:
+                            pass
+
+                        # Retention Rules (WORM / Time-Bound Locks)
+                        retention_rules: List[dict] = []
+                        try:
+                            rr_resp = obj_client.list_retention_rules(
+                                namespace_name=os_namespace,
+                                bucket_name=bsum.name,
+                            ).data
+                            for rr in (getattr(rr_resp, "items", None) or []):
+                                dur = getattr(rr, "duration", None)
+                                retention_rules.append({
+                                    "id": getattr(rr, "id", "") or "",
+                                    "display_name": getattr(rr, "display_name", "") or "-",
+                                    "time_amount": getattr(dur, "time_amount", None) if dur else None,
+                                    "time_unit": getattr(dur, "time_unit", "") if dur else "",
+                                    "time_rule_locked": _serialize_dt(getattr(rr, "time_rule_locked", None)),
+                                    "time_created": _serialize_dt(getattr(rr, "time_created", None)),
+                                    "time_modified": _serialize_dt(getattr(rr, "time_modified", None)),
+                                })
+                        except oci.exceptions.ServiceError:
+                            pass
+
+                        # Real OCI Object Storage Metrics (oci_objectstorage namespace)
+                        bucket_metrics: Dict[str, Optional[float]] = {
+                            "stored_bytes": None,
+                            "object_count": None,
+                            "all_requests": None,
+                            "get_requests": None,
+                            "put_requests": None,
+                            "list_requests": None,
+                            "client_errors": None,
+                            "server_errors": None,
+                        }
+                        for m_name, m_agg, m_key in [
+                            ("StoredBytes", "mean()", "stored_bytes"),
+                            ("ObjectCount", "mean()", "object_count"),
+                            ("AllRequests", "sum()", "all_requests"),
+                            ("GetRequests", "sum()", "get_requests"),
+                            ("PutRequests", "sum()", "put_requests"),
+                            ("ListRequests", "sum()", "list_requests"),
+                            ("ClientErrors", "sum()", "client_errors"),
+                            ("ServerErrors", "sum()", "server_errors"),
+                        ]:
+                            try:
+                                m_details = oci.monitoring.models.SummarizeMetricsDataDetails(
+                                    namespace="oci_objectstorage",
+                                    query=f'{m_name}[1m]{{resourceDisplayName = "{bsum.name}"}}.{m_agg}',
+                                    start_time=start_os,
+                                    end_time=now_os,
+                                    resolution="5m",
+                                )
+                                m_series = mon_storage.summarize_metrics_data(
+                                    compartment_id=comp_id,
+                                    summarize_metrics_data_details=m_details,
+                                ).data or []
+                                m_val = None
+                                for s in m_series:
+                                    pts = getattr(s, "aggregated_datapoints", None) or []
+                                    if pts:
+                                        if m_agg == "sum()":
+                                            vals = [float(p.value) for p in pts if getattr(p, "value", None) is not None]
+                                            if vals:
+                                                m_val = round(sum(vals), 2)
+                                                break
+                                        else:
+                                            raw_v = getattr(pts[-1], "value", None)
+                                            if raw_v is not None:
+                                                m_val = round(float(raw_v), 2)
+                                                break
+                                bucket_metrics[m_key] = m_val
+                            except Exception:
+                                pass
+
                         buckets.append({
                             "id": f"{region}::{os_namespace}::{bsum.name}",
+                            "ocid": bucket_ocid,
                             "display_name": bsum.name,
                             "namespace": os_namespace,
+                            "etag": etag,
+                            "created_by": created_by,
+                            "kms_key_id": kms_key_id,
                             "storage_tier": storage_tier,
                             "public_access_type": public_access,
                             "versioning": versioning,
@@ -2230,7 +2410,15 @@ def sync_tenancy_storage(tenancy: dict) -> Dict[str, Any]:
                             "replication_enabled": repl_enabled,
                             "is_read_only": is_ro,
                             "object_events_enabled": obj_events,
-                            "time_created": _serialize_dt(getattr(bsum, "time_created", None)),
+                            "time_created": time_created,
+                            "objects": bucket_objects,
+                            "lifecycle_rules": lifecycle_rules,
+                            "replication_policies": replication_policies,
+                            "preauthenticated_requests": par_list,
+                            "retention_rules": retention_rules,
+                            "metrics": bucket_metrics,
+                            "freeform_tags": freeform_tags,
+                            "defined_tags": defined_tags,
                             "compartment_id": comp_id,
                             "compartment_name": comp_name,
                             "region": region,
