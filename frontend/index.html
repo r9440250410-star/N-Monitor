@@ -1121,7 +1121,6 @@
     .vcn-group-list {
       display: flex;
       flex-direction: column;
-      gap: 18px;
       gap: 11px;
     }
 
@@ -6994,8 +6993,6 @@
 
     let monExpandedIds = new Set();
 
-    function toggleMonEventExpand(evId) {
-      if (monExpandedIds.has(evId)) monExpandedIds.delete(evId);
     function openMonitoringResourcePage(cat, cloud) {
       const c = String(cat || "").toLowerCase();
       const cl = String(cloud || "").toUpperCase();
@@ -11098,7 +11095,6 @@
       const q = lbSearchFilter.trim().toLowerCase();
       return (items || []).filter(item => {
         if (lbTenancyFilter !== "ALL" && item.tenancy_id !== lbTenancyFilter) return false;
-... [truncated for diff preview]
         if (lbRegionFilter !== "ALL" && item.region !== lbRegionFilter) return false;
         if (lbCompartmentFilter !== "ALL" && item.compartment_name !== lbCompartmentFilter) return false;
         if (lbNameFilter !== "ALL" && item.display_name !== lbNameFilter) return false;
