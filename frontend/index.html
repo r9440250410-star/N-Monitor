@@ -6553,13 +6553,15 @@
             </div>
             <div class="fw-kpi-card" style="padding:14px 16px;border-top:3px solid #16a34a;">
               <div style="width:100%;">
-                <div class="lb-kpi-label">Credits &amp; Active Subscription</div>
-                <div class="lb-kpi-value" style="font-size:14.5px;color:#16a34a;margin-top:2px;">Total: ${credTot > 0 ? escapeHtml(fmtCostDual(credTot, cred.total_inr, cred.currency || cur)) : '<span style="color:var(--text-muted);font-size:12.5px;">Not exposed by API</span>'}</div>
-                <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">
-                  <span style="color:#d97706;">Used: ${escapeHtml(fmtCostDual(credUsed, cred.used_inr, cred.currency || cur))}</span> ·
-                  <span style="color:#16a34a;">Remaining: ${credTot > 0 ? escapeHtml(fmtCostDual(credFree, cred.free_inr, cred.currency || cur)) : "-"}</span>
+                <div class="lb-kpi-label" style="font-size:13px;">Credits &amp; Active Subscription</div>
+                <div class="lb-kpi-value" style="font-size:15.5px;color:#16a34a;margin-top:3px;">
+                  Total: ${credTot > 0 ? escapeHtml(fmtCostDual(credTot, cred.total_inr, cred.currency || cur)) : `<span style="color:var(--text-muted);font-size:13.5px;">${isAws ? "AWS Promotional / Free Tier" : "Free Trial (OCI Console)"}</span>`}
                 </div>
-                <div style="height:6px;border-radius:999px;background:var(--bg-subtle);overflow:hidden;margin-top:6px;display:flex;">
+                <div style="font-size:13.5px;color:var(--text-muted);margin-top:4px;line-height:1.45;">
+                  <div><span style="color:#d97706;">${isAws ? "Credits Applied:" : "Used:"} ${escapeHtml(fmtCostDual(credUsed, cred.used_inr, cred.currency || cur))}</span></div>
+                  <div><span style="color:#16a34a;">Remaining: ${credTot > 0 ? escapeHtml(fmtCostDual(credFree, cred.free_inr, cred.currency || cur)) : (isAws ? "Check AWS Billing Console" : "Check OCI Billing Console")}</span></div>
+                </div>
+                <div style="height:6px;border-radius:999px;background:var(--bg-subtle);overflow:hidden;margin-top:7px;display:flex;">
                   <div style="width:${credUsedPct}%;background:#d97706;"></div>
                   <div style="width:${credFreePct}%;background:#16a34a;"></div>
                 </div>
@@ -6568,16 +6570,16 @@
                   const lines = [];
                   if (cSub.tier) {
                     const subParts = [cSub.tier, cSub.service_name, cSub.sku ? ("SKU " + cSub.sku) : ""].filter(Boolean);
-                    const dateRange = (cSub.start_date && cSub.end_date) ? (cSub.start_date + " -> " + cSub.end_date) : "";
+                    const dateRange = (cSub.start_date && cSub.end_date) ? (cSub.start_date + " → " + cSub.end_date) : "";
                     const csiPart = cSub.csi_number ? ("CSI " + cSub.csi_number) : "";
                     const metaParts = [dateRange, csiPart].filter(Boolean);
                     lines.push(`<div>${escapeHtml(subParts.join(" · "))}</div>`);
                     if (metaParts.length) lines.push(`<div>${escapeHtml(metaParts.join(" · "))}</div>`);
                   }
-                  return lines.length ? `<div style="font-size:11px;color:var(--text-muted);margin-top:5px;line-height:1.4;">${lines.join("")}</div>` : "";
+                  return lines.length ? `<div style="font-size:12.5px;color:var(--text-muted);margin-top:6px;line-height:1.45;">${lines.join("")}</div>` : "";
                 })()}
               </div>
-              <span class="color-pill ${credTot > 0 ? "pill-subnet" : "pill-neutral"}" style="font-size:11px;">${escapeHtml(cred.note || "PAYG")}</span>
+              <span class="color-pill ${credTot > 0 ? "pill-subnet" : "pill-neutral"}" style="font-size:12px;">${escapeHtml(cred.note || "PAYG")}</span>
             </div>
             <div class="fw-kpi-card" style="padding:14px 16px;border-top:3px solid #0d9488;">
               <div>
@@ -13544,33 +13546,33 @@
         points = timeSeries.map(p => {
           const fullStr = String(p.time_str || p.time_short || "");
           const shortStr = String(p.time_short || (fullStr.includes(" ") ? fullStr.split(" ").pop() : fullStr) || "");
+          const rawVal = p.value !== undefined ? p.value : p.val;
           return {
-            val: Number(p.value) || 0,
+            ts: Number(p.timestamp || p.ts || 0) || 0,
+            val: (rawVal === null || rawVal === undefined || Number.isNaN(Number(rawVal))) ? null : Number(rawVal),
             label: shortStr,
             fullLabel: fullStr || shortStr
           };
         });
       } else if (Array.isArray(fallbackHistory) && fallbackHistory.length > 0) {
         points = fallbackHistory.map((v, i) => ({
-          val: Number(v) || 0,
+          ts: 0,
+          val: (v === null || v === undefined || Number.isNaN(Number(v))) ? null : Number(v),
           label: `Point ${i + 1}`,
           fullLabel: `Point ${i + 1}`
         }));
       } else {
-        const v = Number(currentVal) || 0;
+        const v = (currentVal === null || currentVal === undefined) ? null : Number(currentVal);
         points = [
-          { val: v, label: "Now", fullLabel: "Now" },
-          { val: v, label: "Now", fullLabel: "Now" }
+          { ts: 0, val: v, label: "Now", fullLabel: "Now" },
+          { ts: 0, val: v, label: "Now", fullLabel: "Now" }
         ];
       }
-      if (points.length === 1) {
-        points = [points[0], { val: points[0].val, label: points[0].label || "Now", fullLabel: points[0].fullLabel || points[0].label || "Now" }];
-      }
 
-      const vals = points.map(p => p.val);
-      const minV = Math.min(...vals);
-      const maxRaw = Math.max(...vals);
-      const avgV = Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10;
+      const validVals = points.filter(p => p.val !== null).map(p => p.val);
+      const minV = validVals.length ? Math.min(...validVals) : 0;
+      const maxRaw = validVals.length ? Math.max(...validVals) : 0;
+      const avgV = validVals.length ? Math.round((validVals.reduce((a, b) => a + b, 0) / validVals.length) * 10) / 10 : 0;
 
       // Dynamic zoomed Y-axis so subtle telemetry variations move cleanly across the chart
       const span = maxRaw - minV;
@@ -13600,14 +13602,46 @@
       const padT = 10, padB = 10;
       const plotH = svgH - padT - padB;
 
-      const plotted = points.map((p, idx) => {
-        const xPct = points.length > 1 ? (idx / (points.length - 1)) * 100 : 50;
+      // Time-proportional X positioning + automatic gap detection (leaves downtime blank)
+      const tsList = points.map(p => p.ts).filter(t => t > 0);
+      const hasRealTs = tsList.length >= 2 && (Math.max(...tsList) > Math.min(...tsList));
+      const tMin = hasRealTs ? Math.min(...tsList) : 0;
+      const tMax = hasRealTs ? Math.max(...tsList) : 0;
+      const tSpan = hasRealTs ? Math.max(60, tMax - tMin) : 1;
+      let gapThreshSec = 300;
+      if (hasRealTs) {
+        const diffs = [];
+        for (let k = 1; k < tsList.length; k++) {
+          const d = tsList[k] - tsList[k - 1];
+          if (d > 0) diffs.push(d);
+        }
+        diffs.sort((a, b) => a - b);
+        const medStep = diffs.length ? diffs[Math.floor(diffs.length / 2)] : 60;
+        gapThreshSec = Math.max(300, Math.min(Math.max(300, tSpan / 10), medStep * 4));
+      }
+
+      const segments = [];
+      let curSeg = [];
+      let prevTs = 0;
+      const allValidPlotted = [];
+      points.forEach((p, idx) => {
+        if (p.val === null) {
+          if (curSeg.length > 0) { segments.push(curSeg); curSeg = []; }
+          prevTs = 0;
+          return;
+        }
+        if (hasRealTs && prevTs > 0 && p.ts > 0 && (p.ts - prevTs) > gapThreshSec) {
+          if (curSeg.length > 0) { segments.push(curSeg); curSeg = []; }
+        }
+        const xPct = hasRealTs && p.ts > 0
+          ? ((p.ts - tMin) / tSpan) * 100
+          : (points.length > 1 ? (idx / (points.length - 1)) * 100 : 50);
         const clamped = Math.min(yMax, Math.max(yMin, p.val));
         const ratio = (clamped - yMin) / ySpan;
         const svgX = (xPct / 100) * svgW;
         const svgY = padT + (1 - ratio) * plotH;
         const yPct = (svgY / svgH) * 100;
-        return {
+        const ptObj = {
           xPct: Number(xPct.toFixed(2)),
           yPct: Number(yPct.toFixed(2)),
           svgX: Number(svgX.toFixed(1)),
@@ -13616,11 +13650,23 @@
           label: p.label || `Point ${idx + 1}`,
           fullLabel: p.fullLabel || p.label || `Point ${idx + 1}`
         };
+        curSeg.push(ptObj);
+        allValidPlotted.push(ptObj);
+        if (p.ts > 0) prevTs = p.ts;
       });
+      if (curSeg.length > 0) segments.push(curSeg);
 
-      const linePath = buildSmoothSvgPath(plotted);
-      const areaPath = `${linePath} L ${plotted[plotted.length - 1].svgX},${svgH} L ${plotted[0].svgX},${svgH} Z`;
-      const dotsHtml = plotted.length <= 45
+      const pathsHtml = segments.map(seg => {
+        if (seg.length === 1) {
+          return `<circle cx="${seg[0].svgX}" cy="${seg[0].svgY}" r="2.5" fill="${color}" />`;
+        }
+        const lp = buildSmoothSvgPath(seg);
+        const ap = `${lp} L ${seg[seg.length - 1].svgX},${svgH} L ${seg[0].svgX},${svgH} Z`;
+        return `<path d="${ap}" fill="url(#${gradId})"/><path d="${lp}" fill="none" stroke="${color}" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+      }).join("");
+
+      const plotted = allValidPlotted;
+      const dotsHtml = plotted.length > 0 && plotted.length <= 45
         ? plotted.map((pt, idx) => idx === plotted.length - 1
             ? `<div class="fw-chart-live-beacon" style="left:${pt.xPct}%;top:${pt.yPct}%;background:${color};"></div>`
             : `<div class="fw-chart-pt" style="left:${pt.xPct}%;top:${pt.yPct}%;background:${color};width:5px;height:5px;opacity:0.75;"></div>`
@@ -13683,8 +13729,7 @@
                   <line x1="${svgW * 0.25}" y1="0" x2="${svgW * 0.25}" y2="${svgH}" stroke="var(--border-color)" stroke-opacity="0.45" stroke-dasharray="3 4" stroke-width="1" vector-effect="non-scaling-stroke"/>
                   <line x1="${svgW * 0.5}" y1="0" x2="${svgW * 0.5}" y2="${svgH}" stroke="var(--border-color)" stroke-opacity="0.45" stroke-dasharray="3 4" stroke-width="1" vector-effect="non-scaling-stroke"/>
                   <line x1="${svgW * 0.75}" y1="0" x2="${svgW * 0.75}" y2="${svgH}" stroke="var(--border-color)" stroke-opacity="0.45" stroke-dasharray="3 4" stroke-width="1" vector-effect="non-scaling-stroke"/>
-                  <path d="${areaPath}" fill="url(#${gradId})"/>
-                  <path d="${linePath}" fill="none" stroke="${color}" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+                  ${pathsHtml}
                 </svg>
                 ${dotsHtml}
                 <div class="fw-chart-cross" id="${cid}-cross"></div>
