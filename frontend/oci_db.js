@@ -81,7 +81,10 @@ async function syncOciDatabasesNow() {
   ociDbSyncing = true;
   renderPage(false);
   try {
-    const res = await fetch(`${API_BASE}/databases/oci/sync`, { method: "POST" });
+    const tObj = (typeof ociTenancies !== "undefined" ? ociTenancies : []).find(t => t.tenancy_name === ociDbTenancyFilter);
+    const tid = (ociDbTenancyFilter !== "ALL" && tObj) ? tObj.id : "ALL";
+    const reg = (tid !== "ALL" && ociDbRegionFilter) ? ociDbRegionFilter : "ALL";
+    const res = await fetch(`${API_BASE}/databases/oci/sync?tenancy_id=${encodeURIComponent(tid)}&region=${encodeURIComponent(reg)}`, { method: "POST" });
     if (res.ok) {
       ociDbData = await res.json();
     }
@@ -473,8 +476,16 @@ function renderOciDatabasesModule(container, stageClass) {
     backups: bkpsAll.length
   };
 
-  const tenancies = Array.from(new Set(dbsAll.concat(bkpsAll).map(x => x.tenancy_name).filter(Boolean))).sort();
-  const regions = Array.from(new Set(dbsAll.concat(bkpsAll).map(x => x.region).filter(Boolean))).sort();
+  const tenancies = Array.from(new Set([
+    ...dbsAll.concat(bkpsAll).map(x => x.tenancy_name).filter(Boolean),
+    ...((typeof ociTenancies !== "undefined" ? ociTenancies : []).map(t => t.tenancy_name).filter(Boolean))
+  ])).sort();
+  const regions = ociDbTenancyFilter === "ALL"
+    ? []
+    : Array.from(new Set([
+        ...dbsAll.concat(bkpsAll).filter(x => x.tenancy_name === ociDbTenancyFilter).map(x => x.region).filter(Boolean),
+        ...((typeof ociTenancies !== "undefined" ? ociTenancies : []).filter(t => t.tenancy_name === ociDbTenancyFilter).map(t => t.region).filter(Boolean))
+      ])).sort();
   const compartments = Array.from(new Set(dbsAll.concat(bkpsAll).map(x => x.compartment_name).filter(Boolean))).sort();
   const states = Array.from(new Set(dbsAll.map(x => x.lifecycle_state).filter(Boolean))).sort();
 
@@ -597,8 +608,11 @@ function renderOciDatabasesModule(container, stageClass) {
         </div>
         <div class="sync-controls">
           ${typeof buildGraphicDropdown === "function" ? buildGraphicDropdown("ociDbTenancy", "oci_db_tenancy", ociDbTenancyFilter, tenancyOpts, "#c74634") : ""}
-          ${typeof buildGraphicDropdown === "function" ? buildGraphicDropdown("ociDbRegion", "oci_db_region", ociDbRegionFilter, regionOpts, "#0ea5e9") : ""}
+          ${ociDbTenancyFilter !== "ALL" && typeof buildGraphicDropdown === "function" ? buildGraphicDropdown("ociDbRegion", "oci_db_region", ociDbRegionFilter, regionOpts, "#0ea5e9") : ""}
           <input type="text" class="filter-input" placeholder="Search DB, engine, VCN, IP..." value="${escapeAttr(ociDbSearchFilter)}" oninput="ociDbSearchFilter=this.value;renderPage(false);" />
+          <button type="button" class="btn-primary" onclick="syncOciDatabasesNow()" ${ociDbSyncing ? "disabled" : ""}>
+            ${ociDbSyncing ? "Syncing Databases..." : "Sync Databases"}
+          </button>
         </div>
       </div>
 

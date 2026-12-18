@@ -40,9 +40,11 @@ async function syncOracleServicesNow() {
   isOsSyncing = true;
   renderOracleServicesControlsAndBody(false);
   try {
-    const jobs = [fetch(`${API_BASE}/oracle-services/oci/sync`, { method: "POST" }).then(r => r.ok ? r.json() : null)];
+    const reg = (osTenancyFilter !== "ALL" && osRegionFilter) ? osRegionFilter : "ALL";
+    const qs = `?tenancy_id=${encodeURIComponent(osTenancyFilter)}&region=${encodeURIComponent(reg)}`;
+    const jobs = [fetch(`${API_BASE}/oracle-services/oci/sync${qs}`, { method: "POST" }).then(r => r.ok ? r.json() : null)];
     if (activeOsTab === "kubernetes") {
-      jobs.push(fetch(`${API_BASE}/connectivity/sync`, { method: "POST" }).then(r => r.ok ? r.json() : null));
+      jobs.push(fetch(`${API_BASE}/connectivity/sync${qs}`, { method: "POST" }).then(r => r.ok ? r.json() : null));
     }
     const [osRes, ccRes] = await Promise.all(jobs);
     if (osRes) oracleServicesData = osRes;
@@ -604,11 +606,17 @@ function renderOracleServicesControlsAndBody(animateBody) {
   const controlsEl = document.getElementById("osSyncControlsBar");
   if (controlsEl) {
     const tenOpts = [{ value: "ALL", label: "All Tenancies", color: "#64748b" }, ...(typeof ociTenancies !== "undefined" ? ociTenancies : []).map(t => ({ value: t.id, label: t.tenancy_name || "Tenancy", color: "#c74634" }))];
-    const regs = Array.from(new Set(allItems.map(x => x.region).filter(Boolean))).sort();
+    const selTenObj = (typeof ociTenancies !== "undefined" ? ociTenancies : []).find(t => t.id === osTenancyFilter);
+    const regs = osTenancyFilter === "ALL"
+      ? []
+      : Array.from(new Set([
+          ...allItems.filter(x => x.tenancy_id === osTenancyFilter).map(x => x.region).filter(Boolean),
+          ...(selTenObj && selTenObj.region ? [selTenObj.region] : [])
+        ])).sort();
     const regOpts = [{ value: "ALL", label: "All Regions", color: "#64748b" }, ...regs.map(r => ({ value: r, label: r, color: "#0ea5e9" }))];
     controlsEl.innerHTML = `
       ${buildGraphicDropdown("osTen", "os_tenancy", osTenancyFilter, tenOpts, "#c74634")}
-      ${buildGraphicDropdown("osReg", "os_region", osRegionFilter, regOpts, "#0ea5e9")}
+      ${osTenancyFilter !== "ALL" ? buildGraphicDropdown("osReg", "os_region", osRegionFilter, regOpts, "#0ea5e9") : ""}
       <input type="text" class="filter-input" id="osSearchBox" placeholder="Search function, repo, stream, queue, OKE..." value="${escapeHtml(osSearchFilter)}" oninput="osSearchFilter=this.value; renderOracleServicesBodyOnly(false);" />
       <button type="button" class="btn-primary" onclick="syncOracleServicesNow()" ${isOsSyncing ? "disabled" : ""}>
         ${isOsSyncing ? "Syncing Oracle Service's..." : "Sync Oracle Service's"}

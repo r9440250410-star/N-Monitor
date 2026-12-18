@@ -4880,6 +4880,20 @@
       }
     }
 
+    function getOciTenancyRegions(tenancyId, items) {
+      if (!tenancyId || tenancyId === "ALL") return [];
+      const tObj = (ociTenancies || []).find(t => t.id === tenancyId);
+      const regs = new Set((items || []).filter(x => x && x.tenancy_id === tenancyId).map(x => x.region || x.home_region).filter(Boolean));
+      if (tObj && tObj.region) regs.add(tObj.region);
+      return Array.from(regs).sort();
+    }
+
+    function _ociSyncQs(tenancyId, regionVal) {
+      const tid = tenancyId || "ALL";
+      const reg = (tid !== "ALL" && regionVal) ? regionVal : "ALL";
+      return `?tenancy_id=${encodeURIComponent(tid)}&region=${encodeURIComponent(reg)}`;
+    }
+
     // Explicit manual Sync Now -> calls Oracle Cloud API
     async function syncNetworkNow() {
       if (isSyncing) return;
@@ -4887,13 +4901,13 @@
       apiError = "";
       renderPage(false);
       try {
-        const res = await fetch(`${API_BASE}/network/sync`, { method: "POST" });
+        const res = await fetch(`${API_BASE}/network/sync${_ociSyncQs(selectedTenancyFilter, selectedRegionFilter)}`, { method: "POST" });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
           throw new Error(err.detail || `Sync failed (${res.status})`);
         }
         networkData = await res.json();
-        await Promise.all([fetchTenancies(false), fetchComputeData(false), fetchStorageData(false), fetchLbData(false), fetchCcData(false)]);
+        await fetchTenancies(false);
       } catch (err) {
         apiError = err.message || "Failed to sync Oracle Cloud networking.";
       } finally {
@@ -4908,7 +4922,7 @@
       apiError = "";
       renderPage(false);
       try {
-        const res = await fetch(`${API_BASE}/instances/sync`, { method: "POST" });
+        const res = await fetch(`${API_BASE}/instances/sync${_ociSyncQs(instTenancyFilter, instRegionFilter)}`, { method: "POST" });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
           throw new Error(err.detail || `Sync failed (${res.status})`);
@@ -4929,7 +4943,7 @@
       apiError = "";
       renderPage(false);
       try {
-        const res = await fetch(`${API_BASE}/storage/sync`, { method: "POST" });
+        const res = await fetch(`${API_BASE}/storage/sync${_ociSyncQs(stTenancyFilter, stRegionFilter)}`, { method: "POST" });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
           throw new Error(err.detail || `Sync failed (${res.status})`);
@@ -4950,7 +4964,7 @@
       apiError = "";
       renderPage(false);
       try {
-        const res = await fetch(`${API_BASE}/load-balancers/sync`, { method: "POST" });
+        const res = await fetch(`${API_BASE}/load-balancers/sync${_ociSyncQs(lbTenancyFilter, lbRegionFilter)}`, { method: "POST" });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
           throw new Error(err.detail || `Sync failed (${res.status})`);
@@ -4971,7 +4985,7 @@
       apiError = "";
       renderPage(false);
       try {
-        const res = await fetch(`${API_BASE}/connectivity/sync`, { method: "POST" });
+        const res = await fetch(`${API_BASE}/connectivity/sync${_ociSyncQs(ccTenancyFilter, ccRegionFilter)}`, { method: "POST" });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
           throw new Error(err.detail || `Sync failed (${res.status})`);
@@ -4992,7 +5006,7 @@
       apiError = "";
       renderPage(false);
       try {
-        const res = await fetch(`${API_BASE}/security/sync`, { method: "POST" });
+        const res = await fetch(`${API_BASE}/security/sync${_ociSyncQs(secTenancyFilter, secRegionFilter)}`, { method: "POST" });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
           throw new Error(err.detail || `Sync failed (${res.status})`);
@@ -8730,9 +8744,15 @@
           ...allRegions.map(r => ({ value: r, label: r, color: "#0ea5e9" }))
         ];
 
+        const netAllRegs = getOciTenancyRegions(selectedTenancyFilter, networkData.vcns || []);
+        const netRegionOpts = [
+          { value: "ALL", label: "All Regions", color: "#64748b" },
+          ...netAllRegs.map(r => ({ value: r, label: r, color: "#0ea5e9" }))
+        ];
+
         controlsEl.innerHTML = `
           ${buildGraphicDropdown("tenancy", "tenancy", selectedTenancyFilter, tenancyOpts, "#c74634")}
-          ${buildGraphicDropdown("region", "region", selectedRegionFilter, regionOpts, "#0ea5e9")}
+          ${selectedTenancyFilter !== "ALL" ? buildGraphicDropdown("region", "region", selectedRegionFilter, netRegionOpts, "#0ea5e9") : ""}
           <input type="text" class="filter-input" id="netSearchBox" placeholder="Search component or CIDR..." value="${escapeHtml(searchFilter)}" oninput="searchFilter=this.value; renderNetworkingBodyOnly(false);" />
           <button type="button" class="btn-primary" onclick="syncNetworkNow()" ${isSyncing ? "disabled" : ""}>
             ${isSyncing ? "Syncing Networking..." : "Sync Networking"}
@@ -9974,9 +9994,15 @@
           ...allRegions.map(r => ({ value: r, label: r, color: "#0ea5e9" }))
         ];
 
+        const instAllRegs = getOciTenancyRegions(instTenancyFilter, computeData.instances || []);
+        const instRegionOpts = [
+          { value: "ALL", label: "All Regions", color: "#64748b" },
+          ...instAllRegs.map(r => ({ value: r, label: r, color: "#0ea5e9" }))
+        ];
+
         controlsEl.innerHTML = `
           ${buildGraphicDropdown("instTenancy", "inst_tenancy", instTenancyFilter, tenancyOpts, "#c74634")}
-          ${buildGraphicDropdown("instRegion", "inst_region", instRegionFilter, regionOpts, "#0ea5e9")}
+          ${instTenancyFilter !== "ALL" ? buildGraphicDropdown("instRegion", "inst_region", instRegionFilter, instRegionOpts, "#0ea5e9") : ""}
           <input type="text" class="filter-input" id="instSearchBox" placeholder="Search name, shape, IP..." value="${escapeHtml(instSearchFilter)}" oninput="instSearchFilter=this.value; renderInstancesBodyOnly(false);" />
           <button type="button" class="btn-primary" onclick="syncInstancesNow()" ${isInstSyncing ? "disabled" : ""}>
             ${isInstSyncing ? "Syncing Instances..." : "Sync Instances"}
@@ -11666,9 +11692,15 @@
           ...allRegs.map(r => ({ value: r, label: r, color: "#0ea5e9" }))
         ];
 
+        const stAllRegs = getOciTenancyRegions(stTenancyFilter, [...(storageData.block_volumes || []), ...(storageData.buckets || [])]);
+        const stRegionOpts = [
+          { value: "ALL", label: "All Regions", color: "#64748b" },
+          ...stAllRegs.map(r => ({ value: r, label: r, color: "#0ea5e9" }))
+        ];
+
         controlsEl.innerHTML = `
           ${buildGraphicDropdown("stTenancy", "st_tenancy", stTenancyFilter, tenancyOpts, "#c74634")}
-          ${buildGraphicDropdown("stRegion", "st_region", stRegionFilter, regionOpts, "#0ea5e9")}
+          ${stTenancyFilter !== "ALL" ? buildGraphicDropdown("stRegion", "st_region", stRegionFilter, stRegionOpts, "#0ea5e9") : ""}
           <input type="text" class="filter-input" id="stSearchBox" placeholder="Search volume, bucket, FS..." value="${escapeHtml(stSearchFilter)}" oninput="stSearchFilter=this.value; renderStorageBodyOnly(false);" />
           <button type="button" class="btn-primary" onclick="syncStorageNow()" ${isStorageSyncing ? "disabled" : ""}>
             ${isStorageSyncing ? "Syncing Storage..." : "Sync Storage"}
@@ -12063,18 +12095,18 @@
       const controlsEl = document.getElementById("secSyncControlsBar");
       if (controlsEl) {
         const tenOpts = [{ value: "ALL", label: "All Tenancies", color: "#64748b" }, ...ociTenancies.map(t => ({ value: t.id, label: t.tenancy_name || "Tenancy", color: "#c74634" }))];
-        const regs = Array.from(new Set([
+        const regs = getOciTenancyRegions(secTenancyFilter, [
           ...(securityData.network_firewalls || []),
           ...(securityData.waf_firewalls || []),
           ...(securityData.identity_domains || []),
           ...(securityData.network_sources || []),
           ...(securityData.iam_policies || []),
           ...(securityData.compartments || [])
-        ].map(x => x.region || x.home_region).filter(Boolean))).sort();
+        ]);
         const regOpts = [{ value: "ALL", label: "All Regions", color: "#64748b" }, ...regs.map(r => ({ value: r, label: r, color: "#0ea5e9" }))];
         controlsEl.innerHTML = `
           ${buildGraphicDropdown("secTen", "sec_tenancy", secTenancyFilter, tenOpts, "#c74634")}
-          ${buildGraphicDropdown("secReg", "sec_region", secRegionFilter, regOpts, "#0ea5e9")}
+          ${secTenancyFilter !== "ALL" ? buildGraphicDropdown("secReg", "sec_region", secRegionFilter, regOpts, "#0ea5e9") : ""}
           <input type="text" class="filter-input" id="secSearchBox" placeholder="Search firewall, policy, domain, compartment..." value="${escapeHtml(secSearchFilter)}" oninput="secSearchFilter=this.value; renderSecurityBodyOnly(false);" />
           <button type="button" class="btn-primary" onclick="syncSecurityNow()" ${isSecSyncing ? "disabled" : ""}>
             ${isSecSyncing ? "Syncing Security..." : "Sync Security"}
@@ -12686,9 +12718,15 @@
           ...allRegs.map(r => ({ value: r, label: r, color: "#0ea5e9" }))
         ];
 
+        const lbAllRegs = getOciTenancyRegions(lbTenancyFilter, [...(lbData.application_lbs || []), ...(lbData.network_lbs || [])]);
+        const lbRegionOpts = [
+          { value: "ALL", label: "All Regions", color: "#64748b" },
+          ...lbAllRegs.map(r => ({ value: r, label: r, color: "#0ea5e9" }))
+        ];
+
         controlsEl.innerHTML = `
           ${buildGraphicDropdown("lbTenancy", "lb_tenancy", lbTenancyFilter, tenancyOpts, "#c74634")}
-          ${buildGraphicDropdown("lbRegion", "lb_region", lbRegionFilter, regionOpts, "#0ea5e9")}
+          ${lbTenancyFilter !== "ALL" ? buildGraphicDropdown("lbRegion", "lb_region", lbRegionFilter, lbRegionOpts, "#0ea5e9") : ""}
           <input type="text" class="filter-input" id="lbSearchBox" placeholder="Search LB, IP, VCN..." value="${escapeHtml(lbSearchFilter)}" oninput="lbSearchFilter=this.value; renderLbBodyOnly(false);" />
           <button type="button" class="btn-primary" onclick="syncLbNow()" ${isLbSyncing ? "disabled" : ""}>
             ${isLbSyncing ? "Syncing Load Balancers..." : "Sync Load Balancers"}
@@ -14125,9 +14163,15 @@
           { value: "ALL", label: "All Regions", color: "#64748b" },
           ...allRegs.map(r => ({ value: r, label: r, color: "#0ea5e9" }))
         ];
+        const ccAllRegs = getOciTenancyRegions(ccTenancyFilter, [...(ccData.ipsec_connections || []), ...(ccData.drgs || []), ...(ccData.api_gateways || []), ...(ccData.virtual_circuits || [])]);
+        const ccRegionOpts = [
+          { value: "ALL", label: "All Regions", color: "#64748b" },
+          ...ccAllRegs.map(r => ({ value: r, label: r, color: "#0ea5e9" }))
+        ];
+
         controlsEl.innerHTML = `
           ${buildGraphicDropdown("ccTenancy", "cc_tenancy", ccTenancyFilter, tenancyOpts, "#c74634")}
-          ${buildGraphicDropdown("ccRegion", "cc_region", ccRegionFilter, regionOpts, "#0ea5e9")}
+          ${ccTenancyFilter !== "ALL" ? buildGraphicDropdown("ccRegion", "cc_region", ccRegionFilter, ccRegionOpts, "#0ea5e9") : ""}
           <input type="text" class="filter-input" id="ccSearchBox" placeholder="Search IPsec, DRG, attachment, route..." value="${escapeHtml(ccSearchFilter)}" oninput="ccSearchFilter=this.value; renderCcBodyOnly(false);" />
           <button type="button" class="btn-primary" onclick="syncCcNow()" ${isCcSyncing ? "disabled" : ""}>
             ${isCcSyncing ? "Syncing Connectivity..." : "Sync Connectivity"}

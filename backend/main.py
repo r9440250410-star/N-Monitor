@@ -1426,13 +1426,100 @@ def get_oci_network():
     }
 
 
-@app.post("/api/network/sync")
-async def trigger_oci_network_sync():
-    cache = await run_sync_locked()
-    return {
-        "summary": _compute_summary(cache),
-        **cache,
+def _run_scoped_oci_sync(
+    fn,
+    empty_fn,
+    loader,
+    saver,
+    keys: List[str],
+    tenancy_id: Optional[str] = None,
+    region: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Sync one OCI domain, optionally scoped to a single tenancy_id and/or region."""
+    t_filter = tenancy_id if tenancy_id and tenancy_id != "ALL" else None
+    r_filter = region if region and region != "ALL" else None
+
+    tenancies = load_tenancies()
+    enabled_tenancies = [t for t in tenancies if t.get("enabled", True)]
+    if t_filter:
+        enabled_tenancies = [t for t in enabled_tenancies if t.get("id") == t_filter]
+    if r_filter:
+        enabled_tenancies = [{**t, "_region_filter": r_filter} for t in enabled_tenancies]
+
+    now_dt = datetime.now(timezone.utc)
+    next_dt = now_dt + timedelta(minutes=SYNC_INTERVAL_MINUTES)
+    now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    next_iso = next_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # Full un-scoped sync starts fresh; scoped sync preserves other tenancies/regions
+    cache = empty_fn() if (not t_filter and not r_filter) else loader()
+    for k in keys:
+        if k not in cache or not isinstance(cache[k], list):
+            cache[k] = []
+
+    if t_filter or r_filter:
+        def _keep_item(item: dict) -> bool:
+            if not isinstance(item, dict):
+                return True
+            t_match = (not t_filter) or (item.get("tenancy_id") == t_filter)
+            r_match = (not r_filter) or ((item.get("region") or item.get("home_region")) == r_filter)
+            return not (t_match and r_match)
+
+        for k in keys:
+            cache[k] = [it for it in cache[k] if _keep_item(it)]
+
+    errors: List[str] = []
+    tenancy_results: List[dict] = []
+    for tenancy in enabled_tenancies:
+        try:
+            res = fn(tenancy)
+            for k in keys:
+                cache[k].extend(res.get(k, []))
+            tenancy_results.append({
+                "tenancy_id": tenancy["id"],
+                "tenancy_name": tenancy["tenancy_name"],
+                "status": "ok",
+                "regions": res.get("regions", []),
+            })
+        except Exception as exc:
+            errors.append(f"{tenancy.get('tenancy_name', tenancy.get('id'))}: {exc}")
+            tenancy_results.append({
+                "tenancy_id": tenancy["id"],
+                "tenancy_name": tenancy["tenancy_name"],
+                "status": "error",
+                "regions": [],
+                "message": str(exc),
+            })
+
+    cache["sync_info"] = {
+        "last_sync_at": now_iso,
+        "next_sync_at": next_iso,
+        "sync_interval_minutes": SYNC_INTERVAL_MINUTES,
+        "is_syncing": False,
+        "last_error": " | ".join(errors),
+        "tenancy_results": tenancy_results,
     }
+    saver(cache)
+    return cache
+
+
+@app.post("/api/network/sync")
+async def trigger_oci_network_sync(tenancy_id: Optional[str] = None, region: Optional[str] = None):
+    if (tenancy_id and tenancy_id != "ALL") or (region and region != "ALL"):
+        async with sync_lock:
+            cache = await asyncio.to_thread(
+                _run_scoped_oci_sync,
+                sync_tenancy_networking,
+                empty_network_cache,
+                load_network_cache,
+                save_network_cache,
+                ["vcns", "subnets", "route_tables", "security_lists", "nsgs", "gateways"],
+                tenancy_id,
+                region,
+            )
+    else:
+        cache = await run_sync_locked()
+    return {"summary": _compute_summary(cache), **cache}
 
 
 @app.get("/api/instances/oci")
@@ -1445,12 +1532,22 @@ def get_oci_instances():
 
 
 @app.post("/api/instances/sync")
-async def trigger_oci_instances_sync():
-    cache = await run_compute_sync_locked()
-    return {
-        "summary": _compute_instances_summary(cache),
-        **cache,
-    }
+async def trigger_oci_instances_sync(tenancy_id: Optional[str] = None, region: Optional[str] = None):
+    if (tenancy_id and tenancy_id != "ALL") or (region and region != "ALL"):
+        async with sync_lock:
+            cache = await asyncio.to_thread(
+                _run_scoped_oci_sync,
+                sync_tenancy_compute,
+                empty_compute_cache,
+                load_compute_cache,
+                save_compute_cache,
+                ["instances", "maintenance_events", "dedicated_hosts", "instance_configs", "instance_pools", "autoscaling_configs", "capacity_reservations", "custom_images", "reserved_public_ips"],
+                tenancy_id,
+                region,
+            )
+    else:
+        cache = await run_compute_sync_locked()
+    return {"summary": _compute_instances_summary(cache), **cache}
 
 
 @app.get("/api/storage/oci")
@@ -1463,12 +1560,22 @@ def get_oci_storage():
 
 
 @app.post("/api/storage/sync")
-async def trigger_oci_storage_sync():
-    cache = await run_storage_sync_locked()
-    return {
-        "summary": _compute_storage_summary(cache),
-        **cache,
-    }
+async def trigger_oci_storage_sync(tenancy_id: Optional[str] = None, region: Optional[str] = None):
+    if (tenancy_id and tenancy_id != "ALL") or (region and region != "ALL"):
+        async with sync_lock:
+            cache = await asyncio.to_thread(
+                _run_scoped_oci_sync,
+                sync_tenancy_storage,
+                empty_storage_cache,
+                load_storage_cache,
+                save_storage_cache,
+                ["block_volumes", "block_volume_backups", "block_volume_replicas", "boot_volumes", "boot_volume_backups", "boot_volume_replicas", "volume_groups", "volume_group_backups", "volume_group_replicas", "backup_policies", "file_systems", "mount_targets", "outbound_connectors", "snapshot_policies", "buckets", "private_endpoints"],
+                tenancy_id,
+                region,
+            )
+    else:
+        cache = await run_storage_sync_locked()
+    return {"summary": _compute_storage_summary(cache), **cache}
 
 
 @app.get("/api/load-balancers/oci")
@@ -1481,12 +1588,22 @@ def get_oci_load_balancers():
 
 
 @app.post("/api/load-balancers/sync")
-async def trigger_oci_lb_sync():
-    cache = await run_lb_sync_locked()
-    return {
-        "summary": _compute_lb_summary(cache),
-        **cache,
-    }
+async def trigger_oci_lb_sync(tenancy_id: Optional[str] = None, region: Optional[str] = None):
+    if (tenancy_id and tenancy_id != "ALL") or (region and region != "ALL"):
+        async with sync_lock:
+            cache = await asyncio.to_thread(
+                _run_scoped_oci_sync,
+                sync_tenancy_load_balancers,
+                empty_lb_cache,
+                load_lb_cache,
+                save_lb_cache,
+                ["application_lbs", "network_lbs"],
+                tenancy_id,
+                region,
+            )
+    else:
+        cache = await run_lb_sync_locked()
+    return {"summary": _compute_lb_summary(cache), **cache}
 
 
 @app.get("/api/connectivity/oci")
@@ -1630,12 +1747,22 @@ def get_oci_oke_metrics_history(cluster_id: str, hours: float = 24):
 
 
 @app.post("/api/connectivity/sync")
-async def trigger_oci_connectivity_sync():
-    cache = await run_connectivity_sync_locked()
-    return {
-        "summary": _compute_connectivity_summary(cache),
-        **cache,
-    }
+async def trigger_oci_connectivity_sync(tenancy_id: Optional[str] = None, region: Optional[str] = None):
+    if (tenancy_id and tenancy_id != "ALL") or (region and region != "ALL"):
+        async with sync_lock:
+            cache = await asyncio.to_thread(
+                _run_scoped_oci_sync,
+                sync_tenancy_connectivity,
+                empty_connectivity_cache,
+                load_connectivity_cache,
+                save_connectivity_cache,
+                ["ipsec_connections", "cpes", "drgs", "api_gateways", "apis", "kubernetes_clusters", "virtual_circuits", "cross_connect_groups", "cross_connects"],
+                tenancy_id,
+                region,
+            )
+    else:
+        cache = await run_connectivity_sync_locked()
+    return {"summary": _compute_connectivity_summary(cache), **cache}
 
 
 @app.get("/oci-db-ui.js")
@@ -1761,18 +1888,41 @@ def get_oci_security():
 
 
 @app.post("/api/security/sync")
-async def trigger_oci_security_sync():
-    cache = await run_security_sync_locked()
+async def trigger_oci_security_sync(tenancy_id: Optional[str] = None, region: Optional[str] = None):
+    if (tenancy_id and tenancy_id != "ALL") or (region and region != "ALL"):
+        async with sync_lock:
+            cache = await asyncio.to_thread(
+                _run_scoped_oci_sync,
+                sync_tenancy_security,
+                empty_security_cache,
+                load_security_cache,
+                save_security_cache,
+                ["network_firewalls", "waf_firewalls", "identity_domains", "network_sources", "iam_policies", "compartments"],
+                tenancy_id,
+                region,
+            )
+    else:
+        cache = await run_security_sync_locked()
     return {"summary": _compute_security_summary(cache), **cache}
 
 
 @app.post("/api/databases/oci/sync")
-async def trigger_oci_databases_sync():
-    cache = await run_oci_db_sync_locked()
-    return {
-        "summary": _compute_oci_db_summary(cache),
-        **cache,
-    }
+async def trigger_oci_databases_sync(tenancy_id: Optional[str] = None, region: Optional[str] = None):
+    if (tenancy_id and tenancy_id != "ALL") or (region and region != "ALL"):
+        async with sync_lock:
+            cache = await asyncio.to_thread(
+                _run_scoped_oci_sync,
+                sync_tenancy_databases,
+                empty_oci_db_cache,
+                load_oci_db_cache,
+                save_oci_db_cache,
+                ["databases", "backups"],
+                tenancy_id,
+                region,
+            )
+    else:
+        cache = await run_oci_db_sync_locked()
+    return {"summary": _compute_oci_db_summary(cache), **cache}
 
 
 def empty_oracle_services_cache() -> Dict[str, Any]:
@@ -1893,8 +2043,21 @@ def get_oracle_services_oci():
 
 
 @app.post("/api/oracle-services/oci/sync")
-async def trigger_oracle_services_sync():
-    cache = await run_oracle_services_sync_locked()
+async def trigger_oracle_services_sync(tenancy_id: Optional[str] = None, region: Optional[str] = None):
+    if (tenancy_id and tenancy_id != "ALL") or (region and region != "ALL"):
+        async with sync_lock:
+            cache = await asyncio.to_thread(
+                _run_scoped_oci_sync,
+                sync_tenancy_oracle_services,
+                empty_oracle_services_cache,
+                load_oracle_services_cache,
+                save_oracle_services_cache,
+                ["functions_apps", "container_instances", "ocir_repos", "artifact_repos", "stream_pools", "streams", "kafka_connect_configs", "connectors", "queues"],
+                tenancy_id,
+                region,
+            )
+    else:
+        cache = await run_oracle_services_sync_locked()
     return {"summary": _compute_oracle_services_summary(cache), **cache}
 
 

@@ -220,7 +220,10 @@ def _list_compartments(identity_client: oci.identity.IdentityClient, tenancy: di
 
 
 def _list_subscribed_regions(identity_client: oci.identity.IdentityClient, tenancy: dict) -> List[str]:
-    """Return active subscribed OCI region names for the tenancy."""
+    """Return active subscribed OCI region names for the tenancy (or a single filtered region)."""
+    rf = tenancy.get("_region_filter")
+    if rf and rf != "ALL":
+        return [str(rf)]
     try:
         subs = identity_client.list_region_subscriptions(tenancy_id=tenancy["tenancy_ocid"]).data
         active = [
