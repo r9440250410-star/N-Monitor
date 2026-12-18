@@ -113,6 +113,7 @@ def sync_tenancy_databases(tenancy: dict) -> Dict[str, Any]:
         mysql_rep_client = oci.mysql.ReplicasClient(reg_cfg)
         mysql_wr_client = oci.mysql.WorkRequestsClient(reg_cfg)
         psql_client = oci.psql.PostgresqlClient(reg_cfg)
+        nosql_client = oci.nosql.NosqlClient(reg_cfg)
 
         lookups = _build_net_lookups(vcn_client, compartments)
         sub_map = lookups["subnets"]
@@ -675,6 +676,324 @@ def sync_tenancy_databases(tenancy: dict) -> Dict[str, Any]:
                     "tenancy_name": t_name,
                     "is_ha": len(insts) > 1,
                     "child_nodes": insts,
+                })
+
+        # ------------------------------------------------------------------
+        # 5. Exadata Cloud Service (ExaCS / ExaCC)
+        # ------------------------------------------------------------------
+        for comp_id, comp_name in compartments.items():
+            # 5a. ExaCS Cloud Exadata Infrastructures
+            try:
+                exacs_infras = _safe_list_all(db_client.list_cloud_exadata_infrastructures, compartment_id=comp_id)
+            except Exception:
+                exacs_infras = []
+            for exa in exacs_infras:
+                mw = getattr(exa, "maintenance_window", None)
+                databases.append({
+                    "id": exa.id,
+                    "display_name": getattr(exa, "display_name", "") or exa.id,
+                    "db_name": getattr(exa, "display_name", "") or "-",
+                    "service_family": "Exadata Cloud Service",
+                    "engine": "ExaCS Infrastructure",
+                    "engine_version": getattr(exa, "shape", "-") or "-",
+                    "lifecycle_state": getattr(exa, "lifecycle_state", "-") or "-",
+                    "shape": getattr(exa, "shape", "-") or "-",
+                    "size_display": f"{getattr(exa, 'compute_count', '-') or '-'} Compute · {getattr(exa, 'storage_count', '-') or '-'} Storage · {getattr(exa, 'total_storage_size_in_gbs', '-') or '-'} GB",
+                    "compute_count": getattr(exa, "activated_storage_count", None) or getattr(exa, "compute_count", None),
+                    "compute_model": "Compute Nodes",
+                    "storage_gb": getattr(exa, "total_storage_size_in_gbs", None),
+                    "auto_scaling": False,
+                    "storage_auto_scaling": False,
+                    "cpu_percent": None,
+                    "memory_percent": None,
+                    "storage_percent": None,
+                    "active_sessions": None,
+                    "endpoint": "-",
+                    "port": None,
+                    "connection_strings": {
+                        "compute_nodes": str(getattr(exa, "compute_count", "-") or "-"),
+                        "storage_servers": str(getattr(exa, "storage_count", "-") or "-"),
+                        "cpu_count": str(getattr(exa, "cpu_count", "-") or "-"),
+                        "memory_gbs": str(getattr(exa, "memory_size_in_gbs", "-") or "-"),
+                    },
+                    "mtls_required": False,
+                    "whitelisted_ips": [],
+                    "vcn_name": "-",
+                    "subnet_name": "-",
+                    "nsg_names": [],
+                    "license_model": "-",
+                    "data_guard_enabled": False,
+                    "dataguard_details": None,
+                    "maintenance_display": getattr(mw, "preference", "Managed") if mw else "Managed",
+                    "backups_count": 0,
+                    "freeform_tags": dict(getattr(exa, "freeform_tags", None) or {}),
+                    "defined_tags": dict(getattr(exa, "defined_tags", None) or {}),
+                    "time_created": _serialize_dt(getattr(exa, "time_created", None)),
+                    "compartment_id": comp_id,
+                    "compartment_name": comp_name,
+                    "region": region,
+                    "availability_domain": getattr(exa, "availability_domain", region) or region,
+                    "tenancy_id": t_id,
+                    "tenancy_name": t_name,
+                    "is_ha": True,
+                    "child_nodes": [],
+                })
+
+            # 5b. ExaCS Cloud VM Clusters
+            try:
+                exacs_vmcs = _safe_list_all(db_client.list_cloud_vm_clusters, compartment_id=comp_id)
+            except Exception:
+                exacs_vmcs = []
+            for vmc in exacs_vmcs:
+                sub_id = getattr(vmc, "subnet_id", "") or ""
+                sub_info = sub_map.get(sub_id, {})
+                vcn_id = sub_info.get("vcn_id", "")
+                nsg_ids = list(getattr(vmc, "nsg_ids", None) or [])
+                nodes = []
+                try:
+                    for dn in _safe_list_all(db_client.list_db_nodes, compartment_id=comp_id, vm_cluster_id=vmc.id):
+                        nodes.append({
+                            "id": dn.id,
+                            "hostname": getattr(dn, "hostname", "") or dn.id,
+                            "lifecycle_state": getattr(dn, "lifecycle_state", "-") or "-",
+                            "fault_domain": getattr(dn, "fault_domain", "-") or "-",
+                            "software_storage_size_in_gb": getattr(dn, "software_storage_size_in_gb", None),
+                        })
+                except Exception:
+                    pass
+                sto_tb = getattr(vmc, "data_storage_size_in_tbs", None)
+                databases.append({
+                    "id": vmc.id,
+                    "display_name": getattr(vmc, "display_name", "") or vmc.id,
+                    "db_name": getattr(vmc, "cluster_name", "") or getattr(vmc, "display_name", "") or "-",
+                    "service_family": "Exadata Cloud Service",
+                    "engine": "ExaCS VM Cluster",
+                    "engine_version": getattr(vmc, "gi_version", "-") or "-",
+                    "lifecycle_state": getattr(vmc, "lifecycle_state", "-") or "-",
+                    "shape": getattr(vmc, "shape", "-") or "-",
+                    "size_display": f"{getattr(vmc, 'cpu_core_count', '-') or '-'} OCPU · {getattr(vmc, 'memory_size_in_gbs', '-') or '-'} GB RAM · {sto_tb or '-'} TB",
+                    "compute_count": getattr(vmc, "cpu_core_count", None),
+                    "compute_model": "OCPU",
+                    "storage_gb": (sto_tb * 1024) if sto_tb else None,
+                    "auto_scaling": False,
+                    "storage_auto_scaling": False,
+                    "cpu_percent": None,
+                    "memory_percent": None,
+                    "storage_percent": None,
+                    "active_sessions": None,
+                    "endpoint": getattr(vmc, "scan_dns_name", "-") or "-",
+                    "port": getattr(vmc, "listener_port", 1521),
+                    "connection_strings": {
+                        "scan_dns": getattr(vmc, "scan_dns_name", "-") or "-",
+                        "domain": getattr(vmc, "domain", "-") or "-",
+                        "gi_version": getattr(vmc, "gi_version", "-") or "-",
+                    },
+                    "mtls_required": False,
+                    "whitelisted_ips": [],
+                    "vcn_name": vcn_map.get(vcn_id, "-"),
+                    "subnet_name": sub_info.get("name", "-") if sub_id else "-",
+                    "nsg_names": [nsg_map.get(nid, nid) for nid in nsg_ids],
+                    "license_model": getattr(vmc, "license_model", "-") or "-",
+                    "data_guard_enabled": False,
+                    "dataguard_details": None,
+                    "maintenance_display": "Managed",
+                    "backups_count": 0,
+                    "freeform_tags": dict(getattr(vmc, "freeform_tags", None) or {}),
+                    "defined_tags": dict(getattr(vmc, "defined_tags", None) or {}),
+                    "time_created": _serialize_dt(getattr(vmc, "time_created", None)),
+                    "compartment_id": comp_id,
+                    "compartment_name": comp_name,
+                    "region": region,
+                    "availability_domain": region,
+                    "tenancy_id": t_id,
+                    "tenancy_name": t_name,
+                    "is_ha": len(nodes) > 1,
+                    "child_nodes": nodes,
+                })
+
+            # 5c. ExaCC Infrastructures & VM Clusters
+            try:
+                exacc_infras = _safe_list_all(db_client.list_exadata_infrastructures, compartment_id=comp_id)
+            except Exception:
+                exacc_infras = []
+            for exa in exacc_infras:
+                databases.append({
+                    "id": exa.id,
+                    "display_name": getattr(exa, "display_name", "") or exa.id,
+                    "db_name": getattr(exa, "display_name", "") or "-",
+                    "service_family": "Exadata Cloud Service",
+                    "engine": "ExaCC Infrastructure",
+                    "engine_version": getattr(exa, "shape", "-") or "-",
+                    "lifecycle_state": getattr(exa, "lifecycle_state", "-") or "-",
+                    "shape": getattr(exa, "shape", "-") or "-",
+                    "size_display": f"{getattr(exa, 'compute_count', '-') or '-'} Compute · {getattr(exa, 'storage_count', '-') or '-'} Storage · {getattr(exa, 'data_storage_size_in_tbs', '-') or '-'} TB",
+                    "compute_count": getattr(exa, "compute_count", None),
+                    "compute_model": "Compute Nodes",
+                    "storage_gb": (getattr(exa, "data_storage_size_in_tbs", 0) or 0) * 1024 or None,
+                    "auto_scaling": False,
+                    "storage_auto_scaling": False,
+                    "cpu_percent": None,
+                    "memory_percent": None,
+                    "storage_percent": None,
+                    "active_sessions": None,
+                    "endpoint": getattr(exa, "cloud_control_plane_server1", "-") or "-",
+                    "port": None,
+                    "connection_strings": {
+                        "cloud_cp_1": getattr(exa, "cloud_control_plane_server1", "-") or "-",
+                        "cloud_cp_2": getattr(exa, "cloud_control_plane_server2", "-") or "-",
+                    },
+                    "mtls_required": False,
+                    "whitelisted_ips": [],
+                    "vcn_name": "-",
+                    "subnet_name": "-",
+                    "nsg_names": [],
+                    "license_model": "-",
+                    "data_guard_enabled": False,
+                    "dataguard_details": None,
+                    "maintenance_display": "Managed",
+                    "backups_count": 0,
+                    "freeform_tags": dict(getattr(exa, "freeform_tags", None) or {}),
+                    "defined_tags": dict(getattr(exa, "defined_tags", None) or {}),
+                    "time_created": _serialize_dt(getattr(exa, "time_created", None)),
+                    "compartment_id": comp_id,
+                    "compartment_name": comp_name,
+                    "region": region,
+                    "availability_domain": region,
+                    "tenancy_id": t_id,
+                    "tenancy_name": t_name,
+                    "is_ha": True,
+                    "child_nodes": [],
+                })
+
+            try:
+                exacc_vmcs = _safe_list_all(db_client.list_vm_clusters, compartment_id=comp_id)
+            except Exception:
+                exacc_vmcs = []
+            for vmc in exacc_vmcs:
+                sto_tb = getattr(vmc, "data_storage_size_in_tbs", None)
+                databases.append({
+                    "id": vmc.id,
+                    "display_name": getattr(vmc, "display_name", "") or vmc.id,
+                    "db_name": getattr(vmc, "display_name", "") or "-",
+                    "service_family": "Exadata Cloud Service",
+                    "engine": "ExaCC VM Cluster",
+                    "engine_version": getattr(vmc, "gi_version", "-") or "-",
+                    "lifecycle_state": getattr(vmc, "lifecycle_state", "-") or "-",
+                    "shape": getattr(vmc, "shape", "-") or "-",
+                    "size_display": f"{getattr(vmc, 'cpus_enabled', '-') or '-'} OCPU · {getattr(vmc, 'memory_size_in_gbs', '-') or '-'} GB RAM · {sto_tb or '-'} TB",
+                    "compute_count": getattr(vmc, "cpus_enabled", None),
+                    "compute_model": "OCPU",
+                    "storage_gb": (sto_tb * 1024) if sto_tb else None,
+                    "auto_scaling": False,
+                    "storage_auto_scaling": False,
+                    "cpu_percent": None,
+                    "memory_percent": None,
+                    "storage_percent": None,
+                    "active_sessions": None,
+                    "endpoint": "-",
+                    "port": None,
+                    "connection_strings": {"gi_version": getattr(vmc, "gi_version", "-") or "-"},
+                    "mtls_required": False,
+                    "whitelisted_ips": [],
+                    "vcn_name": "-",
+                    "subnet_name": "-",
+                    "nsg_names": [],
+                    "license_model": getattr(vmc, "license_model", "-") or "-",
+                    "data_guard_enabled": False,
+                    "dataguard_details": None,
+                    "maintenance_display": "Managed",
+                    "backups_count": 0,
+                    "freeform_tags": dict(getattr(vmc, "freeform_tags", None) or {}),
+                    "defined_tags": dict(getattr(vmc, "defined_tags", None) or {}),
+                    "time_created": _serialize_dt(getattr(vmc, "time_created", None)),
+                    "compartment_id": comp_id,
+                    "compartment_name": comp_name,
+                    "region": region,
+                    "availability_domain": region,
+                    "tenancy_id": t_id,
+                    "tenancy_name": t_name,
+                    "is_ha": True,
+                    "child_nodes": [],
+                })
+
+            # --------------------------------------------------------------
+            # 6. OCI NoSQL Database
+            # --------------------------------------------------------------
+            try:
+                ns_res = nosql_client.list_tables(compartment_id=comp_id).data
+                ns_items = getattr(ns_res, "items", None) or []
+            except Exception:
+                ns_items = []
+            for nt_sum in ns_items:
+                try:
+                    nt = nosql_client.get_table(table_name_or_id=nt_sum.id).data
+                except Exception:
+                    nt = nt_sum
+                tl = getattr(nt, "table_limits", None)
+                cap_mode = getattr(tl, "capacity_mode", "PROVISIONED") if tl else "-"
+                max_ru = getattr(tl, "max_read_units", None) if tl else None
+                max_wu = getattr(tl, "max_write_units", None) if tl else None
+                max_gb = getattr(tl, "max_storage_in_gbs", None) if tl else None
+                indexes = []
+                try:
+                    idx_res = nosql_client.list_indexes(table_name_or_id=nt.id).data
+                    for ix in (getattr(idx_res, "items", None) or []):
+                        indexes.append({
+                            "name": getattr(ix, "name", "-") or "-",
+                            "lifecycle_state": getattr(ix, "lifecycle_state", "-") or "-",
+                            "keys": [getattr(k, "column_name", "") for k in (getattr(ix, "keys", None) or [])],
+                        })
+                except Exception:
+                    pass
+                databases.append({
+                    "id": nt.id,
+                    "display_name": getattr(nt, "name", "") or nt.id,
+                    "db_name": getattr(nt, "name", "") or "-",
+                    "service_family": "NoSQL Database",
+                    "engine": "OCI NoSQL",
+                    "engine_version": str(cap_mode or "-"),
+                    "lifecycle_state": getattr(nt, "lifecycle_state", "-") or "-",
+                    "shape": str(cap_mode or "-"),
+                    "size_display": f"{cap_mode} · {max_ru or 0} RCU · {max_wu or 0} WCU · {max_gb or 0} GB",
+                    "compute_count": max_ru,
+                    "compute_model": "Read Units",
+                    "storage_gb": max_gb,
+                    "auto_scaling": bool(getattr(nt, "is_auto_reclaimable", False)),
+                    "storage_auto_scaling": False,
+                    "cpu_percent": None,
+                    "memory_percent": None,
+                    "storage_percent": None,
+                    "active_sessions": None,
+                    "endpoint": f"nosql.{region}.oci.oraclecloud.com",
+                    "port": 443,
+                    "connection_strings": {
+                        "capacity_mode": str(cap_mode or "-"),
+                        "read_units": str(max_ru or 0),
+                        "write_units": str(max_wu or 0),
+                        "storage_gb": str(max_gb or 0),
+                        "ddl": getattr(nt, "ddl_statement", "-") or "-",
+                    },
+                    "mtls_required": False,
+                    "whitelisted_ips": [],
+                    "vcn_name": "-",
+                    "subnet_name": "-",
+                    "nsg_names": [],
+                    "license_model": "OCI Managed",
+                    "data_guard_enabled": bool(getattr(nt, "is_multi_region", False)),
+                    "dataguard_details": None,
+                    "maintenance_display": "Managed",
+                    "backups_count": 0,
+                    "freeform_tags": dict(getattr(nt, "freeform_tags", None) or {}),
+                    "defined_tags": dict(getattr(nt, "defined_tags", None) or {}),
+                    "time_created": _serialize_dt(getattr(nt, "time_created", None)),
+                    "compartment_id": comp_id,
+                    "compartment_name": comp_name,
+                    "region": region,
+                    "availability_domain": region,
+                    "tenancy_id": t_id,
+                    "tenancy_name": t_name,
+                    "is_ha": bool(getattr(nt, "is_multi_region", False)),
+                    "child_nodes": indexes,
                 })
 
     return {

@@ -7,7 +7,7 @@
 
 let ociDbData = {
   sync_info: { last_sync_at: null, next_sync_at: null, sync_interval_minutes: 60, is_syncing: false, last_error: "" },
-  summary: { total_databases: 0, available_databases: 0, autonomous_dbs: 0, base_dbs: 0, mysql_dbs: 0, postgresql_dbs: 0, total_backups: 0 },
+  summary: { total_databases: 0, available_databases: 0, autonomous_dbs: 0, base_dbs: 0, mysql_dbs: 0, postgresql_dbs: 0, exadata_dbs: 0, nosql_dbs: 0, total_backups: 0 },
   databases: [],
   backups: []
 };
@@ -15,6 +15,8 @@ let ociDbTopTab = "databases"; // "databases" | "autonomous" | "base" | "mysql" 
 let ociDbTenancyFilter = "ALL";
 let ociDbRegionFilter = "ALL";
 let ociDbCompartmentFilter = "ALL";
+let ociDbVcnFilter = "ALL";
+let ociDbSubnetFilter = "ALL";
 let ociDbStateFilter = "ALL";
 let ociDbSearchFilter = "";
 let ociDbExpandedKeys = new Set();
@@ -42,6 +44,8 @@ const OCI_DB_TOP_TABS = [
   { id: "base", label: "Base DB Service" },
   { id: "mysql", label: "MySQL HeatWave" },
   { id: "postgresql", label: "PostgreSQL" },
+  { id: "exadata", label: "Exadata (ExaCS / ExaCC)" },
+  { id: "nosql", label: "NoSQL Database" },
   { id: "backups", label: "Backups & Snapshots" }
 ];
 
@@ -437,6 +441,8 @@ function renderOciDatabasesModule(container, stageClass) {
     if (ociDbTenancyFilter !== "ALL" && item.tenancy_name !== ociDbTenancyFilter) return false;
     if (ociDbRegionFilter !== "ALL" && item.region !== ociDbRegionFilter) return false;
     if (ociDbCompartmentFilter !== "ALL" && item.compartment_name !== ociDbCompartmentFilter) return false;
+    if (ociDbVcnFilter !== "ALL" && item.vcn_name && item.vcn_name !== ociDbVcnFilter) return false;
+    if (ociDbSubnetFilter !== "ALL" && item.subnet_name && item.subnet_name !== ociDbSubnetFilter) return false;
     if (ociDbStateFilter !== "ALL" && item.lifecycle_state !== ociDbStateFilter) return false;
     if (!q) return true;
     const blob = `${item.display_name || ""} ${item.db_name || ""} ${item.engine || ""} ${item.vcn_name || ""} ${item.subnet_name || ""} ${item.compartment_name || ""} ${item.endpoint || ""}`.toLowerCase();
@@ -448,7 +454,9 @@ function renderOciDatabasesModule(container, stageClass) {
     autonomous: d => d.service_family === "Autonomous Database",
     base: d => d.service_family === "Base Database Service",
     mysql: d => d.service_family === "MySQL HeatWave",
-    postgresql: d => d.service_family === "OCI PostgreSQL"
+    postgresql: d => d.service_family === "OCI PostgreSQL",
+    exadata: d => d.service_family === "Exadata Cloud Service",
+    nosql: d => d.service_family === "NoSQL Database"
   };
 
   const filteredDbs = dbsAll.filter(baseFilter).filter(tabFamilyFilter[ociDbTopTab] || (() => true));
@@ -460,6 +468,8 @@ function renderOciDatabasesModule(container, stageClass) {
     base: sum.base_dbs ?? dbsAll.filter(tabFamilyFilter.base).length,
     mysql: sum.mysql_dbs ?? dbsAll.filter(tabFamilyFilter.mysql).length,
     postgresql: sum.postgresql_dbs ?? dbsAll.filter(tabFamilyFilter.postgresql).length,
+    exadata: sum.exadata_dbs ?? dbsAll.filter(tabFamilyFilter.exadata).length,
+    nosql: sum.nosql_dbs ?? dbsAll.filter(tabFamilyFilter.nosql).length,
     backups: bkpsAll.length
   };
 
@@ -558,6 +568,25 @@ function renderOciDatabasesModule(container, stageClass) {
   const tenancyOpts = [{ value: "ALL", label: "All Tenancies", color: "#64748b" }, ...tenancies.map(t => ({ value: t, label: t, color: "#c74634" }))];
   const regionOpts = [{ value: "ALL", label: "All Regions", color: "#64748b" }, ...regions.map(r => ({ value: r, label: r, color: "#0ea5e9" }))];
   const compOpts = [{ value: "ALL", label: "All Compartments", color: "var(--comp-accent)" }, ...compartments.map(c => ({ value: c, label: c, color: "var(--comp-accent)" }))];
+  const dbVcns = Array.from(new Set([
+    ...dbsAll.map(d => d.vcn_name).filter(v => v && v !== "-"),
+    ...((typeof networkData !== "undefined" ? (networkData.vcns || []) : [])
+      .filter(v => (ociDbTenancyFilter === "ALL" || v.tenancy_name === ociDbTenancyFilter) &&
+                   (ociDbRegionFilter === "ALL" || v.region === ociDbRegionFilter) &&
+                   (ociDbCompartmentFilter === "ALL" || v.compartment_name === ociDbCompartmentFilter))
+      .map(v => v.display_name).filter(Boolean))
+  ])).sort();
+  const dbVcnOpts = [{ value: "ALL", label: "All VCNs", color: "var(--vcn-accent)" }, ...dbVcns.map(v => ({ value: v, label: v, color: "var(--vcn-accent)" }))];
+  const dbSubnets = Array.from(new Set([
+    ...dbsAll.filter(d => ociDbVcnFilter === "ALL" || d.vcn_name === ociDbVcnFilter).map(d => d.subnet_name).filter(s => s && s !== "-"),
+    ...((typeof networkData !== "undefined" ? (networkData.subnets || []) : [])
+      .filter(s => (ociDbTenancyFilter === "ALL" || s.tenancy_name === ociDbTenancyFilter) &&
+                   (ociDbRegionFilter === "ALL" || s.region === ociDbRegionFilter) &&
+                   (ociDbCompartmentFilter === "ALL" || s.compartment_name === ociDbCompartmentFilter) &&
+                   (ociDbVcnFilter === "ALL" || s.vcn_name === ociDbVcnFilter))
+      .map(s => s.display_name).filter(Boolean))
+  ])).sort();
+  const dbSubnetOpts = [{ value: "ALL", label: "All Subnets", color: "var(--subnet-accent)" }, ...dbSubnets.map(s => ({ value: s, label: s, color: "var(--subnet-accent)" }))];
   const stateOpts = [{ value: "ALL", label: "All States", color: "#16a34a" }, ...states.map(s => ({ value: s, label: s, color: ["ACTIVE", "AVAILABLE"].includes(s) ? "#16a34a" : "#64748b" }))];
 
   container.innerHTML = `
@@ -565,21 +594,18 @@ function renderOciDatabasesModule(container, stageClass) {
       <div class="sync-bar">
         <div class="sync-meta">
           <span class="sync-chip"><span class="dot-indicator" style="background-color:#10b981;"></span>Last Sync: ${escapeHtml(typeof formatUtc === "function" ? formatUtc(si.last_sync_at) : (si.last_sync_at || "Never"))}</span>
-          <span class="sync-chip"><span class="dot-indicator" style="background-color:var(--vcn-accent);"></span>Auto-Sync: Every ${escapeHtml(String(si.sync_interval_minutes || 60))} mins</span>
-          ${si.next_sync_at ? `<span class="sync-chip">Next Sync: ${escapeHtml(typeof formatUtc === "function" ? formatUtc(si.next_sync_at) : si.next_sync_at)}</span>` : ""}
         </div>
         <div class="sync-controls">
           ${typeof buildGraphicDropdown === "function" ? buildGraphicDropdown("ociDbTenancy", "oci_db_tenancy", ociDbTenancyFilter, tenancyOpts, "#c74634") : ""}
           ${typeof buildGraphicDropdown === "function" ? buildGraphicDropdown("ociDbRegion", "oci_db_region", ociDbRegionFilter, regionOpts, "#0ea5e9") : ""}
           <input type="text" class="filter-input" placeholder="Search DB, engine, VCN, IP..." value="${escapeAttr(ociDbSearchFilter)}" oninput="ociDbSearchFilter=this.value;renderPage(false);" />
-          <button type="button" class="btn-primary" onclick="syncOciDatabasesNow()" ${ociDbSyncing ? "disabled" : ""}>${ociDbSyncing ? "Syncing OCI..." : "Sync Now"}</button>
         </div>
       </div>
 
       <div class="net-tabs">
         ${OCI_DB_TOP_TABS.map(tab => `
           <button type="button" class="net-tab ${ociDbTopTab === tab.id ? "active" : ""}" data-tab="${tab.id}" onclick="setOciDbTopTab('${tab.id}')">
-            <span>${escapeHtml(tab.label)}</span>
+            ${typeof tabIconSvg==="function"?tabIconSvg(tab.id):""}<span>${escapeHtml(tab.label)}</span>
             <span class="tab-count">${countMap[tab.id] || 0}</span>
           </button>
         `).join("")}
@@ -588,6 +614,8 @@ function renderOciDatabasesModule(container, stageClass) {
       <div class="tab-toolbar">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           ${compartments.length > 0 && typeof buildGraphicDropdown === "function" ? buildGraphicDropdown("ociDbComp", "oci_db_comp", ociDbCompartmentFilter, compOpts, "var(--comp-accent)") : ""}
+          ${typeof buildGraphicDropdown === "function" ? buildGraphicDropdown("ociDbVcn", "oci_db_vcn", ociDbVcnFilter, dbVcnOpts, "var(--vcn-accent)") : ""}
+          ${typeof buildGraphicDropdown === "function" ? buildGraphicDropdown("ociDbSubnet", "oci_db_subnet", ociDbSubnetFilter, dbSubnetOpts, "var(--subnet-accent)") : ""}
           ${states.length > 0 && typeof buildGraphicDropdown === "function" ? buildGraphicDropdown("ociDbState", "oci_db_state", ociDbStateFilter, stateOpts, "#16a34a") : ""}
         </div>
         ${ociDbTopTab !== "backups" ? `

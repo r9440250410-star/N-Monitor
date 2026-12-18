@@ -95,6 +95,7 @@ let awsVpcData = {
 let awsAccountFilter = "ALL";
 let awsRegionFilter = "ALL";
 let awsVpcFilter = "ALL";
+let awsSubnetFilter = "ALL";
 let awsGatewayTypeFilter = "ALL";
 let awsSearchFilter = "";
 let awsIsSyncing = false;
@@ -130,6 +131,7 @@ let awsComputeData = {
 let awsCompAccountFilter = "ALL";
 let awsCompRegionFilter = "ALL";
 let awsCompVpcFilter = "ALL";
+let awsCompSubnetFilter = "ALL";
 let awsCompStateFilter = "ALL";
 let awsCompSearchFilter = "";
 let awsCompIsSyncing = false;
@@ -157,6 +159,8 @@ let awsLbData = {
 };
 let awsLbAccountFilter = "ALL";
 let awsLbRegionFilter = "ALL";
+let awsLbVpcFilter = "ALL";
+let awsLbSubnetFilter = "ALL";
 let awsLbSearchFilter = "";
 let awsLbIsSyncing = false;
 let expandedAwsLbItems = new Set();
@@ -498,11 +502,16 @@ function selectAwsFilter(kind, value) {
   if (kind === "account") {
     awsAccountFilter = value;
     awsVpcFilter = "ALL";
+    awsSubnetFilter = "ALL";
   } else if (kind === "region") {
     awsRegionFilter = value;
     awsVpcFilter = "ALL";
+    awsSubnetFilter = "ALL";
   } else if (kind === "vpc") {
     awsVpcFilter = value;
+    awsSubnetFilter = "ALL";
+  } else if (kind === "subnet") {
+    awsSubnetFilter = value;
   }
   renderAwsNetworkingControlsAndBody(false);
 }
@@ -512,7 +521,8 @@ function buildAwsGraphicDropdown(id, kind, selectedValue, options, dotColor) {
   const optsHtml = options.map(opt => `
     <button type="button" class="graphic-option ${opt.value === selectedValue ? "selected" : ""}" onclick="selectAwsFilter('${kind}', '${escapeAttr(opt.value)}')">
       <span class="dot-indicator" style="background-color:${opt.color || dotColor};"></span>
-      <span>${escapeHtml(opt.label)}</span>
+      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(opt.label)}</span>
+      ${opt.value === selectedValue ? `<span style="margin-left:auto;color:var(--accent);">&#10003;</span>` : ""}
     </button>
   `).join("");
   return `
@@ -743,6 +753,25 @@ async function toggleAwsAccount(id) {
   }
 }
 
+async function syncSingleAwsAccount(id, btn) {
+  if (!id) return;
+  const origTxt = btn ? btn.textContent : "Sync";
+  if (btn) { btn.disabled = true; btn.textContent = "Syncing..."; }
+  try {
+    const res = await fetch(`${API_BASE}/aws/accounts/${encodeURIComponent(id)}/sync`, { method: "POST" });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(d.detail || "AWS account sync failed");
+    await Promise.allSettled([fetchAwsAccounts(false), fetchAwsVpcData(false), fetchAwsComputeData(false), fetchAwsStorageData(false), fetchAwsLbData(false), fetchAwsDbData(false), fetchAwsCcData(false)]);
+    renderPage(false);
+    if (typeof showFwToast === "function") showFwToast("AWS account synced across all modules");
+  } catch (err) {
+    awsApiError = err.message || "AWS account sync failed";
+    renderPage(false);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = origTxt; }
+  }
+}
+
 async function deleteAwsAccount(id) {
   if (!confirm("Delete this AWS account configuration?")) return;
   try {
@@ -797,6 +826,7 @@ function renderAwsSettingsSection() {
         </td>
         <td>
           <div class="action-group">
+            <button class="btn-primary" style="padding:5px 11px;" onclick="syncSingleAwsAccount('${escapeAttr(a.id)}', this)" ${!a.enabled ? "disabled" : ""}>Sync</button>
             <button class="btn-secondary" onclick="toggleAwsAccount('${escapeAttr(a.id)}')">${a.enabled ? "Disable" : "Enable"}</button>
             <button class="btn-secondary" onclick="editAwsAccount('${escapeAttr(a.id)}')">Edit</button>
             <button class="btn-danger" onclick="deleteAwsAccount('${escapeAttr(a.id)}')">Delete</button>
@@ -884,14 +914,46 @@ function clearAwsDashRotatorPreview() {
   awsDashRotatorLeave();
 }
 
+let awsDashAccountFilter = "ALL";
+let awsDashVpcFilter = "ALL";
+let awsDashSubnetFilter = "ALL";
+
+function selectAwsDashFilter(kind, value) {
+  closeAllDropdowns();
+  if (kind === "account") {
+    awsDashAccountFilter = value;
+    awsDashVpcFilter = "ALL";
+    awsDashSubnetFilter = "ALL";
+  } else if (kind === "vpc") {
+    awsDashVpcFilter = value;
+    awsDashSubnetFilter = "ALL";
+  } else if (kind === "subnet") {
+    awsDashSubnetFilter = value;
+  }
+  renderPage(false);
+}
+
+function getAwsDashScoped() {
+  if (awsAccounts.length > 0 && (awsDashAccountFilter === "ALL" || !awsAccounts.some(a => (a.account_id || a.id) === awsDashAccountFilter || a.id === awsDashAccountFilter))) {
+    awsDashAccountFilter = awsAccounts[0].account_id || awsAccounts[0].id;
+  }
+  const subObj = awsDashSubnetFilter !== "ALL"
+    ? (awsVpcData.subnets || []).find(s => s.subnet_id === awsDashSubnetFilter)
+    : null;
+  const matchAcct = x => !awsDashAccountFilter || awsDashAccountFilter === "ALL" || _awsMatchesAccount(x, awsDashAccountFilter);
+  const vpcs = (awsVpcData.vpcs || []).filter(v => matchAcct(v) && (awsDashVpcFilter === "ALL" || v.vpc_id === awsDashVpcFilter) && (!subObj || v.vpc_id === subObj.vpc_id));
+  const subnets = (awsVpcData.subnets || []).filter(s => matchAcct(s) && (awsDashVpcFilter === "ALL" || s.vpc_id === awsDashVpcFilter) && (!subObj || s.subnet_id === subObj.subnet_id));
+  const rts = (awsVpcData.route_tables || []).filter(r => matchAcct(r) && (awsDashVpcFilter === "ALL" || r.vpc_id === awsDashVpcFilter) && (!subObj || (r.associations || []).some(a => a.subnet_id === subObj.subnet_id)));
+  const sgs = (awsVpcData.security_groups || []).filter(g => matchAcct(g) && (awsDashVpcFilter === "ALL" || g.vpc_id === awsDashVpcFilter));
+  const nacls = (awsVpcData.network_acls || []).filter(n => matchAcct(n) && (awsDashVpcFilter === "ALL" || n.vpc_id === awsDashVpcFilter) && (!subObj || (n.associations || []).some(a => a.subnet_id === subObj.subnet_id)));
+  const gws = (awsVpcData.gateways || []).filter(g => matchAcct(g) && (awsDashVpcFilter === "ALL" || !g.vpc_id || g.vpc_id === awsDashVpcFilter));
+  const eps = (awsVpcData.endpoints || []).filter(e => matchAcct(e) && (awsDashVpcFilter === "ALL" || e.vpc_id === awsDashVpcFilter) && (!subObj || (e.subnet_ids || []).includes(subObj.subnet_id)));
+  const insts = (awsComputeData.instances || []).filter(i => matchAcct(i) && (awsDashVpcFilter === "ALL" || i.vpc_id === awsDashVpcFilter) && (!subObj || i.subnet_id === subObj.subnet_id));
+  return { vpcs, subnets, rts, sgs, nacls, gws, eps, insts, subObj };
+}
+
 function buildAwsDashboardInventory() {
-  const vpcs = awsVpcData.vpcs || [];
-  const subnets = awsVpcData.subnets || [];
-  const rts = awsVpcData.route_tables || [];
-  const sgs = awsVpcData.security_groups || [];
-  const nacls = awsVpcData.network_acls || [];
-  const gws = awsVpcData.gateways || [];
-  const eps = awsVpcData.endpoints || [];
+  const { vpcs, subnets, rts, sgs, nacls, gws, eps, insts } = getAwsDashScoped();
 
   const netTotal = vpcs.length + subnets.length + rts.length + sgs.length + nacls.length + gws.length + eps.length;
   const netParts = [
@@ -904,7 +966,6 @@ function buildAwsDashboardInventory() {
     eps.length ? `${eps.length} Endpoint(s)` : ""
   ].filter(Boolean);
 
-  const insts = awsComputeData.instances || [];
   const instRun = insts.filter(i => String(i.state || "").toLowerCase() === "running").length;
   const instStop = insts.filter(i => ["stopped", "terminated", "shutting-down"].includes(String(i.state || "").toLowerCase())).length;
   const instWarn = Math.max(0, insts.length - instRun - instStop);
@@ -1300,9 +1361,10 @@ function awsDashRotatorLeave() {
 function renderAwsDashboard(container, stageClass) {
   const s = awsVpcData.summary || {};
   const cs = awsComputeData.summary || {};
-  const vpcs = awsVpcData.vpcs || [];
-  const subnets = awsVpcData.subnets || [];
-  const ec2Insts = awsComputeData.instances || [];
+  const dashScoped = getAwsDashScoped();
+  const vpcs = dashScoped.vpcs;
+  const subnets = dashScoped.subnets;
+  const ec2Insts = dashScoped.insts;
   const ec2Run = ec2Insts.filter(i => String(i.state || "").toLowerCase() === "running").length;
   const ec2Stopped = ec2Insts.filter(i => ["stopped", "terminated", "shutting-down"].includes(String(i.state || "").toLowerCase())).length;
   const pubSubnets = subnets.filter(x => x.subnet_access === "Public").length;
@@ -1378,13 +1440,10 @@ function renderAwsDashboard(container, stageClass) {
     <div class="${stageClass} line-stack">
       <div class="sync-bar">
         <div class="sync-meta">
-          <span class="sync-chip"><span class="dot-indicator" style="background:#ff9900;"></span>Cloud Context: Amazon Web Services (VPC &amp; EC2)</span>
           <span class="sync-chip"><span class="dot-indicator" style="background:#10b981;"></span>Last Sync: ${escapeHtml(formatUtc(syncInfo.last_sync_at || awsComputeData.sync_info?.last_sync_at))}</span>
-          <span class="sync-chip">Accounts: ${awsAccounts.length} (${awsAccounts.filter(a => a.enabled).length} enabled)</span>
         </div>
         <div class="sync-controls">
-          <button type="button" class="btn-secondary" onclick="openAwsModal()">+ Add AWS Account</button>
-          <button type="button" class="btn-primary" onclick="syncAwsAllNow()" ${anySyncing ? "disabled" : ""}>${anySyncing ? "Syncing AWS..." : "Sync AWS Now"}</button>
+          ${buildAwsScopedDropdown("awsDashAcct", "selectAwsDashFilter", "account", awsDashAccountFilter, awsAccounts.length > 0 ? awsAccounts.map(a => ({ value: a.account_id || a.id, label: a.account_label || a.account_id || "AWS Account", color: "#ff9900" })) : [{ value: "ALL", label: "No AWS Account", color: "#64748b" }], "#ff9900")}
         </div>
       </div>
 
@@ -1574,18 +1633,9 @@ function renderAwsNetworking(container, stageClass) {
       <div class="sync-bar">
         <div class="sync-meta">
           <span class="sync-chip">
-            <span class="dot-indicator" style="background-color:#ff9900;"></span>
-            AWS Amazon VPC
-          </span>
-          <span class="sync-chip">
             <span class="dot-indicator" style="background-color:#10b981;"></span>
             Last Sync: ${escapeHtml(formatUtc(syncInfo.last_sync_at))}
           </span>
-          <span class="sync-chip">
-            <span class="dot-indicator" style="background-color:var(--vcn-accent);"></span>
-            Auto-Sync: Every ${escapeHtml(String(syncInfo.sync_interval_minutes || 60))} mins
-          </span>
-          ${syncInfo.next_sync_at ? `<span class="sync-chip">Next Sync: ${escapeHtml(formatUtc(syncInfo.next_sync_at))}</span>` : ""}
         </div>
         <div class="sync-controls" id="awsSyncControlsBar"></div>
       </div>
@@ -1618,10 +1668,31 @@ function getAwsScopedVpcs() {
 
 function filterAwsResourceList(items, extraFn) {
   const q = awsSearchFilter.trim().toLowerCase();
+  const subObj = awsSubnetFilter !== "ALL"
+    ? (awsVpcData.subnets || []).find(s => s.subnet_id === awsSubnetFilter)
+    : null;
   return (items || []).filter(item => {
     if (!_awsMatchesAccount(item, awsAccountFilter)) return false;
     if (awsRegionFilter !== "ALL" && item.region !== awsRegionFilter) return false;
     if (awsVpcFilter !== "ALL" && item.vpc_id !== awsVpcFilter && item.id !== awsVpcFilter) return false;
+    if (subObj) {
+      if (item.vpc_id && !item.subnet_id && item.cidr_block && item.is_default !== undefined) {
+        if (item.vpc_id !== subObj.vpc_id) return false;
+      } else if (item.subnet_id && item.availability_zone && item.cidr_block) {
+        if (item.subnet_id !== subObj.subnet_id) return false;
+      } else if (item.associations !== undefined && item.routes !== undefined) {
+        const assocSubs = (item.associations || []).map(a => a.subnet_id).filter(Boolean);
+        if (assocSubs.length ? !assocSubs.includes(subObj.subnet_id) : item.vpc_id !== subObj.vpc_id) return false;
+      } else if (item.network_acl_id !== undefined) {
+        const naclSubs = (item.associations || []).map(a => a.subnet_id).filter(Boolean);
+        if (naclSubs.length ? !naclSubs.includes(subObj.subnet_id) : item.vpc_id !== subObj.vpc_id) return false;
+      } else if (item.vpc_endpoint_id !== undefined) {
+        const epSubs = item.subnet_ids || [];
+        if (epSubs.length ? !epSubs.includes(subObj.subnet_id) : item.vpc_id !== subObj.vpc_id) return false;
+      } else if (item.vpc_id && item.vpc_id !== subObj.vpc_id) {
+        return false;
+      }
+    }
     if (!q) return true;
     const txt = [
       item.display_name,
@@ -1696,9 +1767,6 @@ function renderAwsNetworkingControlsAndBody(animateBody) {
       ${buildAwsGraphicDropdown("awsAcct", "account", awsAccountFilter, acctOpts, "#ff9900")}
       ${buildAwsGraphicDropdown("awsReg", "region", awsRegionFilter, regOpts, "#0ea5e9")}
       <input type="text" class="filter-input" id="awsNetSearchBox" placeholder="Search VPC, subnet, CIDR, SG..." value="${escapeHtml(awsSearchFilter)}" oninput="awsSearchFilter=this.value; renderAwsNetworkingBodyOnly(false);" />
-      <button type="button" class="btn-primary" onclick="syncAwsVpcNow()" ${awsIsSyncing ? "disabled" : ""}>
-        ${awsIsSyncing ? "Syncing AWS..." : "Sync Now"}
-      </button>
     `;
   }
 
@@ -1715,7 +1783,7 @@ function renderAwsNetworkingControlsAndBody(animateBody) {
     };
     tabsEl.innerHTML = AWS_VPC_TABS.map(tab => `
       <button type="button" class="net-tab ${activeAwsNetTab === tab.id ? "active" : ""}" onclick="setAwsNetTab('${tab.id}')">
-        <span>${escapeHtml(tab.label)}</span>
+        ${typeof tabIconSvg==="function"?tabIconSvg(tab.id):""}<span>${escapeHtml(tab.label)}</span>
         <span class="tab-count">${cntMap[tab.id] ?? 0}</span>
       </button>
     `).join("");
@@ -1731,9 +1799,20 @@ function renderAwsNetworkingControlsAndBody(animateBody) {
         { value: "ALL", label: "All VPCs", color: "#ff9900" },
         ...scopedVpcs.map(v => ({ value: v.vpc_id, label: `${v.display_name} (${v.cidr_block})`, color: "#ff9900" }))
       ];
+      const scopedSubnets = (awsVpcData.subnets || []).filter(s => {
+        if (!_awsMatchesAccount(s, awsAccountFilter)) return false;
+        if (awsRegionFilter !== "ALL" && s.region !== awsRegionFilter) return false;
+        if (awsVpcFilter !== "ALL" && s.vpc_id !== awsVpcFilter) return false;
+        return true;
+      });
+      const subnetOpts = [
+        { value: "ALL", label: "All Subnets", color: "#0f766e" },
+        ...scopedSubnets.map(s => ({ value: s.subnet_id, label: `${s.display_name} (${s.cidr_block})`, color: "#0f766e" }))
+      ];
       toolbarEl.innerHTML = `
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           ${buildAwsGraphicDropdown("awsVpcScope", "vpc", awsVpcFilter, vpcOpts, "#ff9900")}
+          ${buildAwsGraphicDropdown("awsSubnetScope", "subnet", awsSubnetFilter, subnetOpts, "#0f766e")}
           ${activeAwsNetTab === "gateways" ? renderAwsGatewayPillsHtml() : ""}
         </div>
         <div style="display:flex;align-items:center;gap:6px;">
@@ -2480,11 +2559,16 @@ function selectAwsCompFilter(kind, value) {
   if (kind === "account") {
     awsCompAccountFilter = value;
     awsCompVpcFilter = "ALL";
+    awsCompSubnetFilter = "ALL";
   } else if (kind === "region") {
     awsCompRegionFilter = value;
     awsCompVpcFilter = "ALL";
+    awsCompSubnetFilter = "ALL";
   } else if (kind === "vpc") {
     awsCompVpcFilter = value;
+    awsCompSubnetFilter = "ALL";
+  } else if (kind === "subnet") {
+    awsCompSubnetFilter = value;
   } else if (kind === "state") {
     awsCompStateFilter = value;
   }
@@ -2496,7 +2580,8 @@ function buildAwsCompDropdown(id, kind, selectedValue, options, dotColor) {
   const optsHtml = options.map(opt => `
     <button type="button" class="graphic-option ${opt.value === selectedValue ? "selected" : ""}" onclick="selectAwsCompFilter('${kind}', '${escapeAttr(opt.value)}')">
       <span class="dot-indicator" style="background-color:${opt.color || dotColor};"></span>
-      <span>${escapeHtml(opt.label)}</span>
+      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(opt.label)}</span>
+      ${opt.value === selectedValue ? `<span style="margin-left:auto;color:var(--accent);">&#10003;</span>` : ""}
     </button>
   `).join("");
   return `
@@ -2525,18 +2610,9 @@ function renderAwsComputeModule(container, stageClass) {
       <div class="sync-bar">
         <div class="sync-meta">
           <span class="sync-chip">
-            <span class="dot-indicator" style="background-color:#ff9900;"></span>
-            AWS Amazon EC2 Compute
-          </span>
-          <span class="sync-chip">
             <span class="dot-indicator" style="background-color:#10b981;"></span>
             Last Sync: ${escapeHtml(formatUtc(syncInfo.last_sync_at))}
           </span>
-          <span class="sync-chip">
-            <span class="dot-indicator" style="background-color:var(--vcn-accent);"></span>
-            CloudWatch Telemetry: 60s · Inventory: ${escapeHtml(String(syncInfo.sync_interval_minutes || 60))} mins
-          </span>
-          ${syncInfo.next_sync_at ? `<span class="sync-chip">Next Sync: ${escapeHtml(formatUtc(syncInfo.next_sync_at))}</span>` : ""}
         </div>
         <div class="sync-controls" id="awsCompSyncControlsBar"></div>
       </div>
@@ -2577,9 +2653,6 @@ function renderAwsComputeControlsAndBody(animateBody) {
       ${buildAwsCompDropdown("awsCompAcct", "account", awsCompAccountFilter, acctOpts, "#ff9900")}
       ${buildAwsCompDropdown("awsCompReg", "region", awsCompRegionFilter, regOpts, "#0ea5e9")}
       <input type="text" class="filter-input" id="awsCompSearchBox" placeholder="Search instance, ID, type, IP..." value="${escapeHtml(awsCompSearchFilter)}" oninput="awsCompSearchFilter=this.value; renderAwsComputeBodyOnly(false);" />
-      <button type="button" class="btn-primary" onclick="syncAwsComputeNow()" ${awsCompIsSyncing ? "disabled" : ""}>
-        ${awsCompIsSyncing ? "Syncing AWS..." : "Sync Now"}
-      </button>
     `;
   }
 
@@ -2601,7 +2674,7 @@ function renderAwsComputeControlsAndBody(animateBody) {
     };
     tabsEl.innerHTML = AWS_COMPUTE_TABS.map(tab => `
       <button type="button" class="net-tab ${activeAwsCompTab === tab.id ? "active" : ""}" onclick="setAwsCompTab('${tab.id}')">
-        <span>${escapeHtml(tab.label)}</span>
+        ${typeof tabIconSvg==="function"?tabIconSvg(tab.id):""}<span>${escapeHtml(tab.label)}</span>
         <span class="tab-count">${cntMap[tab.id] ?? 0}</span>
       </button>
     `).join("");
@@ -2626,6 +2699,20 @@ function renderAwsComputeControlsAndBody(animateBody) {
           return { value: vid, label: lbl, color: "#ff9900" };
         })
       ];
+      const subIds = Array.from(new Set(
+        scopedInsts
+          .filter(x => awsCompVpcFilter === "ALL" || x.vpc_id === awsCompVpcFilter)
+          .map(x => x.subnet_id)
+          .filter(Boolean)
+      )).sort();
+      const subnetOpts = [
+        { value: "ALL", label: "All Subnets", color: "#0f766e" },
+        ...subIds.map(sid => {
+          const sample = scopedInsts.find(x => x.subnet_id === sid);
+          const lbl = sample && sample.subnet_name && sample.subnet_name !== sid ? `${sample.subnet_name} (${sid})` : sid;
+          return { value: sid, label: lbl, color: "#0f766e" };
+        })
+      ];
       const states = Array.from(new Set(scopedInsts.map(x => x.state).filter(Boolean))).sort();
       const stateOpts = [
         { value: "ALL", label: "All States", color: "#16a34a" },
@@ -2634,7 +2721,8 @@ function renderAwsComputeControlsAndBody(animateBody) {
 
       toolbarEl.innerHTML = `
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          ${activeAwsCompTab === "instances" && vpcOpts.length > 1 ? buildAwsCompDropdown("awsCompVpc", "vpc", awsCompVpcFilter, vpcOpts, "#ff9900") : ""}
+          ${activeAwsCompTab === "instances" ? buildAwsCompDropdown("awsCompVpc", "vpc", awsCompVpcFilter, vpcOpts, "#ff9900") : ""}
+          ${activeAwsCompTab === "instances" ? buildAwsCompDropdown("awsCompSub", "subnet", awsCompSubnetFilter, subnetOpts, "#0f766e") : ""}
           ${activeAwsCompTab === "instances" && stateOpts.length > 1 ? buildAwsCompDropdown("awsCompState", "state", awsCompStateFilter, stateOpts, "#16a34a") : ""}
         </div>
         ${activeAwsCompTab === "instances" ? `
@@ -2656,6 +2744,7 @@ function filterAwsComputeList(items, extraFn) {
     if (!_awsMatchesAccount(item, awsCompAccountFilter)) return false;
     if (awsCompRegionFilter !== "ALL" && item.region !== awsCompRegionFilter) return false;
     if (activeAwsCompTab === "instances" && awsCompVpcFilter !== "ALL" && item.vpc_id !== awsCompVpcFilter) return false;
+    if (activeAwsCompTab === "instances" && awsCompSubnetFilter !== "ALL" && item.subnet_id !== awsCompSubnetFilter) return false;
     if (activeAwsCompTab === "instances" && awsCompStateFilter !== "ALL" && item.state !== awsCompStateFilter) return false;
     if (!q) return true;
     const txt = [
@@ -3436,7 +3525,8 @@ function buildAwsScopedDropdown(id, fnName, kind, selectedValue, options, dotCol
   const optsHtml = options.map(opt => `
     <button type="button" class="graphic-option ${opt.value === selectedValue ? "selected" : ""}" onclick="${fnName}('${kind}', '${escapeAttr(opt.value)}')">
       <span class="dot-indicator" style="background-color:${opt.color || dotColor};"></span>
-      <span>${escapeHtml(opt.label)}</span>
+      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(opt.label)}</span>
+      ${opt.value === selectedValue ? `<span style="margin-left:auto;color:var(--accent);">&#10003;</span>` : ""}
     </button>
   `).join("");
   return `
@@ -3486,10 +3576,7 @@ function renderAwsDomainShell(container, stageClass, { title, dotColor, syncInfo
       ${errMsg}
       <div class="sync-bar">
         <div class="sync-meta">
-          <span class="sync-chip"><span class="dot-indicator" style="background-color:${dotColor};"></span>${escapeHtml(title)}</span>
           <span class="sync-chip"><span class="dot-indicator" style="background-color:#10b981;"></span>Last Sync: ${escapeHtml(formatUtc(syncInfo.last_sync_at))}</span>
-          <span class="sync-chip"><span class="dot-indicator" style="background-color:var(--vcn-accent);"></span>Inventory Sync: ${escapeHtml(String(syncInfo.sync_interval_minutes || 60))} mins</span>
-          ${syncInfo.next_sync_at ? `<span class="sync-chip">Next Sync: ${escapeHtml(formatUtc(syncInfo.next_sync_at))}</span>` : ""}
         </div>
         <div class="sync-controls" id="${controlsBarId}"></div>
       </div>
@@ -3543,9 +3630,6 @@ function renderAwsStorageControlsAndBody(animateBody) {
       ${buildAwsScopedDropdown("awsStAcct", "selectAwsStorageFilter", "account", awsStorageAccountFilter, acctOpts, "#ff9900")}
       ${buildAwsScopedDropdown("awsStReg", "selectAwsStorageFilter", "region", awsStorageRegionFilter, regOpts, "#0ea5e9")}
       <input type="text" class="filter-input" placeholder="Search volume, snapshot, DLM..." value="${escapeHtml(awsStorageSearchFilter)}" oninput="awsStorageSearchFilter=this.value; renderAwsStorageBodyOnly(false);" />
-      <button type="button" class="btn-primary" onclick="syncAwsStorageNow()" ${awsStorageIsSyncing ? "disabled" : ""}>
-        ${awsStorageIsSyncing ? "Syncing Storage..." : "Sync Now"}
-      </button>
     `;
   }
 
@@ -3691,8 +3775,20 @@ function toggleAwsLbItem(key) {
 
 function selectAwsLbFilter(kind, value) {
   closeAllDropdowns();
-  if (kind === "account") awsLbAccountFilter = value;
-  else if (kind === "region") awsLbRegionFilter = value;
+  if (kind === "account") {
+    awsLbAccountFilter = value;
+    awsLbVpcFilter = "ALL";
+    awsLbSubnetFilter = "ALL";
+  } else if (kind === "region") {
+    awsLbRegionFilter = value;
+    awsLbVpcFilter = "ALL";
+    awsLbSubnetFilter = "ALL";
+  } else if (kind === "vpc") {
+    awsLbVpcFilter = value;
+    awsLbSubnetFilter = "ALL";
+  } else if (kind === "subnet") {
+    awsLbSubnetFilter = value;
+  }
   renderAwsLbControlsAndBody(false);
 }
 
@@ -3718,15 +3814,38 @@ function renderAwsLbControlsAndBody(animateBody) {
   ];
   const { acctOpts, regOpts } = buildAwsAcctAndRegionOptions(allItems);
 
+  const lbVpcs = Array.from(new Set(allItems.map(x => x.vpc_id).filter(Boolean))).sort();
+  const lbVpcOpts = [
+    { value: "ALL", label: "All VPCs", color: "#ff9900" },
+    ...lbVpcs.map(vid => {
+      const sample = allItems.find(x => x.vpc_id === vid);
+      return { value: vid, label: (sample && sample.vpc_name && sample.vpc_name !== vid) ? `${sample.vpc_name} (${vid})` : vid, color: "#ff9900" };
+    })
+  ];
+  const lbSubnets = Array.from(new Set(
+    (awsVpcData.subnets || [])
+      .filter(s => (awsLbAccountFilter === "ALL" || _awsMatchesAccount(s, awsLbAccountFilter)) &&
+                   (awsLbRegionFilter === "ALL" || s.region === awsLbRegionFilter) &&
+                   (awsLbVpcFilter === "ALL" || s.vpc_id === awsLbVpcFilter))
+      .map(s => s.subnet_id)
+      .filter(Boolean)
+  )).sort();
+  const lbSubnetOpts = [
+    { value: "ALL", label: "All Subnets", color: "#0f766e" },
+    ...lbSubnets.map(sid => {
+      const sObj = (awsVpcData.subnets || []).find(s => s.subnet_id === sid);
+      return { value: sid, label: sObj ? `${sObj.display_name} (${sid})` : sid, color: "#0f766e" };
+    })
+  ];
+
   const controlsEl = document.getElementById("awsLbSyncControlsBar");
   if (controlsEl) {
     controlsEl.innerHTML = `
       ${buildAwsScopedDropdown("awsLbAcct", "selectAwsLbFilter", "account", awsLbAccountFilter, acctOpts, "#ff9900")}
       ${buildAwsScopedDropdown("awsLbReg", "selectAwsLbFilter", "region", awsLbRegionFilter, regOpts, "#0ea5e9")}
+      ${buildAwsScopedDropdown("awsLbVpc", "selectAwsLbFilter", "vpc", awsLbVpcFilter, lbVpcOpts, "#ff9900")}
+      ${buildAwsScopedDropdown("awsLbSub", "selectAwsLbFilter", "subnet", awsLbSubnetFilter, lbSubnetOpts, "#0f766e")}
       <input type="text" class="filter-input" placeholder="Search LB, DNS, target group, trust store..." value="${escapeHtml(awsLbSearchFilter)}" oninput="awsLbSearchFilter=this.value; renderAwsLbBodyOnly(false);" />
-      <button type="button" class="btn-primary" onclick="syncAwsLbNow()" ${awsLbIsSyncing ? "disabled" : ""}>
-        ${awsLbIsSyncing ? "Syncing ELBv2..." : "Sync Now"}
-      </button>
     `;
   }
 
@@ -3739,7 +3858,7 @@ function renderAwsLbControlsAndBody(animateBody) {
     };
     tabsEl.innerHTML = AWS_LB_TABS.map(tab => `
       <button type="button" class="net-tab ${activeAwsLbTab === tab.id ? "active" : ""}" onclick="setAwsLbTab('${tab.id}')">
-        <span>${escapeHtml(tab.label)}</span>
+        ${typeof tabIconSvg==="function"?tabIconSvg(tab.id):""}<span>${escapeHtml(tab.label)}</span>
         <span class="tab-count">${cntMap[tab.id] ?? 0}</span>
       </button>
     `).join("");
@@ -3762,7 +3881,15 @@ function renderAwsLbBodyOnly(animate) {
 function renderAwsLoadBalancersView() {
   const items = filterAwsScopedItems(awsLbData.load_balancers, awsLbAccountFilter, awsLbRegionFilter, awsLbSearchFilter, lb =>
     `${lb.dns_name} ${lb.lb_type} ${lb.scheme} ${lb.vpc_name} ${(lb.private_ips || []).join(" ")} ${(lb.public_ips || []).join(" ")} ${(lb.security_groups || []).map(g => `${g.group_name} ${g.group_id}`).join(" ")} ${(lb.network_acls || []).map(n => `${n.display_name} ${n.network_acl_id}`).join(" ")} ${lb.load_balancer_arn}`
-  );
+  ).filter(lb => {
+    if (awsLbVpcFilter !== "ALL" && lb.vpc_id !== awsLbVpcFilter) return false;
+    if (awsLbSubnetFilter !== "ALL") {
+      const azSubs = (lb.availability_zones || []).map(a => a.subnet_id).filter(Boolean);
+      const subIds = lb.subnet_ids || azSubs;
+      if (!subIds.includes(awsLbSubnetFilter)) return false;
+    }
+    return true;
+  });
   if (!items.length) return `<div class="empty-state">No Elastic Load Balancers found in the selected scope.</div>`;
 
   const cards = items.map(lb => {
@@ -3983,6 +4110,8 @@ let activeAwsDbTab = sessionStorage.getItem("nmon_aws_db_tab") || "databases";
 let awsDbIsSyncing = false;
 let awsDbAccountFilter = "ALL";
 let awsDbRegionFilter = "ALL";
+let awsDbVpcFilter = "ALL";
+let awsDbSubnetFilter = "ALL";
 let awsDbEngineFilter = "ALL";
 let awsDbSearchFilter = "";
 let awsSelectedDbKey = "";
@@ -3999,9 +4128,22 @@ function toggleAwsDbClusterExpand(cid) {
 
 function selectAwsDbFilter(kind, value) {
   closeAllDropdowns();
-  if (kind === "account") awsDbAccountFilter = value;
-  else if (kind === "region") awsDbRegionFilter = value;
-  else if (kind === "engine") awsDbEngineFilter = value;
+  if (kind === "account") {
+    awsDbAccountFilter = value;
+    awsDbVpcFilter = "ALL";
+    awsDbSubnetFilter = "ALL";
+  } else if (kind === "region") {
+    awsDbRegionFilter = value;
+    awsDbVpcFilter = "ALL";
+    awsDbSubnetFilter = "ALL";
+  } else if (kind === "vpc") {
+    awsDbVpcFilter = value;
+    awsDbSubnetFilter = "ALL";
+  } else if (kind === "subnet") {
+    awsDbSubnetFilter = value;
+  } else if (kind === "engine") {
+    awsDbEngineFilter = value;
+  }
   renderPage(false);
 }
 
@@ -4010,7 +4152,8 @@ function buildAwsDbDropdown(id, kind, selectedValue, options, dotColor) {
   const optsHtml = options.map(opt => `
     <button type="button" class="graphic-option ${opt.value === selectedValue ? "selected" : ""}" onclick="selectAwsDbFilter('${kind}', '${escapeAttr(opt.value)}')">
       <span class="dot-indicator" style="background-color:${opt.color || dotColor};"></span>
-      <span>${escapeHtml(opt.label)}</span>
+      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(opt.label)}</span>
+      ${opt.value === selectedValue ? `<span style="margin-left:auto;color:var(--accent);">&#10003;</span>` : ""}
     </button>
   `).join("");
   return `
@@ -4340,11 +4483,20 @@ function renderAwsDatabasesModule(container, stageClass) {
 
   const filteredDbs = filterAwsScopedItems(dbsAll, awsDbAccountFilter, awsDbRegionFilter, awsDbSearchFilter, d =>
     `${d.db_identifier} ${d.engine} ${d.role} ${d.vpc_name} ${d.vpc_id} ${d.region_az} ${d.cluster_id || ""}`
-  ).filter(d => awsDbEngineFilter === "ALL" || d.engine === awsDbEngineFilter);
+  ).filter(d => {
+    if (awsDbEngineFilter !== "ALL" && d.engine !== awsDbEngineFilter) return false;
+    if (awsDbVpcFilter !== "ALL" && d.vpc_id !== awsDbVpcFilter) return false;
+    if (awsDbSubnetFilter !== "ALL" && !(d.subnets || []).some(s => (typeof s === "string" ? s : s.subnet_id) === awsDbSubnetFilter)) return false;
+    return true;
+  });
 
   const filteredClusters = filterAwsScopedItems(clustersAll, awsDbAccountFilter, awsDbRegionFilter, awsDbSearchFilter, c =>
     `${c.db_cluster_identifier} ${c.engine} ${c.endpoint} ${c.reader_endpoint} ${c.vpc_name || ""}`
-  ).filter(c => awsDbEngineFilter === "ALL" || c.engine === awsDbEngineFilter);
+  ).filter(c => {
+    if (awsDbEngineFilter !== "ALL" && c.engine !== awsDbEngineFilter) return false;
+    if (awsDbVpcFilter !== "ALL" && c.vpc_id && c.vpc_id !== awsDbVpcFilter) return false;
+    return true;
+  });
 
   const filteredSnaps = filterAwsScopedItems(snapsAll, awsDbAccountFilter, awsDbRegionFilter, awsDbSearchFilter, s =>
     `${s.snapshot_identifier} ${s.source_identifier} ${s.snapshot_kind} ${s.snapshot_type} ${s.engine} ${s.vpc_name || ""} ${s.vpc_id || ""}`
@@ -4585,12 +4737,10 @@ function renderAwsDatabasesModule(container, stageClass) {
     <div class="${stageClass}" style="display:flex;flex-direction:column;gap:12px;">
       <div class="sync-bar">
         <div class="sync-meta">
-          <span class="sync-chip"><span class="dot-indicator" style="background:${si.last_error ? "#d97706" : "#16a34a"};"></span>Last Sync: ${si.last_sync_at ? escapeHtml(formatUtc(si.last_sync_at)) : "Never"}</span>
-          <span class="sync-chip">Auto-Sync: Every ${si.sync_interval_minutes || 5} mins</span>
-          <span class="sync-chip">Next Sync: ${si.next_sync_at ? escapeHtml(formatUtc(si.next_sync_at)) : "Pending"}</span>
+          <span class="sync-chip"><span class="dot-indicator" style="background:${si.last_error ? "#d97706" : "#10b981"};"></span>Last Sync: ${si.last_sync_at ? escapeHtml(formatUtc(si.last_sync_at)) : "Never"}</span>
         </div>
         <div class="sync-controls">
-          <button type="button" class="btn-primary" onclick="syncAwsDbNow()" ${awsDbIsSyncing ? "disabled" : ""}>${awsDbIsSyncing ? "Syncing..." : "Sync Now"}</button>
+          <span style="font-size:13.8px;color:var(--text-muted);">Sync from Settings → Accounts</span>
         </div>
       </div>
 
@@ -4614,6 +4764,17 @@ function renderAwsDatabasesModule(container, stageClass) {
       <div class="filter-bar" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         ${buildAwsDbDropdown("awsDbAcct", "account", awsDbAccountFilter, acctOptions, "#ff9900")}
         ${buildAwsDbDropdown("awsDbReg", "region", awsDbRegionFilter, regOptions, "#0ea5e9")}
+        ${buildAwsDbDropdown("awsDbVpc", "vpc", awsDbVpcFilter, [
+          { value: "ALL", label: "All VPCs", color: "#ff9900" },
+          ...Array.from(new Set(dbsAll.map(d => d.vpc_id).filter(Boolean))).sort().map(vid => {
+            const vObj = (awsVpcData.vpcs || []).find(v => v.vpc_id === vid);
+            return { value: vid, label: vObj ? `${vObj.display_name} (${vid})` : vid, color: "#ff9900" };
+          })
+        ], "#ff9900")}
+        ${buildAwsDbDropdown("awsDbSub", "subnet", awsDbSubnetFilter, [
+          { value: "ALL", label: "All Subnets", color: "#0f766e" },
+          ...(awsVpcData.subnets || []).filter(s => (awsDbAccountFilter === "ALL" || _awsMatchesAccount(s, awsDbAccountFilter)) && (awsDbRegionFilter === "ALL" || s.region === awsDbRegionFilter) && (awsDbVpcFilter === "ALL" || s.vpc_id === awsDbVpcFilter)).map(s => ({ value: s.subnet_id, label: (s.display_name && s.display_name !== s.subnet_id) ? `${s.display_name} (${s.cidr_block || s.subnet_id})` : `${s.subnet_id}${s.cidr_block ? ` (${s.cidr_block})` : ""}`, color: "#0f766e" }))
+        ], "#0f766e")}
         ${buildAwsDbDropdown("awsDbEng", "engine", awsDbEngineFilter, engOptions, "#8b5cf6")}
         <input type="text" class="filter-input" style="min-width:260px;" placeholder="Search DB identifier, snapshot, engine, VPC, cluster..." value="${escapeAttr(awsDbSearchFilter)}" oninput="awsDbSearchFilter=this.value;renderPage(false);" />
       </div>
@@ -4698,7 +4859,8 @@ function buildAwsCcDropdown(id, kind, selectedValue, options, dotColor) {
   const optsHtml = options.map(opt => `
     <button type="button" class="graphic-option ${opt.value === selectedValue ? "selected" : ""}" onclick="selectAwsCcFilter('${kind}', '${escapeAttr(opt.value)}')">
       <span class="dot-indicator" style="background-color:${opt.color || dotColor};"></span>
-      <span>${escapeHtml(opt.label)}</span>
+      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(opt.label)}</span>
+      ${opt.value === selectedValue ? `<span style="margin-left:auto;color:var(--accent);">&#10003;</span>` : ""}
     </button>
   `).join("");
   return `
@@ -4966,12 +5128,10 @@ function renderAwsConnectivityModule(container, stageClass) {
     <div class="${stageClass}" style="display:flex;flex-direction:column;gap:12px;">
       <div class="sync-bar">
         <div class="sync-meta">
-          <span class="sync-chip"><span class="dot-indicator" style="background:${si.last_error ? "#d97706" : "#16a34a"};"></span>Last Sync: ${si.last_sync_at ? escapeHtml(formatUtc(si.last_sync_at)) : "Never"}</span>
-          <span class="sync-chip">Auto-Sync: Every ${si.sync_interval_minutes || 5} mins</span>
-          <span class="sync-chip">Next Sync: ${si.next_sync_at ? escapeHtml(formatUtc(si.next_sync_at)) : "Pending"}</span>
+          <span class="sync-chip"><span class="dot-indicator" style="background:${si.last_error ? "#d97706" : "#10b981"};"></span>Last Sync: ${si.last_sync_at ? escapeHtml(formatUtc(si.last_sync_at)) : "Never"}</span>
         </div>
         <div class="sync-controls">
-          <button type="button" class="btn-primary" onclick="syncAwsCcNow()" ${awsCcIsSyncing ? "disabled" : ""}>${awsCcIsSyncing ? "Syncing..." : "Sync Now"}</button>
+          <span style="font-size:13.8px;color:var(--text-muted);">Sync from Settings → Accounts</span>
         </div>
       </div>
 

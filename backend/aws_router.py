@@ -1065,6 +1065,83 @@ async def delete_aws_account(item_id: str):
     return {"deleted": True, "id": item_id}
 
 
+def _sync_single_aws_account_blocking(item_id: str) -> Dict[str, Any]:
+    accounts = load_aws_accounts()
+    target = next((a for a in accounts if a.get("id") == item_id or a.get("account_id") == item_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="AWS account configuration not found.")
+    if not target.get("enabled", True):
+        raise HTTPException(status_code=400, detail="AWS account is disabled. Enable it before syncing.")
+
+    acct_id = str(target.get("account_id") or "")
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    next_iso = (now_dt + timedelta(seconds=AWS_SYNC_INTERVAL_SECONDS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _keep_other(x: dict) -> bool:
+        if acct_id and str(x.get("account_id") or "") == acct_id:
+            return False
+        if x.get("account_record_id") == target.get("id"):
+            return False
+        return True
+
+    def _merge(cache_obj: dict, keys: List[str], new_res: dict) -> dict:
+        for k in keys:
+            kept = [x for x in (cache_obj.get(k) or []) if _keep_other(x)]
+            kept.extend(new_res.get(k, []))
+            cache_obj[k] = kept
+        si = cache_obj.setdefault("sync_info", {})
+        si["last_sync_at"] = now_iso
+        si["next_sync_at"] = next_iso
+        si["sync_interval_minutes"] = AWS_SYNC_INTERVAL_MINUTES
+        return cache_obj
+
+    errors: List[str] = []
+    # VPC
+    try:
+        res_v = sync_aws_account_vpc(target)
+        c_v = load_aws_vpc_cache()
+        _merge(c_v, ["vpcs", "subnets", "route_tables", "security_groups", "network_acls", "gateways", "endpoints"], res_v)
+        save_aws_vpc_cache(c_v)
+    except Exception as exc:
+        errors.append(f"vpc: {exc}")
+    # Compute
+    try:
+        res_c = sync_aws_account_compute(target)
+        c_c = load_aws_compute_cache()
+        _merge(c_c, ["instances", "reserved_instances", "amis", "elastic_ips", "network_interfaces",
+                     "launch_configurations", "launch_templates", "auto_scaling_groups",
+                     "maintenance_events", "dedicated_hosts", "placement_groups",
+                     "capacity_reservations", "key_pairs"], res_c)
+        save_aws_compute_cache(c_c)
+    except Exception as exc:
+        errors.append(f"compute: {exc}")
+    # Storage, LB, DB, CC
+    for dname, fn, fpath, keys in [
+        ("storage", sync_aws_account_storage, AWS_STORAGE_CACHE_FILE, _AWS_STORAGE_KEYS),
+        ("load_balancers", sync_aws_account_lb, AWS_LB_CACHE_FILE, _AWS_LB_KEYS),
+        ("databases", sync_aws_account_databases, AWS_DB_CACHE_FILE, _AWS_DB_KEYS),
+        ("connectivity", sync_aws_account_connectivity, AWS_CC_CACHE_FILE, _AWS_CC_KEYS),
+    ]:
+        try:
+            res_d = fn(target)
+            c_d = _load_domain_cache(fpath, keys)
+            _merge(c_d, keys, res_d)
+            _save_domain_cache(fpath, dname, c_d)
+        except Exception as exc:
+            errors.append(f"{dname}: {exc}")
+
+    target["last_synced_at"] = now_iso
+    save_aws_accounts([target if a.get("id") == target.get("id") else a for a in accounts])
+    return {"status": "ok" if not errors else "partial", "account_id": acct_id or item_id, "last_sync_at": now_iso, "errors": errors}
+
+
+@aws_router.post("/api/aws/accounts/{item_id}/sync")
+async def sync_single_aws_account(item_id: str):
+    async with _aws_sync_lock:
+        return await asyncio.to_thread(_sync_single_aws_account_blocking, item_id)
+
+
 @aws_router.get("/api/aws/vpc")
 def get_aws_vpc():
     cache = load_aws_vpc_cache()

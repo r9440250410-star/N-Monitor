@@ -64,6 +64,7 @@ from oci_collector import (
     sync_tenancy_connectivity,
     sync_tenancy_load_balancers,
     sync_tenancy_networking,
+    sync_tenancy_security,
     sync_tenancy_storage,
     utc_now_iso,
     validate_oci_credentials,
@@ -87,6 +88,7 @@ from costing_engine import costing_router, start_costing_scheduler, stop_costing
 from aws_router import aws_router, start_aws_sync, stop_aws_sync
 from notifications_engine import notifications_router
 from oci_db_collector import sync_tenancy_databases
+from oci_services_collector import sync_tenancy_oracle_services
 from oci_excel_report import oci_excel_router
 
 SYNC_INTERVAL_MINUTES = 60
@@ -99,8 +101,12 @@ COMPUTE_CACHE_FILE = os.path.join(BASE_DIR, "compute_cache.json")
 STORAGE_CACHE_FILE = os.path.join(BASE_DIR, "storage_cache.json")
 LB_CACHE_FILE = os.path.join(BASE_DIR, "lb_cache.json")
 CONNECTIVITY_CACHE_FILE = os.path.join(BASE_DIR, "connectivity_cache.json")
+SECURITY_CACHE_FILE = os.path.join(BASE_DIR, "security_cache.json")
 OCI_DB_CACHE_FILE = os.path.join(BASE_DIR, "oci_db_cache.json")
+OKE_METRICS_HISTORY_FILE = os.path.join(BASE_DIR, "oke_metrics_history.json")
+ORACLE_SERVICES_CACHE_FILE = os.path.join(BASE_DIR, "oracle_services_cache.json")
 FRONTEND_OCI_DB_JS = os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "oci_db.js"))
+FRONTEND_ORACLE_SERVICES_JS = os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "oracle_services.js"))
 FRONTEND_INDEX = os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "index.html"))
 
 sync_lock = asyncio.Lock()
@@ -143,6 +149,7 @@ def empty_compute_cache() -> Dict[str, Any]:
         "autoscaling_configs": [],
         "capacity_reservations": [],
         "custom_images": [],
+        "reserved_public_ips": [],
     }
 
 
@@ -430,6 +437,10 @@ def empty_connectivity_cache() -> Dict[str, Any]:
         "drgs": [],
         "api_gateways": [],
         "apis": [],
+        "kubernetes_clusters": [],
+        "virtual_circuits": [],
+        "cross_connect_groups": [],
+        "cross_connects": [],
     }
 
 
@@ -461,6 +472,11 @@ def _compute_connectivity_summary(cache: Dict[str, Any]) -> Dict[str, int]:
         "drgs": len(cache.get("drgs", [])),
         "api_gateways": len(cache.get("api_gateways", [])),
         "apis": len(cache.get("apis", [])),
+        "kubernetes_clusters": len(cache.get("kubernetes_clusters", [])),
+        "virtual_circuits": len(cache.get("virtual_circuits", [])),
+        "cross_connect_groups": len(cache.get("cross_connect_groups", [])),
+        "cross_connects": len(cache.get("cross_connects", [])),
+        "fastconnect": len(cache.get("virtual_circuits", [])) + len(cache.get("cross_connect_groups", [])) + len(cache.get("cross_connects", [])),
         "ipsec_tunnels": total_tunnels,
         "ipsec_tunnels_up": up_tunnels,
     }
@@ -491,6 +507,10 @@ def _sync_connectivity_blocking() -> Dict[str, Any]:
             conn_cache.setdefault("drgs", []).extend(res.get("drgs", []))
             conn_cache.setdefault("api_gateways", []).extend(res.get("api_gateways", []))
             conn_cache.setdefault("apis", []).extend(res.get("apis", []))
+            conn_cache.setdefault("kubernetes_clusters", []).extend(res.get("kubernetes_clusters", []))
+            conn_cache.setdefault("virtual_circuits", []).extend(res.get("virtual_circuits", []))
+            conn_cache.setdefault("cross_connect_groups", []).extend(res.get("cross_connect_groups", []))
+            conn_cache.setdefault("cross_connects", []).extend(res.get("cross_connects", []))
             tenancy_results.append({
                 "tenancy_id": tenancy["id"],
                 "tenancy_name": tenancy["tenancy_name"],
@@ -517,6 +537,11 @@ def _sync_connectivity_blocking() -> Dict[str, Any]:
         "tenancy_results": tenancy_results,
     }
     save_connectivity_cache(conn_cache)
+    for oke_c in (conn_cache.get("kubernetes_clusters") or []):
+        try:
+            _refresh_oke_metrics_history_for_cluster(oke_c, force_backfill=True)
+        except Exception:
+            pass
     return conn_cache
 
 
@@ -561,6 +586,8 @@ def _compute_oci_db_summary(cache: Dict[str, Any]) -> Dict[str, int]:
     base_cnt = sum(1 for d in dbs if d.get("service_family") == "Base Database Service")
     mysql_cnt = sum(1 for d in dbs if d.get("service_family") == "MySQL HeatWave")
     psql_cnt = sum(1 for d in dbs if d.get("service_family") == "OCI PostgreSQL")
+    exadata_cnt = sum(1 for d in dbs if d.get("service_family") == "Exadata Cloud Service")
+    nosql_cnt = sum(1 for d in dbs if d.get("service_family") == "NoSQL Database")
     return {
         "total_databases": len(dbs),
         "available_databases": avail,
@@ -568,6 +595,8 @@ def _compute_oci_db_summary(cache: Dict[str, Any]) -> Dict[str, int]:
         "base_dbs": base_cnt,
         "mysql_dbs": mysql_cnt,
         "postgresql_dbs": psql_cnt,
+        "exadata_dbs": exadata_cnt,
+        "nosql_dbs": nosql_cnt,
         "total_backups": len(bkps),
     }
 
@@ -684,6 +713,7 @@ def _compute_instances_summary(cache: Dict[str, Any]) -> Dict[str, int]:
         "autoscaling_configs": len(cache.get("autoscaling_configs", [])),
         "capacity_reservations": len(cache.get("capacity_reservations", [])),
         "custom_images": len(cache.get("custom_images", [])),
+        "reserved_public_ips": len(cache.get("reserved_public_ips", [])),
     }
 
 
@@ -715,6 +745,7 @@ def _sync_compute_blocking() -> Dict[str, Any]:
             comp_cache["autoscaling_configs"].extend(res["autoscaling_configs"])
             comp_cache["capacity_reservations"].extend(res["capacity_reservations"])
             comp_cache["custom_images"].extend(res["custom_images"])
+            comp_cache["reserved_public_ips"].extend(res.get("reserved_public_ips", []))
 
             tenancy_results.append({
                 "tenancy_id": tenancy["id"],
@@ -880,56 +911,64 @@ async def run_oci_db_sync_locked() -> Dict[str, Any]:
         return await asyncio.to_thread(_sync_oci_db_blocking)
 
 
+OCI_SERVICE_INTERVALS_MINUTES = {
+    "compute": 5,
+    "lb": 5,
+    "connectivity": 5,
+    "databases": 10,
+    "oracle_services": 10,
+    "network": 30,
+    "storage": 60,
+    "security": 60,
+}
+
+
 async def periodic_oci_sync_loop() -> None:
     """
-    Background loop calling Oracle Cloud strictly every 60 minutes.
-    Browser refreshes, page opens/closes, and API reads never trigger OCI calls;
-    even on server restart, waits for remaining interval if cache is < 60 mins old.
+    Independent per-service OCI background sync loop (no single point of failure).
+    Intervals:
+      - 5 mins:  Compute, Load Balancers, Connectivity (IPsec/FastConnect/DRG/OKE)
+      - 10 mins: Databases, Oracle Service's (Functions/OCIR/Artifact/Streaming/Queue)
+      - 30 mins: Networking (VCN/Subnet/RT/SL/NSG/Gateways/DNS)
+      - 60 mins: Storage, Security & Identity (Costing runs every 60m in costing_engine.py)
+    Each service runs in its own isolated try/except block.
     """
     while True:
-        wait_seconds = SYNC_INTERVAL_SECONDS
         try:
             tenancies = load_tenancies()
             has_enabled = any(t.get("enabled", True) for t in tenancies)
             if has_enabled:
-                net_cache = load_network_cache()
-                comp_cache = load_compute_cache()
-                st_cache = load_storage_cache()
-                lb_cache = load_lb_cache()
-                conn_cache = load_connectivity_cache()
-                oci_db_cache = load_oci_db_cache()
-                last_sync = net_cache.get("sync_info", {}).get("last_sync_at")
-                comp_last_sync = comp_cache.get("sync_info", {}).get("last_sync_at")
-                st_last_sync = st_cache.get("sync_info", {}).get("last_sync_at")
-                lb_last_sync = lb_cache.get("sync_info", {}).get("last_sync_at")
-                conn_last_sync = conn_cache.get("sync_info", {}).get("last_sync_at")
-                oci_db_last_sync = oci_db_cache.get("sync_info", {}).get("last_sync_at")
-
-                if not last_sync:
-                    await run_sync_locked()
-                    wait_seconds = SYNC_INTERVAL_SECONDS
-                else:
-                    last_dt = datetime.strptime(last_sync, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-                    elapsed = (datetime.now(timezone.utc) - last_dt).total_seconds()
-                    if elapsed >= SYNC_INTERVAL_SECONDS:
-                        await run_sync_locked()
-                        wait_seconds = SYNC_INTERVAL_SECONDS
-                    else:
-                        if not comp_last_sync:
-                            await run_compute_sync_locked()
-                        if not st_last_sync:
-                            await run_storage_sync_locked()
-                        if not lb_last_sync:
-                            await run_lb_sync_locked()
-                        if not conn_last_sync:
-                            await run_connectivity_sync_locked()
-                        if not oci_db_last_sync:
-                            await run_oci_db_sync_locked()
-                        wait_seconds = max(5, int(SYNC_INTERVAL_SECONDS - elapsed))
+                now_utc = datetime.now(timezone.utc)
+                jobs = [
+                    ("compute", load_compute_cache, run_compute_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["compute"] * 60),
+                    ("lb", load_lb_cache, run_lb_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["lb"] * 60),
+                    ("connectivity", load_connectivity_cache, run_connectivity_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["connectivity"] * 60),
+                    ("databases", load_oci_db_cache, run_oci_db_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["databases"] * 60),
+                    ("oracle_services", load_oracle_services_cache, run_oracle_services_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["oracle_services"] * 60),
+                    ("network", load_network_cache, run_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["network"] * 60),
+                    ("storage", load_storage_cache, run_storage_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["storage"] * 60),
+                    ("security", load_security_cache, run_security_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["security"] * 60),
+                ]
+                for svc_name, loader, runner, interval_sec in jobs:
+                    try:
+                        cobj = loader()
+                        last_sync = (cobj.get("sync_info") or {}).get("last_sync_at")
+                        due = not last_sync
+                        if last_sync:
+                            try:
+                                last_dt = datetime.strptime(last_sync, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                                due = (now_utc - last_dt).total_seconds() >= interval_sec
+                            except Exception:
+                                due = True
+                        if due:
+                            await runner()
+                    except Exception:
+                        # Isolate failure so other OCI services continue syncing normally
+                        pass
         except Exception:
-            wait_seconds = SYNC_INTERVAL_SECONDS
+            pass
 
-        await asyncio.sleep(wait_seconds)
+        await asyncio.sleep(60)
 
 
 def _refresh_instance_metrics_blocking() -> None:
@@ -1297,6 +1336,87 @@ async def delete_oci_tenancy(item_id: str):
     return {"deleted": True, "id": item_id}
 
 
+def _sync_single_oci_tenancy_blocking(item_id: str) -> Dict[str, Any]:
+    tenancies = load_tenancies()
+    target = next((t for t in tenancies if t.get("id") == item_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="Tenancy configuration not found.")
+    if not target.get("enabled", True):
+        raise HTTPException(status_code=400, detail="Tenancy is disabled. Enable it before syncing.")
+
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    next_iso = (now_dt + timedelta(minutes=SYNC_INTERVAL_MINUTES)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _merge_cache(cache_obj: dict, list_keys: List[str], new_res: dict) -> dict:
+        for k in list_keys:
+            existing = [x for x in (cache_obj.get(k) or []) if x.get("tenancy_id") != item_id]
+            existing.extend(new_res.get(k, []))
+            cache_obj[k] = existing
+        si = cache_obj.setdefault("sync_info", {})
+        si["last_sync_at"] = now_iso
+        si["next_sync_at"] = next_iso
+        si["sync_interval_minutes"] = SYNC_INTERVAL_MINUTES
+        return cache_obj
+
+    errors: List[str] = []
+    domains_cfg = [
+        ("network", sync_tenancy_networking, load_network_cache, save_network_cache,
+         ["vcns", "subnets", "route_tables", "security_lists", "nsgs", "gateways"]),
+        ("compute", sync_tenancy_compute, load_compute_cache, save_compute_cache,
+         ["instances", "maintenance_events", "dedicated_hosts", "instance_configs",
+          "instance_pools", "autoscaling_configs", "capacity_reservations", "custom_images", "reserved_public_ips"]),
+        ("storage", sync_tenancy_storage, load_storage_cache, save_storage_cache,
+         ["block_volumes", "block_volume_backups", "block_volume_replicas",
+          "boot_volumes", "boot_volume_backups", "boot_volume_replicas",
+          "volume_groups", "volume_group_backups", "volume_group_replicas", "backup_policies",
+          "file_systems", "mount_targets", "outbound_connectors", "snapshot_policies",
+          "buckets", "private_endpoints"]),
+        ("load_balancers", sync_tenancy_load_balancers, load_lb_cache, save_lb_cache,
+         ["load_balancers", "network_load_balancers"]),
+        ("connectivity", sync_tenancy_connectivity, load_connectivity_cache, save_connectivity_cache,
+         ["ipsec_connections", "cpes", "drgs", "api_gateways", "apis", "kubernetes_clusters",
+          "virtual_circuits", "cross_connect_groups", "cross_connects"]),
+        ("security", sync_tenancy_security, load_security_cache, save_security_cache,
+         ["network_firewalls", "waf_firewalls", "identity_domains", "network_sources", "iam_policies", "compartments"]),
+        ("databases", sync_tenancy_databases, load_oci_db_cache, save_oci_db_cache,
+         ["databases", "backups"]),
+        ("oracle_services", sync_tenancy_oracle_services, load_oracle_services_cache, save_oracle_services_cache,
+         ["functions_apps", "container_instances", "ocir_repos", "artifact_repos", "stream_pools", "streams", "kafka_connect_configs", "connectors", "queues"]),
+    ]
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    results_map: Dict[str, Any] = {}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futs = {pool.submit(fn, target): dname for dname, fn, _l, _s, _k in domains_cfg}
+        for fut in as_completed(futs):
+            dname = futs[fut]
+            try:
+                results_map[dname] = fut.result()
+            except Exception as exc:
+                errors.append(f"{dname}: {exc}")
+
+    for dname, _fn, loader, saver, keys in domains_cfg:
+        if dname not in results_map:
+            continue
+        try:
+            cobj = loader()
+            _merge_cache(cobj, keys, results_map[dname])
+            saver(cobj)
+        except Exception as exc:
+            errors.append(f"{dname}: {exc}")
+
+    target["auth_status"] = "Authenticated" if not errors else "Partial"
+    target["last_synced_at"] = now_iso
+    save_tenancies([target if t.get("id") == item_id else t for t in tenancies])
+    return {"status": "ok" if not errors else "partial", "tenancy_id": item_id, "last_sync_at": now_iso, "errors": errors}
+
+
+@app.post("/api/tenancies/{item_id}/sync")
+async def sync_single_tenancy(item_id: str):
+    async with sync_lock:
+        return await asyncio.to_thread(_sync_single_oci_tenancy_blocking, item_id)
+
+
 @app.get("/api/network/oci")
 def get_oci_network():
     cache = load_network_cache()
@@ -1378,6 +1498,137 @@ def get_oci_connectivity():
     }
 
 
+def _load_oke_metrics_history() -> Dict[str, Any]:
+    if not os.path.exists(OKE_METRICS_HISTORY_FILE):
+        return {}
+    try:
+        with open(OKE_METRICS_HISTORY_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+            return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_oke_metrics_history(hist: Dict[str, Any]) -> None:
+    _atomic_write_json(OKE_METRICS_HISTORY_FILE, hist)
+
+
+def _refresh_oke_metrics_history_for_cluster(cluster: dict, force_backfill: bool = False) -> Dict[str, Any]:
+    import oci
+    from oci_collector import build_oci_config
+
+    cid = cluster.get("id") or ""
+    if not cid:
+        return {}
+    hist = _load_oke_metrics_history()
+    existing = hist.get(cid)
+    if existing and not force_backfill:
+        return existing
+    tenancy = next((t for t in load_tenancies() if t.get("id") == cluster.get("tenancy_id")), None)
+    if not tenancy:
+        return existing or {}
+
+    reg_cfg = build_oci_config(tenancy, region_override=cluster.get("region"))
+    mon = oci.monitoring.MonitoringClient(reg_cfg)
+    comp_id = cluster.get("compartment_id")
+    end_t = datetime.now(timezone.utc)
+    # Backfill 30d at 1h + recent 24h at 5m on first store; incremental syncs refresh recent 6h at 5m
+    windows = [(720, "1h"), (24, "5m")] if not existing else [(6, "5m")]
+
+    def _q(ns: str, m_name: str, d_key: str, d_val: str, stat: str = "mean") -> List[dict]:
+        merged_pts: Dict[str, Optional[float]] = {}
+        for lookback_h, res_str in windows:
+            start_t = end_t - timedelta(hours=lookback_h)
+            try:
+                q = f'{m_name}[{res_str}]{{{d_key} = "{d_val}"}}.{stat}()'
+                det = oci.monitoring.models.SummarizeMetricsDataDetails(
+                    namespace=ns, query=q, start_time=start_t, end_time=end_t, resolution=res_str
+                )
+                data = mon.summarize_metrics_data(compartment_id=comp_id, summarize_metrics_data_details=det).data
+                if not data:
+                    continue
+                pts = getattr(data[0], "aggregated_datapoints", None) or []
+                for p in pts:
+                    ts_s = p.timestamp.strftime("%Y-%m-%dT%H:%M:%SZ") if getattr(p, "timestamp", None) else ""
+                    if ts_s:
+                        merged_pts[ts_s] = round(float(p.value), 2) if getattr(p, "value", None) is not None else None
+            except Exception:
+                pass
+        return [{"ts": ts_s, "val": val} for ts_s, val in sorted(merged_pts.items())]
+
+    node_ids = [
+        nd.get("id")
+        for np in (cluster.get("node_pools") or [])
+        for nd in (np.get("nodes") or [])
+        if nd.get("id")
+    ]
+
+    def _avg_nodes(m_name: str) -> List[dict]:
+        if not node_ids:
+            return []
+        by_ts: Dict[str, List[float]] = {}
+        for nid in node_ids[:10]:
+            for pt in _q("oci_computeagent", m_name, "resourceId", nid, "mean"):
+                if pt["ts"] and pt["val"] is not None:
+                    by_ts.setdefault(pt["ts"], []).append(pt["val"])
+        return [{"ts": ts, "val": round(sum(vs) / len(vs), 2)} for ts, vs in sorted(by_ts.items())]
+
+    new_series = {
+        "api_server_requests": _q("oci_oke", "APIServerRequestCount", "resourceId", cid, "sum"),
+        "api_server_latency_ms": _q("oci_oke", "APIServerRequestDuration", "resourceId", cid, "mean"),
+        "api_server_responses": _q("oci_oke", "APIServerResponseCount", "resourceId", cid, "sum"),
+        "unschedulable_pods": _q("oci_oke", "UnschedulablePods", "resourceId", cid, "mean"),
+        "node_cpu_avg": _avg_nodes("CpuUtilization"),
+        "node_mem_avg": _avg_nodes("MemoryUtilization"),
+        "node_disk_iops_avg": _avg_nodes("DiskIopsRead"),
+        "node_net_bytes_avg": _avg_nodes("NetworksBytesIn"),
+    }
+
+    cutoff = (end_t - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    merged = {}
+    old_series = (existing or {}).get("series") or {}
+    for k, pts in new_series.items():
+        by_ts = {p["ts"]: p["val"] for p in (old_series.get(k) or []) if p.get("ts") and p["ts"] >= cutoff}
+        for p in pts:
+            if p.get("ts") and p["ts"] >= cutoff:
+                by_ts[p["ts"]] = p["val"]
+        merged[k] = [{"ts": ts, "val": val} for ts, val in sorted(by_ts.items())]
+
+    entry = {"updated_at": end_t.strftime("%Y-%m-%dT%H:%M:%SZ"), "series": merged}
+    hist[cid] = entry
+    _save_oke_metrics_history(hist)
+    return entry
+
+
+@app.get("/api/connectivity/oci/oke/metrics")
+def get_oci_oke_metrics_history(cluster_id: str, hours: float = 24):
+    hrs = max(0.08, min(float(hours or 24), 720.0))
+    conn_cache = load_connectivity_cache()
+    cluster = next((c for c in (conn_cache.get("kubernetes_clusters") or []) if c.get("id") == cluster_id), None)
+    if not cluster:
+        raise HTTPException(status_code=404, detail="OKE cluster not found in cache")
+
+    # Strictly read from local 30d history DB (only backfill once if never stored yet)
+    hist = _load_oke_metrics_history()
+    entry = hist.get(cluster_id)
+    if not entry:
+        entry = _refresh_oke_metrics_history_for_cluster(cluster, force_backfill=True)
+
+    cutoff_iso = (datetime.now(timezone.utc) - timedelta(hours=hrs)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    raw_series = (entry or {}).get("series") or {}
+    filtered = {
+        k: [p for p in (pts or []) if p.get("ts", "") >= cutoff_iso]
+        for k, pts in raw_series.items()
+    }
+    return {
+        "cluster_id": cluster_id,
+        "hours": hrs,
+        "source": "local_db_30d",
+        "updated_at": (entry or {}).get("updated_at"),
+        "series": filtered,
+    }
+
+
 @app.post("/api/connectivity/sync")
 async def trigger_oci_connectivity_sync():
     cache = await run_connectivity_sync_locked()
@@ -1403,6 +1654,118 @@ def get_oci_databases():
     }
 
 
+def empty_security_cache() -> Dict[str, Any]:
+    return {
+        "sync_info": {
+            "last_sync_at": None,
+            "next_sync_at": None,
+            "sync_interval_minutes": SYNC_INTERVAL_MINUTES,
+            "is_syncing": False,
+            "last_error": "",
+            "tenancy_results": [],
+        },
+        "network_firewalls": [],
+        "waf_firewalls": [],
+        "identity_domains": [],
+        "network_sources": [],
+        "iam_policies": [],
+        "compartments": [],
+    }
+
+
+def load_security_cache() -> Dict[str, Any]:
+    if not os.path.exists(SECURITY_CACHE_FILE):
+        return empty_security_cache()
+    try:
+        with open(SECURITY_CACHE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            if isinstance(data, dict) and "sync_info" in data:
+                return data
+    except Exception:
+        pass
+    return empty_security_cache()
+
+
+def save_security_cache(cache: Dict[str, Any]) -> None:
+    _atomic_write_json(SECURITY_CACHE_FILE, cache)
+    record_oci_cache_diff("security", cache)
+
+
+def _compute_security_summary(cache: Dict[str, Any]) -> Dict[str, int]:
+    nfws = cache.get("network_firewalls", [])
+    wafs = cache.get("waf_firewalls", [])
+    doms = cache.get("identity_domains", [])
+    nsrcs = cache.get("network_sources", [])
+    pols = cache.get("iam_policies", [])
+    comps = cache.get("compartments", [])
+    id_total = len(doms) + len(nsrcs) + len(pols) + len(comps)
+    return {
+        "network_firewalls": len(nfws),
+        "waf_firewalls": len(wafs),
+        "identity_domains": len(doms),
+        "network_sources": len(nsrcs),
+        "iam_policies": len(pols),
+        "compartments": len(comps),
+        "identity_total": id_total,
+        "total": len(nfws) + len(wafs) + id_total,
+    }
+
+
+def _sync_security_blocking() -> Dict[str, Any]:
+    tenancies = load_tenancies()
+    enabled_tenancies = [t for t in tenancies if t.get("enabled", True)]
+    sec_cache = empty_security_cache()
+    now_dt = datetime.now(timezone.utc)
+    next_dt = now_dt + timedelta(minutes=SYNC_INTERVAL_MINUTES)
+    if not enabled_tenancies:
+        sec_cache["sync_info"]["last_sync_at"] = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        sec_cache["sync_info"]["next_sync_at"] = next_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        save_security_cache(sec_cache)
+        return sec_cache
+    errors: List[str] = []
+    tenancy_results: List[dict] = []
+    for tenancy in enabled_tenancies:
+        try:
+            res = sync_tenancy_security(tenancy)
+            sec_cache["network_firewalls"].extend(res.get("network_firewalls", []))
+            sec_cache["waf_firewalls"].extend(res.get("waf_firewalls", []))
+            sec_cache["identity_domains"].extend(res.get("identity_domains", []))
+            sec_cache["network_sources"].extend(res.get("network_sources", []))
+            sec_cache["iam_policies"].extend(res.get("iam_policies", []))
+            sec_cache["compartments"].extend(res.get("compartments", []))
+            tenancy_results.append({"tenancy_id": tenancy["id"], "tenancy_name": tenancy["tenancy_name"], "status": "ok", "regions": res.get("regions", [])})
+        except Exception as exc:
+            errors.append(f"{tenancy['tenancy_name']}: {exc}")
+            tenancy_results.append({"tenancy_id": tenancy["id"], "tenancy_name": tenancy["tenancy_name"], "status": "error", "regions": [], "message": str(exc)})
+    sec_cache["sync_info"] = {
+        "last_sync_at": now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "next_sync_at": next_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "sync_interval_minutes": SYNC_INTERVAL_MINUTES,
+        "is_syncing": False,
+        "last_error": " | ".join(errors),
+        "tenancy_results": tenancy_results,
+    }
+    save_security_cache(sec_cache)
+    return sec_cache
+
+
+async def run_security_sync_locked() -> Dict[str, Any]:
+    async with sync_lock:
+        return await asyncio.to_thread(_sync_security_blocking)
+
+
+@app.get("/api/security/oci")
+def get_oci_security():
+    cache = load_security_cache()
+    return {"summary": _compute_security_summary(cache), **cache}
+
+
+@app.post("/api/security/sync")
+async def trigger_oci_security_sync():
+    cache = await run_security_sync_locked()
+    return {"summary": _compute_security_summary(cache), **cache}
+
+
 @app.post("/api/databases/oci/sync")
 async def trigger_oci_databases_sync():
     cache = await run_oci_db_sync_locked()
@@ -1410,3 +1773,238 @@ async def trigger_oci_databases_sync():
         "summary": _compute_oci_db_summary(cache),
         **cache,
     }
+
+
+def empty_oracle_services_cache() -> Dict[str, Any]:
+    return {
+        "sync_info": {
+            "last_sync_at": None,
+            "next_sync_at": None,
+            "sync_interval_minutes": SYNC_INTERVAL_MINUTES,
+            "is_syncing": False,
+            "last_error": "",
+            "tenancy_results": [],
+        },
+        "functions_apps": [],
+        "container_instances": [],
+        "ocir_repos": [],
+        "artifact_repos": [],
+        "stream_pools": [],
+        "streams": [],
+        "kafka_connect_configs": [],
+        "connectors": [],
+        "queues": [],
+    }
+
+
+def load_oracle_services_cache() -> Dict[str, Any]:
+    if not os.path.exists(ORACLE_SERVICES_CACHE_FILE):
+        return empty_oracle_services_cache()
+    try:
+        with open(ORACLE_SERVICES_CACHE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            if isinstance(data, dict) and "sync_info" in data:
+                return data
+    except Exception:
+        pass
+    return empty_oracle_services_cache()
+
+
+def save_oracle_services_cache(cache: Dict[str, Any]) -> None:
+    _atomic_write_json(ORACLE_SERVICES_CACHE_FILE, cache)
+    record_oci_cache_diff("oracle_services", cache)
+
+
+def _compute_oracle_services_summary(cache: Dict[str, Any]) -> Dict[str, int]:
+    apps = cache.get("functions_apps", [])
+    cis = cache.get("container_instances", [])
+    repos = cache.get("ocir_repos", [])
+    arepos = cache.get("artifact_repos", [])
+    pools = cache.get("stream_pools", [])
+    strms = cache.get("streams", [])
+    kccs = cache.get("kafka_connect_configs", [])
+    conns = cache.get("connectors", [])
+    qs = cache.get("queues", [])
+    return {
+        "functions_apps": len(apps),
+        "functions_total": sum(int(a.get("functions_count", len(a.get("functions", [])))) for a in apps),
+        "container_instances": len(cis),
+        "ocir_repos": len(repos),
+        "artifact_repos": len(arepos),
+        "stream_pools": len(pools),
+        "streams": len(strms),
+        "kafka_connect_configs": len(kccs),
+        "connectors": len(conns),
+        "queues": len(qs),
+        "total": len(apps) + len(cis) + len(repos) + len(arepos) + len(pools) + len(strms) + len(kccs) + len(conns) + len(qs),
+    }
+
+
+def _sync_oracle_services_blocking() -> Dict[str, Any]:
+    tenancies = load_tenancies()
+    enabled_tenancies = [t for t in tenancies if t.get("enabled", True)]
+    os_cache = empty_oracle_services_cache()
+    now_dt = datetime.now(timezone.utc)
+    next_dt = now_dt + timedelta(minutes=SYNC_INTERVAL_MINUTES)
+    if not enabled_tenancies:
+        os_cache["sync_info"]["last_sync_at"] = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        os_cache["sync_info"]["next_sync_at"] = next_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        save_oracle_services_cache(os_cache)
+        return os_cache
+    errors: List[str] = []
+    tenancy_results: List[dict] = []
+    for tenancy in enabled_tenancies:
+        try:
+            res = sync_tenancy_oracle_services(tenancy)
+            for k in ("functions_apps", "container_instances", "ocir_repos", "artifact_repos", "stream_pools", "streams", "kafka_connect_configs", "connectors", "queues"):
+                os_cache[k].extend(res.get(k, []))
+            tenancy_results.append({"tenancy_id": tenancy["id"], "tenancy_name": tenancy["tenancy_name"], "status": "ok", "regions": res.get("regions", [])})
+        except Exception as exc:
+            errors.append(f"{tenancy['tenancy_name']}: {exc}")
+            tenancy_results.append({"tenancy_id": tenancy["id"], "tenancy_name": tenancy["tenancy_name"], "status": "error", "regions": [], "message": str(exc)})
+    os_cache["sync_info"] = {
+        "last_sync_at": now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "next_sync_at": next_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "sync_interval_minutes": SYNC_INTERVAL_MINUTES,
+        "is_syncing": False,
+        "last_error": " | ".join(errors),
+        "tenancy_results": tenancy_results,
+    }
+    save_oracle_services_cache(os_cache)
+    return os_cache
+
+
+async def run_oracle_services_sync_locked() -> Dict[str, Any]:
+    async with sync_lock:
+        return await asyncio.to_thread(_sync_oracle_services_blocking)
+
+
+@app.get("/oracle-services-ui.js")
+def serve_oracle_services_ui():
+    if os.path.exists(FRONTEND_ORACLE_SERVICES_JS):
+        return FileResponse(FRONTEND_ORACLE_SERVICES_JS, media_type="application/javascript")
+    return FileResponse("", status_code=404)
+
+
+@app.get("/api/oracle-services/oci")
+def get_oracle_services_oci():
+    cache = load_oracle_services_cache()
+    return {"summary": _compute_oracle_services_summary(cache), **cache}
+
+
+@app.post("/api/oracle-services/oci/sync")
+async def trigger_oracle_services_sync():
+    cache = await run_oracle_services_sync_locked()
+    return {"summary": _compute_oracle_services_summary(cache), **cache}
+
+
+def empty_security_cache() -> Dict[str, Any]:
+    return {
+        "sync_info": {
+            "last_sync_at": None,
+            "next_sync_at": None,
+            "sync_interval_minutes": SYNC_INTERVAL_MINUTES,
+            "is_syncing": False,
+            "last_error": "",
+            "tenancy_results": [],
+        },
+        "network_firewalls": [],
+        "waf_firewalls": [],
+        "identity_domains": [],
+        "network_sources": [],
+        "iam_policies": [],
+        "compartments": [],
+    }
+
+
+def load_security_cache() -> Dict[str, Any]:
+    if not os.path.exists(SECURITY_CACHE_FILE):
+        return empty_security_cache()
+    try:
+        with open(SECURITY_CACHE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            if isinstance(data, dict) and "sync_info" in data:
+                return data
+    except Exception:
+        pass
+    return empty_security_cache()
+
+
+def save_security_cache(cache: Dict[str, Any]) -> None:
+    _atomic_write_json(SECURITY_CACHE_FILE, cache)
+    record_oci_cache_diff("security", cache)
+
+
+def _compute_security_summary(cache: Dict[str, Any]) -> Dict[str, int]:
+    nfws = cache.get("network_firewalls", [])
+    wafs = cache.get("waf_firewalls", [])
+    doms = cache.get("identity_domains", [])
+    nsrcs = cache.get("network_sources", [])
+    pols = cache.get("iam_policies", [])
+    comps = cache.get("compartments", [])
+    id_total = len(doms) + len(nsrcs) + len(pols) + len(comps)
+    return {
+        "network_firewalls": len(nfws),
+        "waf_firewalls": len(wafs),
+        "identity_domains": len(doms),
+        "network_sources": len(nsrcs),
+        "iam_policies": len(pols),
+        "compartments": len(comps),
+        "identity_total": id_total,
+        "total": len(nfws) + len(wafs) + id_total,
+    }
+
+
+def _sync_security_blocking() -> Dict[str, Any]:
+    tenancies = load_tenancies()
+    enabled_tenancies = [t for t in tenancies if t.get("enabled", True)]
+    sec_cache = empty_security_cache()
+    now_dt = datetime.now(timezone.utc)
+    next_dt = now_dt + timedelta(minutes=SYNC_INTERVAL_MINUTES)
+    if not enabled_tenancies:
+        sec_cache["sync_info"]["last_sync_at"] = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        sec_cache["sync_info"]["next_sync_at"] = next_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        save_security_cache(sec_cache)
+        return sec_cache
+    errors: List[str] = []
+    tenancy_results: List[dict] = []
+    for tenancy in enabled_tenancies:
+        try:
+            res = sync_tenancy_security(tenancy)
+            sec_cache["network_firewalls"].extend(res.get("network_firewalls", []))
+            sec_cache["waf_firewalls"].extend(res.get("waf_firewalls", []))
+            sec_cache["identity_domains"].extend(res.get("identity_domains", []))
+            sec_cache["network_sources"].extend(res.get("network_sources", []))
+            sec_cache["iam_policies"].extend(res.get("iam_policies", []))
+            sec_cache["compartments"].extend(res.get("compartments", []))
+            tenancy_results.append({"tenancy_id": tenancy["id"], "tenancy_name": tenancy["tenancy_name"], "status": "ok", "regions": res.get("regions", [])})
+        except Exception as exc:
+            errors.append(f"{tenancy['tenancy_name']}: {exc}")
+            tenancy_results.append({"tenancy_id": tenancy["id"], "tenancy_name": tenancy["tenancy_name"], "status": "error", "regions": [], "message": str(exc)})
+    sec_cache["sync_info"] = {
+        "last_sync_at": now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "next_sync_at": next_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "sync_interval_minutes": SYNC_INTERVAL_MINUTES,
+        "is_syncing": False,
+        "last_error": " | ".join(errors),
+        "tenancy_results": tenancy_results,
+    }
+    save_security_cache(sec_cache)
+    return sec_cache
+
+
+async def run_security_sync_locked() -> Dict[str, Any]:
+    async with sync_lock:
+        return await asyncio.to_thread(_sync_security_blocking)
+
+
+@app.get("/api/security/oci")
+def get_oci_security():
+    cache = load_security_cache()
+    return {"summary": _compute_security_summary(cache), **cache}
+
+
+@app.post("/api/security/sync")
+async def trigger_oci_security_sync():
+    cache = await run_security_sync_locked()
+    return {"summary": _compute_security_summary(cache), **cache}

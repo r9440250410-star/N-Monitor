@@ -1,9 +1,12 @@
+import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
 import re
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
 from cryptography.hazmat.primitives import serialization
 import oci
+import requests
 
 
 PROTOCOL_MAP = {
@@ -726,6 +729,204 @@ def sync_tenancy_networking(tenancy: dict) -> Dict[str, Any]:
                 "tenancy_name": t_name,
             })
 
+        # VCN DNS Resolvers (Details, Rules, Associated Private Views, Resolver Endpoints, Tags)
+        dns_resolver_by_vcn: Dict[str, dict] = {}
+        try:
+            dns_client = oci.dns.DnsClient(reg_config)
+            nsg_name_lookup = {n["id"]: n["display_name"] for n in nsgs}
+            view_cache: Dict[str, dict] = {}
+
+            def _fetch_private_view(view_id: str, fallback_comp_id: str, is_default: bool = False) -> Optional[dict]:
+                if not view_id:
+                    return None
+                if view_id in view_cache:
+                    cached_v = dict(view_cache[view_id])
+                    if is_default:
+                        cached_v["is_default"] = True
+                    return cached_v
+                try:
+                    vw = dns_client.get_view(view_id=view_id, scope="PRIVATE").data
+                    v_comp = getattr(vw, "compartment_id", None) or fallback_comp_id
+                    zones_list = []
+                    try:
+                        for zn in _safe_list_all(dns_client.list_zones, compartment_id=v_comp, scope="PRIVATE", view_id=view_id):
+                            zone_records: List[dict] = []
+                            try:
+                                zr_resp = dns_client.get_zone_records(
+                                    zone_name_or_id=zn.id,
+                                    scope="PRIVATE",
+                                    view_id=view_id,
+                                    limit=100,
+                                ).data
+                                for rec in (getattr(zr_resp, "items", None) or []):
+                                    zone_records.append({
+                                        "domain": getattr(rec, "domain", "") or "-",
+                                        "rtype": getattr(rec, "rtype", "") or "-",
+                                        "ttl": getattr(rec, "ttl", None),
+                                        "rdata": getattr(rec, "rdata", "") or "-",
+                                        "is_protected": bool(getattr(rec, "is_protected", False)),
+                                    })
+                            except oci.exceptions.ServiceError:
+                                pass
+                            zones_list.append({
+                                "id": getattr(zn, "id", "") or "",
+                                "name": getattr(zn, "name", "") or "-",
+                                "zone_type": getattr(zn, "zone_type", "") or "-",
+                                "resolution_mode": getattr(zn, "resolution_mode", "") or "-",
+                                "lifecycle_state": getattr(zn, "lifecycle_state", "") or "-",
+                                "is_protected": bool(getattr(zn, "is_protected", False)),
+                                "time_created": _serialize_dt(getattr(zn, "time_created", None)),
+                                "records": zone_records,
+                            })
+                    except oci.exceptions.ServiceError:
+                        pass
+                    v_obj = {
+                        "id": getattr(vw, "id", "") or view_id,
+                        "display_name": getattr(vw, "display_name", "") or view_id,
+                        "compartment_id": v_comp,
+                        "compartment_name": compartments.get(v_comp, v_comp),
+                        "is_protected": bool(getattr(vw, "is_protected", False)),
+                        "is_default": is_default,
+                        "lifecycle_state": getattr(vw, "lifecycle_state", "") or "-",
+                        "time_created": _serialize_dt(getattr(vw, "time_created", None)),
+                        "time_updated": _serialize_dt(getattr(vw, "time_updated", None)),
+                        "zones": zones_list,
+                        "freeform_tags": getattr(vw, "freeform_tags", None) or {},
+                        "defined_tags": getattr(vw, "defined_tags", None) or {},
+                    }
+                    view_cache[view_id] = v_obj
+                    return dict(v_obj)
+                except oci.exceptions.ServiceError:
+                    return {
+                        "id": view_id,
+                        "display_name": view_id,
+                        "compartment_id": fallback_comp_id,
+                        "compartment_name": compartments.get(fallback_comp_id, fallback_comp_id),
+                        "is_protected": False,
+                        "is_default": is_default,
+                        "lifecycle_state": "-",
+                        "time_created": "",
+                        "time_updated": "",
+                        "zones": [],
+                        "freeform_tags": {},
+                        "defined_tags": {},
+                    }
+
+            for comp_id, comp_name in compartments.items():
+                try:
+                    comp_resolvers = _safe_list_all(dns_client.list_resolvers, compartment_id=comp_id, scope="PRIVATE")
+                except oci.exceptions.ServiceError:
+                    continue
+                for r_sum in comp_resolvers:
+                    try:
+                        full_r = dns_client.get_resolver(resolver_id=r_sum.id, scope="PRIVATE").data
+                    except oci.exceptions.ServiceError:
+                        continue
+                    attached_vcn_id = getattr(full_r, "attached_vcn_id", "") or ""
+                    if not attached_vcn_id:
+                        continue
+
+                    # Default View + Attached Private Views
+                    default_view_id = getattr(full_r, "default_view_id", "") or ""
+                    assoc_views: List[dict] = []
+                    seen_view_ids = set()
+                    if default_view_id:
+                        dv_obj = _fetch_private_view(default_view_id, comp_id, is_default=True)
+                        if dv_obj:
+                            assoc_views.append(dv_obj)
+                            seen_view_ids.add(default_view_id)
+                    for av in (getattr(full_r, "attached_views", None) or []):
+                        avid = getattr(av, "view_id", "") or ""
+                        if avid and avid not in seen_view_ids:
+                            av_obj = _fetch_private_view(avid, comp_id, is_default=False)
+                            if av_obj:
+                                assoc_views.append(av_obj)
+                                seen_view_ids.add(avid)
+
+                    # Resolver Endpoints
+                    ep_list: List[dict] = []
+                    for ep in (getattr(full_r, "endpoints", None) or []):
+                        ep_name = getattr(ep, "name", "") or "-"
+                        sub_id = getattr(ep, "subnet_id", "") or ""
+                        nsg_ids = list(getattr(ep, "nsg_ids", None) or [])
+                        ep_time_created = _serialize_dt(getattr(ep, "time_created", None))
+                        ep_time_updated = _serialize_dt(getattr(ep, "time_updated", None))
+                        ep_vnic_id = getattr(ep, "vnic_id", "") or ""
+                        ep_pe_id = getattr(ep, "pe_id", "") or ""
+                        if not nsg_ids or not ep_vnic_id:
+                            try:
+                                full_ep = dns_client.get_resolver_endpoint(
+                                    resolver_id=full_r.id,
+                                    resolver_endpoint_name=ep_name,
+                                    scope="PRIVATE",
+                                ).data
+                                nsg_ids = list(getattr(full_ep, "nsg_ids", None) or nsg_ids)
+                                ep_vnic_id = ep_vnic_id or (getattr(full_ep, "vnic_id", "") or "")
+                                ep_pe_id = ep_pe_id or (getattr(full_ep, "pe_id", "") or "")
+                                if not ep_time_created:
+                                    ep_time_created = _serialize_dt(getattr(full_ep, "time_created", None))
+                                if not ep_time_updated:
+                                    ep_time_updated = _serialize_dt(getattr(full_ep, "time_updated", None))
+                            except oci.exceptions.ServiceError:
+                                pass
+                        ep_list.append({
+                            "name": ep_name,
+                            "endpoint_type": getattr(ep, "endpoint_type", "") or "VNIC",
+                            "is_listening": bool(getattr(ep, "is_listening", False)),
+                            "is_forwarding": bool(getattr(ep, "is_forwarding", False)),
+                            "listening_address": getattr(ep, "listening_address", "") or "-",
+                            "forwarding_address": getattr(ep, "forwarding_address", "") or "-",
+                            "subnet_id": sub_id,
+                            "subnet_name": subnet_name_map.get(sub_id, sub_id or "-"),
+                            "nsg_ids": nsg_ids,
+                            "nsg_names": [nsg_name_lookup.get(nid, nid) for nid in nsg_ids],
+                            "vnic_id": ep_vnic_id,
+                            "pe_id": ep_pe_id,
+                            "compartment_id": getattr(ep, "compartment_id", "") or comp_id,
+                            "compartment_name": compartments.get(getattr(ep, "compartment_id", "") or comp_id, comp_name),
+                            "lifecycle_state": getattr(ep, "lifecycle_state", "") or "-",
+                            "time_created": ep_time_created,
+                            "time_updated": ep_time_updated,
+                        })
+
+                    # Resolver Rules
+                    rules_list: List[dict] = []
+                    for idx, rule in enumerate(getattr(full_r, "rules", None) or [], 1):
+                        rules_list.append({
+                            "index": idx,
+                            "action": getattr(rule, "action", "") or "-",
+                            "client_address_conditions": list(getattr(rule, "client_address_conditions", None) or []),
+                            "qname_cover_conditions": list(getattr(rule, "qname_cover_conditions", None) or []),
+                            "destination_addresses": list(getattr(rule, "destination_addresses", None) or []),
+                            "source_endpoint_name": getattr(rule, "source_endpoint_name", "") or "-",
+                        })
+
+                    dns_resolver_by_vcn[attached_vcn_id] = {
+                        "id": full_r.id,
+                        "display_name": getattr(full_r, "display_name", "") or full_r.id,
+                        "attached_vcn_id": attached_vcn_id,
+                        "default_view_id": default_view_id,
+                        "default_view_name": (assoc_views[0]["display_name"] if default_view_id and assoc_views and assoc_views[0]["id"] == default_view_id else "-"),
+                        "scope": getattr(full_r, "scope", "") or "PRIVATE",
+                        "is_protected": bool(getattr(full_r, "is_protected", False)),
+                        "lifecycle_state": getattr(full_r, "lifecycle_state", "") or "-",
+                        "time_created": _serialize_dt(getattr(full_r, "time_created", None)),
+                        "time_updated": _serialize_dt(getattr(full_r, "time_updated", None)),
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "rules": rules_list,
+                        "associated_private_views": assoc_views,
+                        "endpoints": ep_list,
+                        "freeform_tags": getattr(full_r, "freeform_tags", None) or {},
+                        "defined_tags": getattr(full_r, "defined_tags", None) or {},
+                    }
+        except Exception:
+            pass
+
+        for v_item in vcns:
+            if v_item.get("region") == region and "dns_resolver" not in v_item:
+                v_item["dns_resolver"] = dns_resolver_by_vcn.get(v_item["id"])
+
     return {
         "regions": regions,
         "compartments_count": len(compartments),
@@ -781,6 +982,7 @@ def sync_tenancy_compute(tenancy: dict) -> Dict[str, Any]:
     autoscaling_configs: List[dict] = []
     capacity_reservations: List[dict] = []
     custom_images: List[dict] = []
+    reserved_public_ips: List[dict] = []
 
     t_id = tenancy["id"]
     t_name = tenancy["tenancy_name"]
@@ -790,6 +992,7 @@ def sync_tenancy_compute(tenancy: dict) -> Dict[str, Any]:
         compute = oci.core.ComputeClient(reg_config)
         compute_mgmt = oci.core.ComputeManagementClient(reg_config)
         autoscaling = oci.autoscaling.AutoScalingClient(reg_config)
+        vnet_compute = oci.core.VirtualNetworkClient(reg_config)
         vnet = oci.core.VirtualNetworkClient(reg_config)
         bs = oci.core.BlockstorageClient(reg_config)
         wr_client = oci.work_requests.WorkRequestClient(reg_config)
@@ -1536,6 +1739,48 @@ def sync_tenancy_compute(tenancy: dict) -> Dict[str, Any]:
     except Exception:
         pass
 
+    # Collect Reserved Public IPv4 Addresses across regions & compartments
+    for region in regions:
+        reg_vnet = oci.core.VirtualNetworkClient(build_oci_config(tenancy, region_override=region))
+        for cid, cname in compartments.items():
+            try:
+                pips = _safe_list_all(reg_vnet.list_public_ips, scope="REGION", compartment_id=cid, lifetime="RESERVED")
+            except Exception:
+                pips = []
+            for pip in pips:
+                ent_type = getattr(pip, "assigned_entity_type", None) or ""
+                ent_id = getattr(pip, "assigned_entity_id", None) or ""
+                priv_ip_addr = ""
+                priv_ip_name = ""
+                if ent_type == "PRIVATE_IP" and ent_id:
+                    try:
+                        pr = reg_vnet.get_private_ip(private_ip_id=ent_id).data
+                        priv_ip_addr = getattr(pr, "ip_address", "") or ""
+                        priv_ip_name = getattr(pr, "display_name", "") or ""
+                    except Exception:
+                        pass
+                reserved_public_ips.append({
+                    "id": pip.id,
+                    "display_name": getattr(pip, "display_name", "") or getattr(pip, "ip_address", "") or pip.id,
+                    "ip_address": getattr(pip, "ip_address", "") or "-",
+                    "lifetime": getattr(pip, "lifetime", "RESERVED") or "RESERVED",
+                    "scope": getattr(pip, "scope", "REGION") or "REGION",
+                    "lifecycle_state": getattr(pip, "lifecycle_state", "-") or "-",
+                    "assigned_entity_type": ent_type or "Unassigned",
+                    "assigned_entity_id": ent_id,
+                    "assigned_private_ip": priv_ip_addr or "-",
+                    "assigned_private_ip_name": priv_ip_name or "-",
+                    "public_ip_pool_id": getattr(pip, "public_ip_pool_id", None) or "",
+                    "freeform_tags": dict(getattr(pip, "freeform_tags", None) or {}),
+                    "defined_tags": dict(getattr(pip, "defined_tags", None) or {}),
+                    "time_created": _serialize_dt(getattr(pip, "time_created", None)),
+                    "compartment_id": cid,
+                    "compartment_name": cname,
+                    "region": region,
+                    "tenancy_id": t_id,
+                    "tenancy_name": t_name,
+                })
+
     return {
         "regions": regions,
         "compartments_count": len(compartments),
@@ -1547,6 +1792,7 @@ def sync_tenancy_compute(tenancy: dict) -> Dict[str, Any]:
         "autoscaling_configs": autoscaling_configs,
         "capacity_reservations": capacity_reservations,
         "custom_images": custom_images,
+        "reserved_public_ips": reserved_public_ips,
     }
 
 
@@ -2192,6 +2438,7 @@ def sync_tenancy_storage(tenancy: dict) -> Dict[str, Any]:
                 try:
                     now_os = datetime.now(timezone.utc)
                     start_os = now_os - timedelta(hours=1)
+                    start_os_cap = now_os - timedelta(hours=24)
                     for bsum in _safe_list_all(obj_client.list_buckets, namespace_name=os_namespace, compartment_id=comp_id):
                         storage_tier = "Standard"
                         public_access = "NoPublicAccess"
@@ -2206,6 +2453,9 @@ def sync_tenancy_storage(tenancy: dict) -> Dict[str, Any]:
                         etag = ""
                         created_by = ""
                         kms_key_id = ""
+                        is_bucket_key_enabled = False
+                        bucket_scope = ""
+                        bucket_metadata: Dict[str, str] = {}
                         time_created = _serialize_dt(getattr(bsum, "time_created", None))
                         freeform_tags: Dict[str, str] = getattr(bsum, "freeform_tags", None) or {}
                         defined_tags: Dict[str, dict] = getattr(bsum, "defined_tags", None) or {}
@@ -2219,6 +2469,9 @@ def sync_tenancy_storage(tenancy: dict) -> Dict[str, Any]:
                             etag = getattr(full_b, "etag", "") or ""
                             created_by = getattr(full_b, "created_by", "") or ""
                             kms_key_id = getattr(full_b, "kms_key_id", "") or ""
+                            is_bucket_key_enabled = bool(getattr(full_b, "is_bucket_key_enabled", False))
+                            bucket_scope = getattr(full_b, "bucket_scope", "") or ""
+                            bucket_metadata = getattr(full_b, "metadata", None) or {}
                             if getattr(full_b, "time_created", None):
                                 time_created = _serialize_dt(full_b.time_created)
                             storage_tier = getattr(full_b, "storage_tier", "") or "Standard"
@@ -2242,7 +2495,7 @@ def sync_tenancy_storage(tenancy: dict) -> Dict[str, Any]:
                                 namespace_name=os_namespace,
                                 bucket_name=bsum.name,
                                 limit=500,
-                                fields="name,size,tier,timeCreated,timeModified,etag,md5,archivalState",
+                                fields="name,size,storageTier,timeCreated,timeModified,etag,md5,archivalState",
                             ).data
                             for obj in (getattr(lo_resp, "objects", None) or []):
                                 bucket_objects.append({
@@ -2364,12 +2617,13 @@ def sync_tenancy_storage(tenancy: dict) -> Dict[str, Any]:
                             ("ServerErrors", "sum()", "server_errors"),
                         ]:
                             try:
+                                is_cap = m_name in ("StoredBytes", "ObjectCount")
                                 m_details = oci.monitoring.models.SummarizeMetricsDataDetails(
                                     namespace="oci_objectstorage",
                                     query=f'{m_name}[1m]{{resourceDisplayName = "{bsum.name}"}}.{m_agg}',
-                                    start_time=start_os,
+                                    start_time=start_os_cap if is_cap else start_os,
                                     end_time=now_os,
-                                    resolution="5m",
+                                    resolution="1h" if is_cap else "5m",
                                 )
                                 m_series = mon_storage.summarize_metrics_data(
                                     compartment_id=comp_id,
@@ -2401,6 +2655,9 @@ def sync_tenancy_storage(tenancy: dict) -> Dict[str, Any]:
                             "etag": etag,
                             "created_by": created_by,
                             "kms_key_id": kms_key_id,
+                            "is_bucket_key_enabled": is_bucket_key_enabled,
+                            "bucket_scope": bucket_scope,
+                            "metadata": bucket_metadata,
                             "storage_tier": storage_tier,
                             "public_access_type": public_access,
                             "versioning": versioning,
@@ -2972,7 +3229,11 @@ def sync_tenancy_connectivity(tenancy: dict) -> Dict[str, Any]:
     cpes_list: List[dict] = []
     drgs_list: List[dict] = []
     api_gateways_list: List[dict] = []
+    kubernetes_clusters_list: List[dict] = []
     apis_list: List[dict] = []
+    virtual_circuits_list: List[dict] = []
+    cross_connect_groups_list: List[dict] = []
+    cross_connects_list: List[dict] = []
 
     t_id = tenancy["id"]
     t_name = tenancy["tenancy_name"]
@@ -3620,6 +3881,428 @@ def sync_tenancy_connectivity(tenancy: dict) -> Dict[str, Any]:
                     "tenancy_name": t_name,
                 })
 
+        # Container Engine for Kubernetes (OKE) Clusters, Node Pools, Virtual Node Pools, Addons & Work Requests
+        try:
+            oke_client = oci.container_engine.ContainerEngineClient(reg_config)
+            mon_oke = oci.monitoring.MonitoringClient(reg_config)
+
+            def _oke_metric(comp_ocid: str, ns: str, m_name: str, d_key: str, d_val: str, stat: str = "mean") -> Optional[float]:
+                try:
+                    end_t = datetime.now(timezone.utc)
+                    start_t = end_t - timedelta(minutes=60)
+                    q = f'{m_name}[5m]{{{d_key} = "{d_val}"}}.{stat}()'
+                    det = oci.monitoring.models.SummarizeMetricsDataDetails(
+                        namespace=ns, query=q, start_time=start_t, end_time=end_t, resolution="5m"
+                    )
+                    res = mon_oke.summarize_metrics_data(compartment_id=comp_ocid, summarize_metrics_data_details=det).data
+                    if not res:
+                        return None
+                    pts = getattr(res[0], "aggregated_datapoints", None) or []
+                    if not pts:
+                        return None
+                    val = getattr(pts[-1], "value", None)
+                    return round(float(val), 2) if val is not None else None
+                except Exception:
+                    return None
+            vcn_name_oke: Dict[str, str] = {}
+            for comp_id in compartments:
+                try:
+                    for v_oke in _safe_list_all(vnet_apigw.list_vcns, compartment_id=comp_id):
+                        vcn_name_oke[v_oke.id] = v_oke.display_name or v_oke.id
+                except Exception:
+                    pass
+
+            for comp_id, comp_name in compartments.items():
+                try:
+                    c_summaries = _safe_list_all(oke_client.list_clusters, compartment_id=comp_id)
+                except Exception:
+                    c_summaries = []
+                for c_sum in c_summaries:
+                    if str(getattr(c_sum, "lifecycle_state", "")).upper() == "DELETED":
+                        continue
+                    c_obj = c_sum
+                    try:
+                        c_obj = oke_client.get_cluster(cluster_id=c_sum.id).data
+                    except Exception:
+                        pass
+
+                    eps = getattr(c_obj, "endpoints", None)
+                    ep_cfg = getattr(c_obj, "endpoint_config", None)
+                    opts = getattr(c_obj, "options", None)
+                    k8s_net = getattr(opts, "kubernetes_network_config", None) if opts else None
+                    c_meta = getattr(c_obj, "metadata", None)
+                    ep_sub_id = getattr(ep_cfg, "subnet_id", "") if ep_cfg else ""
+                    ep_nsg_ids = list(getattr(ep_cfg, "nsg_ids", None) or []) if ep_cfg else []
+                    lb_sub_ids = list(getattr(opts, "service_lb_subnet_ids", None) or []) if opts else []
+                    vcn_id = getattr(c_obj, "vcn_id", "") or ""
+
+                    # Node Pools
+                    node_pools_data: List[dict] = []
+                    try:
+                        np_sums = _safe_list_all(oke_client.list_node_pools, compartment_id=comp_id, cluster_id=c_sum.id)
+                    except Exception:
+                        np_sums = []
+                    for np_sum in np_sums:
+                        np_obj = np_sum
+                        try:
+                            np_obj = oke_client.get_node_pool(node_pool_id=np_sum.id).data
+                        except Exception:
+                            pass
+                        nsc = getattr(np_obj, "node_shape_config", None)
+                        nsd = getattr(np_obj, "node_source_details", None)
+                        np_cfg = getattr(np_obj, "node_config_details", None)
+                        np_subs = list(getattr(np_obj, "subnet_ids", None) or [])
+                        if not np_subs and np_cfg:
+                            np_subs = [getattr(pc, "subnet_id", "") for pc in (getattr(np_cfg, "placement_configs", None) or []) if getattr(pc, "subnet_id", None)]
+                        np_nsgs = list(getattr(np_cfg, "nsg_ids", None) or []) if np_cfg else []
+                        nodes_list: List[dict] = []
+                        for nd in (getattr(np_obj, "nodes", None) or []):
+                            nd_id = getattr(nd, "id", "") or ""
+                            nd_cpu = _oke_metric(comp_id, "oci_computeagent", "CpuUtilization", "resourceId", nd_id, "mean") if nd_id else None
+                            nd_mem = _oke_metric(comp_id, "oci_computeagent", "MemoryUtilization", "resourceId", nd_id, "mean") if nd_id else None
+                            nd_load = _oke_metric(comp_id, "oci_computeagent", "LoadAverage", "resourceId", nd_id, "mean") if nd_id else None
+                            nd_riops = _oke_metric(comp_id, "oci_computeagent", "DiskIopsRead", "resourceId", nd_id, "mean") if nd_id else None
+                            nd_wiops = _oke_metric(comp_id, "oci_computeagent", "DiskIopsWritten", "resourceId", nd_id, "mean") if nd_id else None
+                            nd_nin = _oke_metric(comp_id, "oci_computeagent", "NetworksBytesIn", "resourceId", nd_id, "mean") if nd_id else None
+                            nd_nout = _oke_metric(comp_id, "oci_computeagent", "NetworksBytesOut", "resourceId", nd_id, "mean") if nd_id else None
+                            nodes_list.append({
+                                "id": nd_id,
+                                "name": getattr(nd, "name", "") or "-",
+                                "private_ip": getattr(nd, "private_ip", "") or "-",
+                                "public_ip": getattr(nd, "public_ip", "") or "-",
+                                "availability_domain": getattr(nd, "availability_domain", "") or "-",
+                                "fault_domain": getattr(nd, "fault_domain", "") or "-",
+                                "kubernetes_version": getattr(nd, "kubernetes_version", "") or "-",
+                                "lifecycle_state": getattr(nd, "lifecycle_state", "") or "-",
+                                "lifecycle_details": getattr(nd, "lifecycle_details", "") or "",
+                                "subnet_id": getattr(nd, "subnet_id", "") or "",
+                                "subnet_name": sub_name_map.get(getattr(nd, "subnet_id", "") or "", getattr(nd, "subnet_id", "") or "-"),
+                                "cpu_percent": nd_cpu,
+                                "memory_percent": nd_mem,
+                                "load_average": nd_load,
+                                "disk_read_iops": nd_riops,
+                                "disk_write_iops": nd_wiops,
+                                "net_in_kbps": round(nd_nin / 1024.0, 2) if nd_nin is not None else None,
+                                "net_out_kbps": round(nd_nout / 1024.0, 2) if nd_nout is not None else None,
+                            })
+                        node_pools_data.append({
+                            "id": getattr(np_obj, "id", "") or "",
+                            "name": getattr(np_obj, "name", "") or "-",
+                            "kubernetes_version": getattr(np_obj, "kubernetes_version", "") or "-",
+                            "node_shape": getattr(np_obj, "node_shape", "") or "-",
+                            "ocpus": getattr(nsc, "ocpus", None) if nsc else None,
+                            "memory_in_gbs": getattr(nsc, "memory_in_gbs", None) if nsc else None,
+                            "boot_volume_size_in_gbs": getattr(nsd, "boot_volume_size_in_gbs", None) if nsd else None,
+                            "node_count": getattr(np_cfg, "size", None) if np_cfg else len(nodes_list),
+                            "quantity_per_subnet": getattr(np_obj, "quantity_per_subnet", None),
+                            "subnet_names": [sub_name_map.get(sid, sid) for sid in np_subs],
+                            "nsg_names": [nsg_name_map.get(nid, nid) for nid in np_nsgs],
+                            "nodes": nodes_list,
+                            "lifecycle_state": getattr(np_obj, "lifecycle_state", "") or "-",
+                            "lifecycle_details": getattr(np_obj, "lifecycle_details", "") or "",
+                            "freeform_tags": getattr(np_obj, "freeform_tags", None) or {},
+                            "defined_tags": getattr(np_obj, "defined_tags", None) or {},
+                        })
+
+                    # Virtual Node Pools
+                    vnp_data: List[dict] = []
+                    try:
+                        for vnp in _safe_list_all(oke_client.list_virtual_node_pools, compartment_id=comp_id, cluster_id=c_sum.id):
+                            pod_cfg = getattr(vnp, "pod_configuration", None)
+                            vnp_data.append({
+                                "id": getattr(vnp, "id", "") or "",
+                                "display_name": getattr(vnp, "display_name", "") or "-",
+                                "size": getattr(vnp, "size", None),
+                                "pod_shape": getattr(pod_cfg, "shape", "") if pod_cfg else "-",
+                                "pod_subnet": sub_name_map.get(getattr(pod_cfg, "subnet_id", "") or "", "-") if pod_cfg else "-",
+                                "lifecycle_state": getattr(vnp, "lifecycle_state", "") or "-",
+                                "time_created": _serialize_dt(getattr(vnp, "time_created", None)),
+                            })
+                    except Exception:
+                        pass
+
+                    # Addons
+                    addons_data: List[dict] = []
+                    try:
+                        for ad in _safe_list_all(oke_client.list_addons, cluster_id=c_sum.id):
+                            ad_err = getattr(ad, "addon_error", None)
+                            addons_data.append({
+                                "name": getattr(ad, "name", "") or "-",
+                                "current_installed_version": getattr(ad, "current_installed_version", "") or "-",
+                                "lifecycle_state": getattr(ad, "lifecycle_state", "") or "-",
+                                "error_message": getattr(ad_err, "message", "") if ad_err else "",
+                            })
+                    except Exception:
+                        pass
+
+                    # Work Requests
+                    wr_data: List[dict] = []
+                    try:
+                        for wr in _safe_list_all(oke_client.list_work_requests, compartment_id=comp_id, resource_id=c_sum.id)[:25]:
+                            wr_data.append({
+                                "id": getattr(wr, "id", "") or "",
+                                "operation_type": getattr(wr, "operation_type", "") or "-",
+                                "status": getattr(wr, "status", "") or "-",
+                                "time_accepted": _serialize_dt(getattr(wr, "time_accepted", None)),
+                                "time_started": _serialize_dt(getattr(wr, "time_started", None)),
+                                "time_finished": _serialize_dt(getattr(wr, "time_finished", None)),
+                            })
+                    except Exception:
+                        pass
+
+                    ipc = getattr(c_obj, "image_policy_config", None)
+                    ipc_enabled = bool(getattr(ipc, "is_policy_enabled", False)) if ipc else False
+                    ipc_keys = [getattr(k, "kms_key_id", "") for k in (getattr(ipc, "key_details", None) or []) if getattr(k, "kms_key_id", "")] if ipc else []
+                    oke_metrics_data = {
+                        "api_server_requests": _oke_metric(comp_id, "oci_oke", "APIServerRequestCount", "resourceId", c_sum.id, "sum"),
+                        "api_server_latency_ms": _oke_metric(comp_id, "oci_oke", "APIServerRequestDuration", "resourceId", c_sum.id, "mean"),
+                        "api_server_responses": _oke_metric(comp_id, "oci_oke", "APIServerResponseCount", "resourceId", c_sum.id, "sum"),
+                        "unschedulable_pods": _oke_metric(comp_id, "oci_oke", "UnschedulablePods", "resourceId", c_sum.id, "mean"),
+                        "node_state": _oke_metric(comp_id, "oci_oke", "NodeState", "resourceId", c_sum.id, "mean"),
+                        "node_condition": _oke_metric(comp_id, "oci_oke", "KubernetesNodeCondition", "resourceId", c_sum.id, "mean"),
+                    }
+
+                    # In-cluster Kubernetes Pods & Deployments (read-only via OKE presigned token)
+                    k8s_pods: List[dict] = []
+                    k8s_deployments: List[dict] = []
+                    try:
+                        ep_host = (getattr(eps, "public_endpoint", None) or getattr(eps, "private_endpoint", None) or "").strip()
+                        if ep_host and ep_host != "-":
+                            oke_signer = oci.signer.Signer(
+                                tenancy=reg_config["tenancy"],
+                                user=reg_config["user"],
+                                fingerprint=reg_config["fingerprint"],
+                                private_key_file_location=None,
+                                private_key_content=reg_config["key_content"],
+                                pass_phrase=reg_config.get("pass_phrase"),
+                            )
+                            tok_url = f"https://containerengine.{region}.oci.oraclecloud.com/cluster_request/{c_sum.id}"
+                            tok_req = requests.Request("GET", tok_url).prepare()
+                            oke_signer(tok_req)
+                            presigned = f"{tok_url}?authorization={quote(tok_req.headers['authorization'])}&date={quote(tok_req.headers['date'])}"
+                            k8s_tok = base64.b64encode(presigned.encode("utf-8")).decode("utf-8")
+                            k8s_hdrs = {"Authorization": f"Bearer {k8s_tok}"}
+                            pr = requests.get(f"https://{ep_host}/api/v1/pods", headers=k8s_hdrs, verify=False, timeout=6)
+                            if pr.status_code == 200:
+                                for pod in (pr.json().get("items") or []):
+                                    pmeta = pod.get("metadata") or {}
+                                    pspec = pod.get("spec") or {}
+                                    pst = pod.get("status") or {}
+                                    cs = pst.get("containerStatuses") or []
+                                    total_c = len(cs) or len(pspec.get("containers") or [])
+                                    ready_c = sum(1 for x in cs if x.get("ready"))
+                                    restarts = sum(int(x.get("restartCount") or 0) for x in cs)
+                                    wait_reasons = [
+                                        ((x.get("state") or {}).get("waiting") or {}).get("reason")
+                                        for x in cs
+                                        if ((x.get("state") or {}).get("waiting") or {}).get("reason")
+                                    ]
+                                    phase_disp = wait_reasons[0] if wait_reasons else (pst.get("phase") or "-")
+                                    k8s_pods.append({
+                                        "namespace": pmeta.get("namespace") or "default",
+                                        "name": pmeta.get("name") or "-",
+                                        "status": phase_disp,
+                                        "ready": f"{ready_c}/{total_c}",
+                                        "restarts": restarts,
+                                        "node_name": pspec.get("nodeName") or "-",
+                                        "pod_ip": pst.get("podIP") or "-",
+                                        "created": pmeta.get("creationTimestamp") or "",
+                                    })
+                            dr = requests.get(f"https://{ep_host}/apis/apps/v1/deployments", headers=k8s_hdrs, verify=False, timeout=6)
+                            if dr.status_code == 200:
+                                for dep in (dr.json().get("items") or []):
+                                    dmeta = dep.get("metadata") or {}
+                                    dspec = dep.get("spec") or {}
+                                    dst = dep.get("status") or {}
+                                    k8s_deployments.append({
+                                        "namespace": dmeta.get("namespace") or "default",
+                                        "name": dmeta.get("name") or "-",
+                                        "desired": int(dspec.get("replicas") or 0),
+                                        "ready": int(dst.get("readyReplicas") or 0),
+                                        "available": int(dst.get("availableReplicas") or 0),
+                                        "updated": int(dst.get("updatedReplicas") or 0),
+                                        "created": dmeta.get("creationTimestamp") or "",
+                                    })
+                    except Exception:
+                        pass
+
+                    kubernetes_clusters_list.append({
+                        "id": c_sum.id,
+                        "display_name": getattr(c_obj, "name", "") or c_sum.id,
+                        "cluster_type": getattr(c_obj, "type", "") or "BASIC_CLUSTER",
+                        "kubernetes_version": getattr(c_obj, "kubernetes_version", "") or "-",
+                        "available_kubernetes_upgrades": list(getattr(c_obj, "available_kubernetes_upgrades", None) or []),
+                        "kms_key_id": getattr(c_obj, "kms_key_id", None) or "Oracle-managed",
+                        "image_policy_enabled": ipc_enabled,
+                        "image_policy_keys": ipc_keys,
+                        "oke_metrics": oke_metrics_data,
+                        "k8s_pods": k8s_pods,
+                        "k8s_deployments": k8s_deployments,
+                        "vcn_id": vcn_id,
+                        "vcn_name": vcn_name_oke.get(vcn_id, vcn_id or "-"),
+                        "lifecycle_state": getattr(c_obj, "lifecycle_state", "") or "-",
+                        "lifecycle_details": getattr(c_obj, "lifecycle_details", "") or "",
+                        "time_created": _serialize_dt(getattr(c_meta, "time_created", None)) if c_meta else "",
+                        "created_by": getattr(c_meta, "created_by_user", "") if c_meta else "",
+                        "endpoints": {
+                            "kubernetes": getattr(eps, "kubernetes", "") if eps else "-",
+                            "private_endpoint": getattr(eps, "private_endpoint", "") if eps else "-",
+                            "public_endpoint": getattr(eps, "public_endpoint", "") if eps else "-",
+                            "vcn_hostname_endpoint": getattr(eps, "vcn_hostname_endpoint", "") if eps else "-",
+                        },
+                        "endpoint_subnet_name": sub_name_map.get(ep_sub_id, ep_sub_id or "-"),
+                        "endpoint_public_ip_enabled": bool(getattr(ep_cfg, "is_public_ip_enabled", False)) if ep_cfg else False,
+                        "endpoint_nsg_names": [nsg_name_map.get(nid, nid) for nid in ep_nsg_ids],
+                        "service_lb_subnet_names": [sub_name_map.get(sid, sid) for sid in lb_sub_ids],
+                        "pods_cidr": getattr(k8s_net, "pods_cidr", "") if k8s_net else "-",
+                        "services_cidr": getattr(k8s_net, "services_cidr", "") if k8s_net else "-",
+                        "cni_type": getattr(getattr(c_obj, "cluster_pod_network_options", [None])[0] if getattr(c_obj, "cluster_pod_network_options", None) else None, "cni_type", "") or "FLANNEL_OVERLAY",
+                        "node_pools": node_pools_data,
+                        "virtual_node_pools": vnp_data,
+                        "addons": addons_data,
+                        "work_requests": wr_data,
+                        "freeform_tags": getattr(c_obj, "freeform_tags", None) or {},
+                        "defined_tags": getattr(c_obj, "defined_tags", None) or {},
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "region": region,
+                        "tenancy_id": t_id,
+                        "tenancy_name": t_name,
+                    })
+        except Exception:
+            pass
+
+        # FastConnect: Virtual Circuits, Cross-Connect Groups, Cross-Connects
+        drg_name_lookup = {d["id"]: d["display_name"] for d in drgs_list if d.get("region") == region}
+        ccg_name_lookup: Dict[str, str] = {}
+        for comp_id, comp_name in compartments.items():
+            try:
+                for ccg in _safe_list_all(vnet.list_cross_connect_groups, compartment_id=comp_id):
+                    ccg_name_lookup[ccg.id] = getattr(ccg, "display_name", "") or ccg.id
+                    macsec = getattr(ccg, "macsec_properties", None)
+                    cross_connect_groups_list.append({
+                        "id": ccg.id,
+                        "display_name": getattr(ccg, "display_name", "") or ccg.id,
+                        "lifecycle_state": getattr(ccg, "lifecycle_state", "") or "-",
+                        "customer_reference_name": getattr(ccg, "customer_reference_name", "") or "-",
+                        "oci_physical_device_name": getattr(ccg, "oci_physical_device_name", "") or "-",
+                        "oci_logical_device_name": getattr(ccg, "oci_logical_device_name", "") or "-",
+                        "minimum_links": getattr(ccg, "minimum_links", None),
+                        "macsec_state": getattr(macsec, "state", "") if macsec else "DISABLED",
+                        "is_qos_enabled": bool(getattr(ccg, "is_qos_enabled", False)),
+                        "time_created": _serialize_dt(getattr(ccg, "time_created", None)),
+                        "freeform_tags": getattr(ccg, "freeform_tags", None) or {},
+                        "defined_tags": getattr(ccg, "defined_tags", None) or {},
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "region": region,
+                        "tenancy_id": t_id,
+                        "tenancy_name": t_name,
+                    })
+            except Exception:
+                pass
+            try:
+                for cc in _safe_list_all(vnet.list_cross_connects, compartment_id=comp_id):
+                    cc_status = {}
+                    try:
+                        st_obj = vnet.get_cross_connect_status(cross_connect_id=cc.id).data
+                        cc_status = {
+                            "interface_state": getattr(st_obj, "interface_state", "") or "-",
+                            "light_level_ind_bm": getattr(st_obj, "light_level_ind_bm", None),
+                            "light_level_indicator": getattr(st_obj, "light_level_indicator", "") or "-",
+                            "encryption_status": getattr(st_obj, "encryption_status", "") or "-",
+                        }
+                    except Exception:
+                        pass
+                    ccg_id = getattr(cc, "cross_connect_group_id", "") or ""
+                    cross_connects_list.append({
+                        "id": cc.id,
+                        "display_name": getattr(cc, "display_name", "") or cc.id,
+                        "lifecycle_state": getattr(cc, "lifecycle_state", "") or "-",
+                        "location_name": getattr(cc, "location_name", "") or "-",
+                        "port_name": getattr(cc, "port_name", "") or "-",
+                        "port_speed_shape_name": getattr(cc, "port_speed_shape_name", "") or "-",
+                        "cross_connect_group_id": ccg_id,
+                        "cross_connect_group_name": ccg_name_lookup.get(ccg_id, ccg_id or "Standalone"),
+                        "oci_physical_device_name": getattr(cc, "oci_physical_device_name", "") or "-",
+                        "oci_logical_device_name": getattr(cc, "oci_logical_device_name", "") or "-",
+                        "interface_name": getattr(cc, "interface_name", "") or "-",
+                        "customer_reference_name": getattr(cc, "customer_reference_name", "") or "-",
+                        "status_info": cc_status,
+                        "time_created": _serialize_dt(getattr(cc, "time_created", None)),
+                        "freeform_tags": getattr(cc, "freeform_tags", None) or {},
+                        "defined_tags": getattr(cc, "defined_tags", None) or {},
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "region": region,
+                        "tenancy_id": t_id,
+                        "tenancy_name": t_name,
+                    })
+            except Exception:
+                pass
+            try:
+                for vc in _safe_list_all(vnet.list_virtual_circuits, compartment_id=comp_id):
+                    gw_id = getattr(vc, "gateway_id", "") or ""
+                    mappings = []
+                    for mp in (getattr(vc, "cross_connect_mappings", None) or []):
+                        mappings.append({
+                            "cross_connect_or_group_id": getattr(mp, "cross_connect_or_cross_connect_group_id", "") or "-",
+                            "vlan": getattr(mp, "vlan", None),
+                            "customer_bgp_peering_ip": getattr(mp, "customer_bgp_peering_ip", "") or "-",
+                            "oracle_bgp_peering_ip": getattr(mp, "oracle_bgp_peering_ip", "") or "-",
+                            "customer_bgp_peering_ipv6": getattr(mp, "customer_bgp_peering_ipv6", "") or "-",
+                            "oracle_bgp_peering_ipv6": getattr(mp, "oracle_bgp_peering_ipv6", "") or "-",
+                        })
+                    pub_prefixes = []
+                    for pf in (getattr(vc, "public_prefixes", None) or []):
+                        pub_prefixes.append({
+                            "cidr_block": getattr(pf, "cidr_block", "") or "-",
+                            "verification_state": getattr(pf, "verification_state", "") or "-",
+                        })
+                    if not pub_prefixes and str(getattr(vc, "type", "")).upper() == "PUBLIC":
+                        try:
+                            for pf in _safe_list_all(vnet.list_virtual_circuit_public_prefixes, virtual_circuit_id=vc.id):
+                                pub_prefixes.append({
+                                    "cidr_block": getattr(pf, "cidr_block", "") or "-",
+                                    "verification_state": getattr(pf, "verification_state", "") or "-",
+                                })
+                        except Exception:
+                            pass
+                    virtual_circuits_list.append({
+                        "id": vc.id,
+                        "display_name": getattr(vc, "display_name", "") or vc.id,
+                        "type": getattr(vc, "type", "") or "PRIVATE",
+                        "service_type": getattr(vc, "service_type", "") or "-",
+                        "lifecycle_state": getattr(vc, "lifecycle_state", "") or "-",
+                        "bgp_management": getattr(vc, "bgp_management", "") or "-",
+                        "bgp_session_state": getattr(vc, "bgp_session_state", "") or "-",
+                        "bgp_ipv6_session_state": getattr(vc, "bgp_ipv6_session_state", "") or "-",
+                        "bgp_admin_state": getattr(vc, "bgp_admin_state", "") or "-",
+                        "bandwidth_shape_name": getattr(vc, "bandwidth_shape_name", "") or "-",
+                        "gateway_id": gw_id,
+                        "gateway_name": drg_name_lookup.get(gw_id, gw_id or "-"),
+                        "provider_name": getattr(vc, "provider_name", "") or "Colocated / Direct",
+                        "provider_service_name": getattr(vc, "provider_service_name", "") or "-",
+                        "provider_state": getattr(vc, "provider_state", "") or "-",
+                        "customer_asn": getattr(vc, "customer_asn", None) or getattr(vc, "customer_bgp_asn", None),
+                        "oracle_bgp_asn": getattr(vc, "oracle_bgp_asn", None),
+                        "routing_policy": list(getattr(vc, "routing_policy", None) or []),
+                        "ip_mtu": getattr(vc, "ip_mtu", "") or "-",
+                        "is_bfd_enabled": bool(getattr(vc, "is_bfd_enabled", False)),
+                        "cross_connect_mappings": mappings,
+                        "public_prefixes": pub_prefixes,
+                        "time_created": _serialize_dt(getattr(vc, "time_created", None)),
+                        "freeform_tags": getattr(vc, "freeform_tags", None) or {},
+                        "defined_tags": getattr(vc, "defined_tags", None) or {},
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "region": region,
+                        "tenancy_id": t_id,
+                        "tenancy_name": t_name,
+                    })
+            except Exception:
+                pass
+
     return {
         "regions": regions,
         "compartments_count": len(compartments),
@@ -3628,4 +4311,816 @@ def sync_tenancy_connectivity(tenancy: dict) -> Dict[str, Any]:
         "drgs": _dedupe_by_id(drgs_list),
         "api_gateways": _dedupe_by_id(api_gateways_list),
         "apis": _dedupe_by_id(apis_list),
+        "kubernetes_clusters": _dedupe_by_id(kubernetes_clusters_list),
+        "virtual_circuits": _dedupe_by_id(virtual_circuits_list),
+        "cross_connect_groups": _dedupe_by_id(cross_connect_groups_list),
+        "cross_connects": _dedupe_by_id(cross_connects_list),
+    }
+
+
+def sync_tenancy_security(tenancy: dict) -> Dict[str, Any]:
+    """
+    Collect live OCI Security resources (strictly read-only):
+    - OCI Network Firewalls (Firewall, Policy, Security Rules, NAT Rules, Decryption Rules,
+      Address Lists, Service Lists, URL Lists, Mapped Secrets)
+    - OCI Web Application Firewall / WAF (WAF instances, Attached Load Balancers,
+      WAF Policies: Actions, Request Access Control, Rate Limiting, Protection Rules)
+    """
+    base_config = build_oci_config(tenancy)
+    oci.config.validate_config(base_config)
+    identity_client = oci.identity.IdentityClient(base_config)
+    compartments = _list_compartments(identity_client, tenancy)
+    regions = _list_subscribed_regions(identity_client, tenancy)
+
+    t_id = tenancy["id"]
+    t_name = tenancy["tenancy_name"]
+    network_firewalls: List[dict] = []
+    waf_firewalls: List[dict] = []
+
+    for region in regions:
+        reg_config = build_oci_config(tenancy, region_override=region)
+        vnet = oci.core.VirtualNetworkClient(reg_config)
+        nfw_client = oci.network_firewall.NetworkFirewallClient(reg_config)
+        waf_client = oci.waf.WafClient(reg_config)
+        lb_client = oci.load_balancer.LoadBalancerClient(reg_config)
+
+        sub_name_map: Dict[str, str] = {}
+        nsg_name_map: Dict[str, str] = {}
+        lb_name_map: Dict[str, str] = {}
+        for comp_id in compartments:
+            try:
+                for s in _safe_list_all(vnet.list_subnets, compartment_id=comp_id):
+                    sub_name_map[s.id] = getattr(s, "display_name", "") or s.id
+            except Exception:
+                pass
+            try:
+                for n in _safe_list_all(vnet.list_network_security_groups, compartment_id=comp_id):
+                    nsg_name_map[n.id] = getattr(n, "display_name", "") or n.id
+            except Exception:
+                pass
+            try:
+                for lb in _safe_list_all(lb_client.list_load_balancers, compartment_id=comp_id):
+                    lb_name_map[lb.id] = getattr(lb, "display_name", "") or lb.id
+            except Exception:
+                pass
+
+        nfw_policy_cache: Dict[str, dict] = {}
+        waf_policy_cache: Dict[str, dict] = {}
+
+        for comp_id, comp_name in compartments.items():
+            # 1. OCI Network Firewalls
+            try:
+                fw_col = nfw_client.list_network_firewalls(compartment_id=comp_id).data
+                for fw_sum in (getattr(fw_col, "items", None) or []):
+                    try:
+                        fw = nfw_client.get_network_firewall(network_firewall_id=fw_sum.id).data
+                    except Exception:
+                        fw = fw_sum
+                    pol_id = getattr(fw, "network_firewall_policy_id", "") or ""
+                    pol_obj = {}
+                    if pol_id:
+                        if pol_id in nfw_policy_cache:
+                            pol_obj = nfw_policy_cache[pol_id]
+                        else:
+                            try:
+                                p_meta = nfw_client.get_network_firewall_policy(network_firewall_policy_id=pol_id).data
+                                sec_rules = [
+                                    {
+                                        "name": getattr(r, "name", "") or "-",
+                                        "action": getattr(r, "action", "") or "-",
+                                        "inspection": getattr(r, "inspection", "") or "-",
+                                        "source_addresses": list(getattr(getattr(r, "condition", None), "source_address", None) or []),
+                                        "destination_addresses": list(getattr(getattr(r, "condition", None), "destination_address", None) or []),
+                                        "applications": list(getattr(getattr(r, "condition", None), "application", None) or []),
+                                        "services": list(getattr(getattr(r, "condition", None), "service", None) or []),
+                                        "urls": list(getattr(getattr(r, "condition", None), "url", None) or []),
+                                    }
+                                    for r in (getattr(nfw_client.list_security_rules(network_firewall_policy_id=pol_id).data, "items", None) or [])
+                                ]
+                                nat_rules = [
+                                    {
+                                        "name": getattr(r, "name", "") or "-",
+                                        "type": getattr(r, "type", "") or "-",
+                                        "action": getattr(r, "action", "") or "-",
+                                        "description": getattr(r, "description", "") or "",
+                                    }
+                                    for r in (getattr(nfw_client.list_nat_rules(network_firewall_policy_id=pol_id).data, "items", None) or [])
+                                ]
+                                dec_rules = [
+                                    {
+                                        "name": getattr(r, "name", "") or "-",
+                                        "action": getattr(r, "action", "") or "-",
+                                        "decryption_profile": getattr(r, "decryption_profile", "") or "-",
+                                        "secret": getattr(r, "secret", "") or "-",
+                                    }
+                                    for r in (getattr(nfw_client.list_decryption_rules(network_firewall_policy_id=pol_id).data, "items", None) or [])
+                                ]
+                                addr_lists = [
+                                    {"name": getattr(a, "name", "") or "-", "type": getattr(a, "type", "") or "-", "total_addresses": getattr(a, "total_addresses", 0)}
+                                    for a in (getattr(nfw_client.list_address_lists(network_firewall_policy_id=pol_id).data, "items", None) or [])
+                                ]
+                                svc_lists = [
+                                    {"name": getattr(s, "name", "") or "-", "total_services": getattr(s, "total_services", 0)}
+                                    for s in (getattr(nfw_client.list_service_lists(network_firewall_policy_id=pol_id).data, "items", None) or [])
+                                ]
+                                url_lists = [
+                                    {"name": getattr(u, "name", "") or "-", "total_urls": getattr(u, "total_urls", 0)}
+                                    for u in (getattr(nfw_client.list_url_lists(network_firewall_policy_id=pol_id).data, "items", None) or [])
+                                ]
+                                pol_obj = {
+                                    "id": pol_id,
+                                    "display_name": getattr(p_meta, "display_name", "") or pol_id,
+                                    "lifecycle_state": getattr(p_meta, "lifecycle_state", "") or "-",
+                                    "description": getattr(p_meta, "description", "") or "",
+                                    "security_rules": sec_rules,
+                                    "nat_rules": nat_rules,
+                                    "decryption_rules": dec_rules,
+                                    "address_lists": addr_lists,
+                                    "service_lists": svc_lists,
+                                    "url_lists": url_lists,
+                                }
+                                nfw_policy_cache[pol_id] = pol_obj
+                            except Exception:
+                                pol_obj = {"id": pol_id, "display_name": pol_id}
+                    sub_id = getattr(fw, "subnet_id", "") or ""
+                    nsg_ids = list(getattr(fw, "network_security_group_ids", None) or [])
+                    nat_cfg = getattr(fw, "nat_configuration", None)
+                    network_firewalls.append({
+                        "id": fw.id,
+                        "display_name": getattr(fw, "display_name", "") or fw.id,
+                        "lifecycle_state": getattr(fw, "lifecycle_state", "") or "-",
+                        "lifecycle_details": getattr(fw, "lifecycle_details", "") or "",
+                        "subnet_id": sub_id,
+                        "subnet_name": sub_name_map.get(sub_id, sub_id or "-"),
+                        "ipv4_address": getattr(fw, "ipv4_address", "") or "-",
+                        "ipv6_address": getattr(fw, "ipv6_address", "") or "-",
+                        "availability_domain": getattr(fw, "availability_domain", "") or "-",
+                        "shape": getattr(fw, "shape", "") or "-",
+                        "must_enable_private_nat": bool(getattr(nat_cfg, "must_enable_private_nat", False)) if nat_cfg else False,
+                        "nat_ip": getattr(nat_cfg, "nat_ip_address_list", None) if nat_cfg else [],
+                        "nsg_names": [nsg_name_map.get(nid, nid) for nid in nsg_ids],
+                        "policy": pol_obj,
+                        "time_created": _serialize_dt(getattr(fw, "time_created", None)),
+                        "time_updated": _serialize_dt(getattr(fw, "time_updated", None)),
+                        "freeform_tags": getattr(fw, "freeform_tags", None) or {},
+                        "defined_tags": getattr(fw, "defined_tags", None) or {},
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "region": region,
+                        "tenancy_id": t_id,
+                        "tenancy_name": t_name,
+                    })
+            except Exception:
+                pass
+
+            # 2. OCI Web Application Firewall (WAF)
+            try:
+                waf_col = waf_client.list_web_app_firewalls(compartment_id=comp_id).data
+                for w_sum in (getattr(waf_col, "items", None) or []):
+                    try:
+                        w = waf_client.get_web_app_firewall(web_app_firewall_id=w_sum.id).data
+                    except Exception:
+                        w = w_sum
+                    lb_id = getattr(w, "load_balancer_id", "") or ""
+                    pol_id = getattr(w, "web_app_firewall_policy_id", "") or ""
+                    wpol = {}
+                    if pol_id:
+                        if pol_id in waf_policy_cache:
+                            wpol = waf_policy_cache[pol_id]
+                        else:
+                            try:
+                                wp = waf_client.get_web_app_firewall_policy(web_app_firewall_policy_id=pol_id).data
+                                actions = [
+                                    {"name": getattr(a, "name", "") or "-", "type": getattr(a, "type", "") or "-"}
+                                    for a in (getattr(wp, "actions", None) or [])
+                                ]
+                                rac = getattr(wp, "request_access_control", None)
+                                rac_rules = [
+                                    {
+                                        "name": getattr(r, "name", "") or "-",
+                                        "type": getattr(r, "type", "") or "-",
+                                        "action_name": getattr(r, "action_name", "") or "-",
+                                        "condition": getattr(r, "condition", "") or "",
+                                    }
+                                    for r in (getattr(rac, "rules", None) or [])
+                                ] if rac else []
+                                rrl = getattr(wp, "request_rate_limiting", None)
+                                rrl_rules = [
+                                    {
+                                        "name": getattr(r, "name", "") or "-",
+                                        "action_name": getattr(r, "action_name", "") or "-",
+                                        "condition": getattr(r, "condition", "") or "",
+                                        "configurations": [
+                                            f"{getattr(c, 'requests_limit', '-')} req / {getattr(c, 'period_in_seconds', '-')}s"
+                                            for c in (getattr(r, "configurations", None) or [])
+                                        ],
+                                    }
+                                    for r in (getattr(rrl, "rules", None) or [])
+                                ] if rrl else []
+                                rprot = getattr(wp, "request_protection", None)
+                                rprot_rules = [
+                                    {
+                                        "name": getattr(r, "name", "") or "-",
+                                        "action_name": getattr(r, "action_name", "") or "-",
+                                        "is_body_inspection_enabled": bool(getattr(r, "is_body_inspection_enabled", False)),
+                                        "protection_capabilities_count": len(getattr(r, "protection_capabilities", None) or []),
+                                    }
+                                    for r in (getattr(rprot, "rules", None) or [])
+                                ] if rprot else []
+                                wpol = {
+                                    "id": pol_id,
+                                    "display_name": getattr(wp, "display_name", "") or pol_id,
+                                    "lifecycle_state": getattr(wp, "lifecycle_state", "") or "-",
+                                    "actions": actions,
+                                    "default_access_action": getattr(rac, "default_action_name", "") if rac else "-",
+                                    "access_control_rules": rac_rules,
+                                    "rate_limiting_rules": rrl_rules,
+                                    "protection_rules": rprot_rules,
+                                }
+                                waf_policy_cache[pol_id] = wpol
+                            except Exception:
+                                wpol = {"id": pol_id, "display_name": pol_id}
+                    waf_firewalls.append({
+                        "id": w.id,
+                        "display_name": getattr(w, "display_name", "") or w.id,
+                        "backend_type": getattr(w, "backend_type", "") or "LOAD_BALANCER",
+                        "load_balancer_id": lb_id,
+                        "load_balancer_name": lb_name_map.get(lb_id, lb_id or "-"),
+                        "lifecycle_state": getattr(w, "lifecycle_state", "") or "-",
+                        "lifecycle_details": getattr(w, "lifecycle_details", "") or "",
+                        "policy": wpol,
+                        "time_created": _serialize_dt(getattr(w, "time_created", None)),
+                        "time_updated": _serialize_dt(getattr(w, "time_updated", None)),
+                        "freeform_tags": getattr(w, "freeform_tags", None) or {},
+                        "defined_tags": getattr(w, "defined_tags", None) or {},
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "region": region,
+                        "tenancy_id": t_id,
+                        "tenancy_name": t_name,
+                    })
+            except Exception:
+                pass
+
+    # 3. Identity & Security (Domains, Network Sources, Policies, Compartments)
+    identity_domains: List[dict] = []
+    network_sources: List[dict] = []
+    iam_policies: List[dict] = []
+    compartments_detail: List[dict] = []
+
+    home_region = next((getattr(r, "region_name", None) for r in (identity_client.list_region_subscriptions(tenancy_id=tenancy["tenancy_ocid"]).data or []) if getattr(r, "is_home_region", False)), None) or base_config.get("region")
+    iam_cfg = build_oci_config(tenancy, region_override=home_region) if home_region else base_config
+    iam_client = oci.identity.IdentityClient(iam_cfg)
+    iam_vnet = oci.core.VirtualNetworkClient(iam_cfg)
+
+    vcn_name_iam: Dict[str, str] = {}
+    for cid in compartments:
+        try:
+            for v in _safe_list_all(iam_vnet.list_vcns, compartment_id=cid):
+                vcn_name_iam[v.id] = getattr(v, "display_name", "") or v.id
+        except Exception:
+            pass
+
+    # Compartments (Root + All Sub-compartments)
+    raw_comps = []
+    try:
+        ten_obj = iam_client.get_tenancy(tenancy_id=tenancy["tenancy_ocid"]).data
+        raw_comps.append({
+            "id": tenancy["tenancy_ocid"],
+            "name": getattr(ten_obj, "name", "") or t_name,
+            "description": getattr(ten_obj, "description", "") or "Root Tenancy Compartment",
+            "parent_id": "",
+            "lifecycle_state": "ACTIVE",
+            "is_accessible": True,
+            "time_created": "",
+            "freeform_tags": getattr(ten_obj, "freeform_tags", None) or {},
+            "defined_tags": getattr(ten_obj, "defined_tags", None) or {},
+        })
+    except Exception:
+        pass
+    try:
+        for c in _safe_list_all(iam_client.list_compartments, compartment_id=tenancy["tenancy_ocid"], compartment_id_in_subtree=True, access_level="ANY"):
+            raw_comps.append({
+                "id": c.id,
+                "name": getattr(c, "name", "") or c.id,
+                "description": getattr(c, "description", "") or "",
+                "parent_id": getattr(c, "compartment_id", "") or "",
+                "lifecycle_state": getattr(c, "lifecycle_state", "") or "-",
+                "is_accessible": bool(getattr(c, "is_accessible", True)),
+                "time_created": _serialize_dt(getattr(c, "time_created", None)),
+                "freeform_tags": getattr(c, "freeform_tags", None) or {},
+                "defined_tags": getattr(c, "defined_tags", None) or {},
+            })
+    except Exception:
+        pass
+    comp_lookup = {c["id"]: c["name"] for c in raw_comps}
+
+    # Policies & Network Sources & Domains across all compartments
+    pol_count_by_comp: Dict[str, int] = {}
+    for cid, cname in compartments.items():
+        # Policies
+        try:
+            for p in _safe_list_all(iam_client.list_policies, compartment_id=cid):
+                stmts = list(getattr(p, "statements", None) or [])
+                pol_count_by_comp[cid] = pol_count_by_comp.get(cid, 0) + 1
+                iam_policies.append({
+                    "id": p.id,
+                    "display_name": getattr(p, "name", "") or p.id,
+                    "description": getattr(p, "description", "") or "",
+                    "statements": stmts,
+                    "statements_count": len(stmts),
+                    "version_date": _serialize_dt(getattr(p, "version_date", None)),
+                    "lifecycle_state": getattr(p, "lifecycle_state", "") or "-",
+                    "time_created": _serialize_dt(getattr(p, "time_created", None)),
+                    "freeform_tags": getattr(p, "freeform_tags", None) or {},
+                    "defined_tags": getattr(p, "defined_tags", None) or {},
+                    "compartment_id": cid,
+                    "compartment_name": cname,
+                    "region": home_region,
+                    "tenancy_id": t_id,
+                    "tenancy_name": t_name,
+                })
+        except Exception:
+            pass
+
+        # Network Sources
+        try:
+            for ns_sum in _safe_list_all(iam_client.list_network_sources, compartment_id=cid):
+                try:
+                    ns = iam_client.get_network_source(network_source_id=ns_sum.id).data
+                except Exception:
+                    ns = ns_sum
+                pub_srcs = list(getattr(ns, "public_source_list", None) or [])
+                virt_srcs = []
+                for vs in (getattr(ns, "virtual_source_list", None) or []):
+                    vid = getattr(vs, "vcn_id", "") or ""
+                    virt_srcs.append({
+                        "vcn_id": vid,
+                        "vcn_name": vcn_name_iam.get(vid, vid or "-"),
+                        "ip_ranges": list(getattr(vs, "ip_ranges", None) or []),
+                    })
+                network_sources.append({
+                    "id": ns.id,
+                    "display_name": getattr(ns, "name", "") or ns.id,
+                    "description": getattr(ns, "description", "") or "",
+                    "public_source_list": pub_srcs,
+                    "virtual_source_list": virt_srcs,
+                    "services": list(getattr(ns, "services", None) or []),
+                    "lifecycle_state": getattr(ns, "lifecycle_state", "") or "-",
+                    "time_created": _serialize_dt(getattr(ns, "time_created", None)),
+                    "freeform_tags": getattr(ns, "freeform_tags", None) or {},
+                    "defined_tags": getattr(ns, "defined_tags", None) or {},
+                    "compartment_id": cid,
+                    "compartment_name": cname,
+                    "region": home_region,
+                    "tenancy_id": t_id,
+                    "tenancy_name": t_name,
+                })
+        except Exception:
+            pass
+
+        # Identity Domains
+        try:
+            for dom in _safe_list_all(iam_client.list_domains, compartment_id=cid):
+                dom_url = getattr(dom, "url", "") or ""
+                dom_home = getattr(dom, "home_region", "") or home_region
+                dom_users: List[dict] = []
+                dom_groups: List[dict] = []
+                dom_admins: List[dict] = []
+                dom_dyn_groups: List[dict] = []
+                dom_dir_integrations: List[dict] = []
+                dom_apps: List[dict] = []
+                dom_integrated_apps: List[dict] = []
+                dom_oci_services: List[dict] = []
+                dom_federation: List[dict] = []
+                dom_signon_policies: List[dict] = []
+                dom_password_policies: List[dict] = []
+                dom_network_perimeters: List[dict] = []
+                dom_security_cfg: dict = {}
+                dom_auth_cfg: dict = {}
+                dom_branding_cfg: dict = {}
+                dom_settings_cfg: dict = {}
+                dom_schemas: List[dict] = []
+                dom_app_gateways: List[dict] = []
+                dom_notifications_cfg: dict = {}
+                dom_reporting: List[dict] = []
+                if dom_url:
+                    try:
+                        d_cfg = build_oci_config(tenancy, region_override=dom_home) if dom_home else iam_cfg
+                        id_dom = oci.identity_domains.IdentityDomainsClient(d_cfg, service_endpoint=dom_url)
+                        users_by_id: Dict[str, dict] = {}
+                        groups_by_id: Dict[str, dict] = {}
+                        apps_by_id: Dict[str, dict] = {}
+                        try:
+                            u_res = id_dom.list_users(count=100).data
+                            for u in (getattr(u_res, "resources", None) or []):
+                                emails = [getattr(e, "value", "") for e in (getattr(u, "emails", None) or []) if getattr(e, "value", "")]
+                                meta = getattr(u, "meta", None)
+                                ext_u = getattr(u, "urn_ietf_params_scim_schemas_oracle_idcs_extension_user_user", None)
+                                u_obj = {
+                                    "id": getattr(u, "id", "") or "",
+                                    "ocid": getattr(u, "ocid", "") or "",
+                                    "user_name": getattr(u, "user_name", "") or "-",
+                                    "display_name": getattr(u, "display_name", "") or "-",
+                                    "email": emails[0] if emails else "-",
+                                    "user_type": getattr(u, "user_type", "") or "-",
+                                    "active": bool(getattr(u, "active", True)),
+                                    "is_federated": bool(getattr(ext_u, "is_federated_user", False)),
+                                    "created": _serialize_dt(getattr(meta, "created", None)) if meta else "",
+                                }
+                                dom_users.append(u_obj)
+                                if u_obj["id"]:
+                                    users_by_id[u_obj["id"]] = u_obj
+                        except Exception:
+                            pass
+                        try:
+                            g_res = id_dom.list_groups(count=100).data
+                            for g in (getattr(g_res, "resources", None) or []):
+                                meta = getattr(g, "meta", None)
+                                ext_g = getattr(g, "urn_ietf_params_scim_schemas_oracle_idcs_extension_group_group", None)
+                                raw_members = getattr(g, "members", None) or []
+                                members_list = []
+                                for m in raw_members:
+                                    m_val = getattr(m, "value", "") or ""
+                                    m_type = getattr(m, "type", "") or ""
+                                    m_disp = getattr(m, "display", "") or (users_by_id.get(m_val, {}).get("display_name") if m_type == "User" else "") or m_val or "-"
+                                    members_list.append({"display": m_disp, "value": m_val, "type": m_type or "-"})
+                                g_obj = {
+                                    "id": getattr(g, "id", "") or "",
+                                    "display_name": getattr(g, "display_name", "") or "-",
+                                    "description": getattr(ext_g, "description", "") or "",
+                                    "members": members_list,
+                                    "members_count": len(members_list),
+                                    "created": _serialize_dt(getattr(meta, "created", None)) if meta else "",
+                                }
+                                dom_groups.append(g_obj)
+                                if g_obj["id"]:
+                                    groups_by_id[g_obj["id"]] = g_obj
+                        except Exception:
+                            pass
+                        try:
+                            dg_res = id_dom.list_dynamic_resource_groups(count=100).data
+                            for dg in (getattr(dg_res, "resources", None) or []):
+                                meta = getattr(dg, "meta", None)
+                                dom_dyn_groups.append({
+                                    "id": getattr(dg, "id", "") or "",
+                                    "ocid": getattr(dg, "ocid", "") or "",
+                                    "display_name": getattr(dg, "display_name", "") or "-",
+                                    "description": getattr(dg, "description", "") or "",
+                                    "matching_rule": getattr(dg, "matching_rule", "") or "-",
+                                    "created": _serialize_dt(getattr(meta, "created", None)) if meta else "",
+                                })
+                        except Exception:
+                            pass
+                        try:
+                            a_res = id_dom.list_apps(count=100).data
+                            for ap in (getattr(a_res, "resources", None) or []):
+                                is_opc = bool(getattr(ap, "is_opc_service", False))
+                                ap_obj = {
+                                    "id": getattr(ap, "id", "") or "",
+                                    "display_name": getattr(ap, "display_name", "") or "-",
+                                    "description": getattr(ap, "description", "") or "",
+                                    "active": bool(getattr(ap, "active", True)),
+                                    "show_in_my_apps": bool(getattr(ap, "show_in_my_apps", False)),
+                                    "is_oauth_client": bool(getattr(ap, "is_o_auth_client", False)),
+                                    "is_saml_service_provider": bool(getattr(ap, "is_saml_service_provider", False)),
+                                    "is_opc_service": is_opc,
+                                }
+                                dom_apps.append(ap_obj)
+                                if is_opc:
+                                    dom_oci_services.append(ap_obj)
+                                else:
+                                    dom_integrated_apps.append(ap_obj)
+                                if ap_obj["id"]:
+                                    apps_by_id[ap_obj["id"]] = ap_obj
+                        except Exception:
+                            pass
+                        # Administrators (7 standard admin roles + grants)
+                        try:
+                            TARGET_ADMIN_ROLES = [
+                                "Identity Domain Administrator",
+                                "Security Administrator",
+                                "Application Administrator",
+                                "User Administrator",
+                                "User Manager",
+                                "Help Desk Administrator",
+                                "Audit Administrator",
+                            ]
+                            roles_res = id_dom.list_app_roles(count=100).data
+                            grants_res = id_dom.list_grants(count=100).data
+                            grants_by_role: Dict[str, List[dict]] = {}
+                            for gr in (getattr(grants_res, "resources", None) or []):
+                                ent = getattr(gr, "entitlement", None)
+                                role_id = getattr(ent, "attribute_value", "") if ent else ""
+                                grantee = getattr(gr, "grantee", None)
+                                if not role_id or not grantee:
+                                    continue
+                                g_val = getattr(grantee, "value", "") or ""
+                                g_type = getattr(grantee, "type", "") or "-"
+                                g_disp = getattr(grantee, "display", "") or ""
+                                g_email = "-"
+                                if g_type == "User" and g_val in users_by_id:
+                                    g_disp = g_disp or users_by_id[g_val]["display_name"]
+                                    g_email = users_by_id[g_val]["email"]
+                                elif g_type == "Group" and g_val in groups_by_id:
+                                    g_disp = g_disp or groups_by_id[g_val]["display_name"]
+                                elif g_type == "App" and g_val in apps_by_id:
+                                    g_disp = g_disp or apps_by_id[g_val]["display_name"]
+                                grants_by_role.setdefault(role_id, []).append({
+                                    "display": g_disp or g_val or "-",
+                                    "type": g_type,
+                                    "email": g_email,
+                                })
+                            roles_by_name = {getattr(r, "display_name", ""): r for r in (getattr(roles_res, "resources", None) or [])}
+                            for r_name in TARGET_ADMIN_ROLES:
+                                r_obj = roles_by_name.get(r_name)
+                                r_id = getattr(r_obj, "id", "") if r_obj else ""
+                                r_desc = getattr(r_obj, "description", "") if r_obj else ""
+                                r_members = grants_by_role.get(r_id, [])
+                                dom_admins.append({
+                                    "id": r_id or r_name,
+                                    "display_name": r_name,
+                                    "description": r_desc or "-",
+                                    "grantees": r_members,
+                                    "grantees_count": len(r_members),
+                                })
+                        except Exception:
+                            pass
+                        # Directory Integrations
+                        try:
+                            di_res = id_dom.list_identity_propagation_trusts(count=50).data
+                            for di in (getattr(di_res, "resources", None) or []):
+                                dom_dir_integrations.append({
+                                    "id": getattr(di, "id", "") or "",
+                                    "name": getattr(di, "name", "") or "-",
+                                    "type": getattr(di, "type", "") or "-",
+                                    "issuer": getattr(di, "issuer", "") or "-",
+                                    "active": bool(getattr(di, "active", False)),
+                                    "description": getattr(di, "description", "") or "",
+                                })
+                        except Exception:
+                            pass
+                        # Federation (SAML/OIDC & Social IdPs)
+                        try:
+                            idp_res = id_dom.list_identity_providers(count=50).data
+                            for ip in (getattr(idp_res, "resources", None) or []):
+                                dom_federation.append({
+                                    "id": getattr(ip, "id", "") or "",
+                                    "partner_name": getattr(ip, "partner_name", "") or "-",
+                                    "category": "Identity Provider",
+                                    "type": getattr(ip, "type", "") or "-",
+                                    "enabled": bool(getattr(ip, "enabled", False)),
+                                    "description": getattr(ip, "description", "") or "",
+                                })
+                        except Exception:
+                            pass
+                        try:
+                            sidp_res = id_dom.list_social_identity_providers(count=50).data
+                            for sip in (getattr(sidp_res, "resources", None) or []):
+                                dom_federation.append({
+                                    "id": getattr(sip, "id", "") or "",
+                                    "partner_name": getattr(sip, "name", "") or "-",
+                                    "category": "Social Provider",
+                                    "type": getattr(sip, "account_linking_enabled", False) and "Social (Linked)" or "Social",
+                                    "enabled": bool(getattr(sip, "enabled", False)),
+                                    "description": getattr(sip, "description", "") or "",
+                                })
+                        except Exception:
+                            pass
+                        # Domain Policies (Sign-On Policies & Password Policies)
+                        try:
+                            pol_res = id_dom.list_policies(count=50).data
+                            for dp in (getattr(pol_res, "resources", None) or []):
+                                pt = getattr(dp, "policy_type", None)
+                                dom_signon_policies.append({
+                                    "id": getattr(dp, "id", "") or "",
+                                    "name": getattr(dp, "name", "") or "-",
+                                    "policy_type": getattr(pt, "value", "") if pt else "-",
+                                    "active": bool(getattr(dp, "active", False)),
+                                    "rules_count": len(getattr(dp, "rules", None) or []),
+                                    "description": getattr(dp, "description", "") or "",
+                                })
+                        except Exception:
+                            pass
+                        try:
+                            pp_res = id_dom.list_password_policies(count=50).data
+                            for pp in (getattr(pp_res, "resources", None) or []):
+                                dom_password_policies.append({
+                                    "id": getattr(pp, "id", "") or "",
+                                    "name": getattr(pp, "name", "") or "-",
+                                    "min_length": getattr(pp, "min_length", None),
+                                    "max_length": getattr(pp, "max_length", None),
+                                    "password_expires_after": getattr(pp, "password_expires_after", None),
+                                    "max_incorrect_attempts": getattr(pp, "max_incorrect_attempts", None),
+                                    "lockout_duration": getattr(pp, "lockout_duration", None),
+                                    "priority": getattr(pp, "priority", None),
+                                })
+                        except Exception:
+                            pass
+                        # Security (Network Perimeters, Account Recovery, Security Questions)
+                        try:
+                            np_res = id_dom.list_network_perimeters(count=50).data
+                            for np in (getattr(np_res, "resources", None) or []):
+                                dom_network_perimeters.append({
+                                    "id": getattr(np, "id", "") or "",
+                                    "name": getattr(np, "name", "") or "-",
+                                    "description": getattr(np, "description", "") or "",
+                                    "ip_addresses": [getattr(ip, "value", "") for ip in (getattr(np, "ip_addresses", None) or [])],
+                                })
+                        except Exception:
+                            pass
+                        try:
+                            ar_res = (id_dom.list_account_recovery_settings().data.resources or [])
+                            sq_res = (id_dom.list_security_question_settings().data.resources or [])
+                            ar = ar_res[0] if ar_res else None
+                            sq = sq_res[0] if sq_res else None
+                            dom_security_cfg = {
+                                "recovery_factors": list(getattr(ar, "factors", None) or []) if ar else [],
+                                "lockout_duration": getattr(ar, "lockout_duration", None) if ar else None,
+                                "max_attempts": getattr(ar, "max_incorrect_attempts", None) if ar else None,
+                                "sec_questions_required": getattr(sq, "num_questions_to_setup", None) if sq else None,
+                                "sec_questions_min_answer_len": getattr(sq, "min_answer_length", None) if sq else None,
+                            }
+                        except Exception:
+                            pass
+                        # Authentication (Auth Factors, KMSI)
+                        try:
+                            af_res = (id_dom.list_authentication_factor_settings().data.resources or [])
+                            km_res = (id_dom.list_kmsi_settings().data.resources or [])
+                            af = af_res[0] if af_res else None
+                            km = km_res[0] if km_res else None
+                            dom_auth_cfg = {
+                                "email_enabled": bool(getattr(af, "email_enabled", False)) if af else False,
+                                "sms_enabled": bool(getattr(af, "sms_enabled", False)) if af else False,
+                                "totp_enabled": bool(getattr(af, "totp_enabled", False)) if af else False,
+                                "push_enabled": bool(getattr(af, "push_enabled", False)) if af else False,
+                                "fido_enabled": bool(getattr(af, "fido_authenticator_enabled", False)) if af else False,
+                                "bypass_code_enabled": bool(getattr(af, "bypass_code_enabled", False)) if af else False,
+                                "mfa_enrollment_type": getattr(af, "mfa_enrollment_type", "-") if af else "-",
+                                "kmsi_enabled": bool(getattr(km, "kmsi_feature_enabled", False)) if km else False,
+                                "kmsi_token_validity_days": getattr(km, "token_validity_in_days", None) if km else None,
+                            }
+                        except Exception:
+                            pass
+                        # Branding
+                        try:
+                            br_res = (id_dom.list_branding_settings().data.resources or [])
+                            br = br_res[0] if br_res else None
+                            if br:
+                                cnames = [getattr(x, "value", "") for x in (getattr(br, "company_names", None) or []) if getattr(x, "value", "")]
+                                ltexts = [getattr(x, "value", "") for x in (getattr(br, "login_texts", None) or []) if getattr(x, "value", "")]
+                                dom_branding_cfg = {
+                                    "custom_branding": bool(getattr(br, "custom_branding", False)),
+                                    "company_names": ", ".join(cnames) or "-",
+                                    "login_texts": ", ".join(ltexts) or "-",
+                                    "enable_terms_of_use": bool(getattr(br, "enable_terms_of_use", False)),
+                                }
+                        except Exception:
+                            pass
+                        # Settings
+                        try:
+                            st_res = (id_dom.list_settings().data.resources or [])
+                            is_res = (id_dom.list_identity_settings().data.resources or [])
+                            st = st_res[0] if st_res else None
+                            ist = is_res[0] if is_res else None
+                            dom_settings_cfg = {
+                                "diagnostic_level": getattr(st, "diagnostic_level", "-") if st else "-",
+                                "enable_terms_of_use": bool(getattr(st, "enable_terms_of_use", False)) if st else False,
+                                "signing_cert_public_access": bool(getattr(st, "signing_cert_public_access", False)) if st else False,
+                                "primary_email_required": bool(getattr(ist, "primary_email_required", False)) if ist else False,
+                                "user_allowed_to_set_recovery_email": bool(getattr(ist, "user_allowed_to_set_recovery_email", False)) if ist else False,
+                                "emit_locked_message": bool(getattr(ist, "emit_locked_message_when_user_is_locked", False)) if ist else False,
+                            }
+                        except Exception:
+                            pass
+                        # Schema management
+                        try:
+                            sc_res = id_dom.list_schemas(count=50).data
+                            for sc in (getattr(sc_res, "resources", None) or []):
+                                dom_schemas.append({
+                                    "id": getattr(sc, "id", "") or "",
+                                    "name": getattr(sc, "name", "") or getattr(sc, "id", "") or "-",
+                                    "description": getattr(sc, "description", "") or "",
+                                    "attributes_count": len(getattr(sc, "attributes", None) or []),
+                                })
+                        except Exception:
+                            pass
+                        # App Gateways (Cloud Gates)
+                        try:
+                            cg_res = id_dom.list_cloud_gates(count=50).data
+                            for cg in (getattr(cg_res, "resources", None) or []):
+                                dom_app_gateways.append({
+                                    "id": getattr(cg, "id", "") or "",
+                                    "display_name": getattr(cg, "display_name", "") or "-",
+                                    "type": getattr(cg, "type", "") or "-",
+                                    "active": bool(getattr(cg, "active", False)),
+                                    "description": getattr(cg, "description", "") or "",
+                                })
+                        except Exception:
+                            pass
+                        # Notifications
+                        try:
+                            nf_res = (id_dom.list_notification_settings().data.resources or [])
+                            nf = nf_res[0] if nf_res else None
+                            if nf:
+                                fe = getattr(nf, "from_email_address", None)
+                                dom_notifications_cfg = {
+                                    "notification_enabled": bool(getattr(nf, "notification_enabled", False)),
+                                    "send_to_secondary_email": bool(getattr(nf, "send_notifications_to_secondary_email", False)),
+                                    "from_email": getattr(fe, "value", "-") if fe else "-",
+                                    "event_settings_count": len(getattr(nf, "event_settings", None) or []),
+                                }
+                        except Exception:
+                            pass
+                        # Reporting (Approval Workflows & Self-Registration Profiles)
+                        try:
+                            aw_res = id_dom.list_approval_workflows(count=50).data
+                            for aw in (getattr(aw_res, "resources", None) or []):
+                                dom_reporting.append({
+                                    "name": getattr(aw, "name", "") or "-",
+                                    "category": "Approval Workflow",
+                                    "status": "Active",
+                                    "description": getattr(aw, "description", "") or "",
+                                })
+                        except Exception:
+                            pass
+                        try:
+                            sr_res = id_dom.list_self_registration_profiles(count=50).data
+                            for sr in (getattr(sr_res, "resources", None) or []):
+                                dom_reporting.append({
+                                    "name": getattr(sr, "name", "") or "-",
+                                    "category": "Self-Registration Profile",
+                                    "status": "Active" if getattr(sr, "active", False) else "Inactive",
+                                    "description": getattr(sr, "footer_text", "") or "",
+                                })
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
+                identity_domains.append({
+                    "id": dom.id,
+                    "display_name": getattr(dom, "display_name", "") or dom.id,
+                    "description": getattr(dom, "description", "") or "",
+                    "url": dom_url,
+                    "home_region": dom_home,
+                    "type": getattr(dom, "type", "") or "-",
+                    "license_type": getattr(dom, "license_type", "") or "-",
+                    "is_hidden_on_login": bool(getattr(dom, "is_hidden_on_login", False)),
+                    "is_primary_email_required": bool(getattr(dom, "is_primary_email_required", False)),
+                    "lifecycle_state": getattr(dom, "lifecycle_state", "") or "-",
+                    "time_created": _serialize_dt(getattr(dom, "time_created", None)),
+                    "users": dom_users,
+                    "groups": dom_groups,
+                    "administrators": dom_admins,
+                    "dynamic_groups": dom_dyn_groups,
+                    "directory_integrations": dom_dir_integrations,
+                    "apps": dom_apps,
+                    "integrated_apps": dom_integrated_apps,
+                    "oracle_cloud_services": dom_oci_services,
+                    "federation": dom_federation,
+                    "sign_on_policies": dom_signon_policies,
+                    "password_policies": dom_password_policies,
+                    "network_perimeters": dom_network_perimeters,
+                    "security_cfg": dom_security_cfg,
+                    "auth_cfg": dom_auth_cfg,
+                    "branding_cfg": dom_branding_cfg,
+                    "settings_cfg": dom_settings_cfg,
+                    "schemas": dom_schemas,
+                    "app_gateways": dom_app_gateways,
+                    "notifications_cfg": dom_notifications_cfg,
+                    "reporting": dom_reporting,
+                    "freeform_tags": getattr(dom, "freeform_tags", None) or {},
+                    "defined_tags": getattr(dom, "defined_tags", None) or {},
+                    "compartment_id": cid,
+                    "compartment_name": cname,
+                    "region": dom_home,
+                    "tenancy_id": t_id,
+                    "tenancy_name": t_name,
+                })
+        except Exception:
+            pass
+
+    for c in raw_comps:
+        child_cnt = sum(1 for x in raw_comps if x["parent_id"] == c["id"])
+        compartments_detail.append({
+            **c,
+            "display_name": c["name"],
+            "compartment_name": comp_lookup.get(c["parent_id"], "Root (Tenancy)") if c["parent_id"] else "Root (Tenancy)",
+            "parent_compartment_name": comp_lookup.get(c["parent_id"], "Root (Tenancy)") if c["parent_id"] else "None (Tenancy Root)",
+            "child_compartments_count": child_cnt,
+            "policies_count": pol_count_by_comp.get(c["id"], 0),
+            "region": home_region,
+            "tenancy_id": t_id,
+            "tenancy_name": t_name,
+        })
+
+    return {
+        "regions": regions,
+        "compartments_count": len(compartments),
+        "network_firewalls": _dedupe_by_id(network_firewalls),
+        "waf_firewalls": _dedupe_by_id(waf_firewalls),
+        "identity_domains": _dedupe_by_id(identity_domains),
+        "network_sources": _dedupe_by_id(network_sources),
+        "iam_policies": _dedupe_by_id(iam_policies),
+        "compartments": _dedupe_by_id(compartments_detail),
     }
