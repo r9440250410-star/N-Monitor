@@ -49,6 +49,7 @@ DEFAULT_RULES: Dict[str, Any] = {
     "oci_security_list": True,
     "oci_nsg": True,
     "oci_gateway": True,
+    "oci_psa": True,
     "oci_compute": True,
     "oci_instance_changes": True,
     "oci_instance_cpu": True,
@@ -56,19 +57,42 @@ DEFAULT_RULES: Dict[str, Any] = {
     "oci_dedicated_host": True,
     "oci_instance_pool": True,
     "oci_custom_image": True,
+    "oci_reserved_public_ip": True,
     "oci_storage": True,
     "oci_block_volume": True,
     "oci_boot_volume": True,
     "oci_volume_group": True,
     "oci_file_storage": True,
     "oci_object_storage": True,
+    "oci_databases": True,
+    "oci_db_instances": True,
+    "oci_db_backups": True,
+    "oci_services": True,
+    "oci_oke": True,
+    "oci_functions": True,
+    "oci_container_instances": True,
+    "oci_ocir": True,
+    "oci_artifact_registry": True,
+    "oci_streaming": True,
+    "oci_queue": True,
+    "oci_security": True,
+    "oci_network_firewall": True,
+    "oci_waf": True,
+    "oci_identity_domain": True,
+    "oci_network_source": True,
+    "oci_iam_policy": True,
+    "oci_compartment": True,
     "oci_lb": True,
     "oci_alb": True,
     "oci_nlb": True,
+    "oci_lb_certs": True,
+    "oci_lb_unhealthy": True,
     "oci_connectivity": True,
     "oci_ipsec": True,
+    "oci_fastconnect": True,
     "oci_cpe": True,
     "oci_drg": True,
+    "oci_api_gateway": True,
     # Amazon Web Services (AWS)
     "aws_enabled": True,
     "aws_vpc": True,
@@ -419,6 +443,12 @@ def _event_allowed_by_rules(ev: Dict[str, Any], rules: Dict[str, Any]) -> bool:
     if cat.startswith("OCI"):
         if not rules.get("oci_enabled", True):
             return False
+        try:
+            from monitoring_store import is_oci_resource_monitored
+            if not is_oci_resource_monitored(str(ev.get("resource_id") or ""), ev.get("meta") if isinstance(ev.get("meta"), dict) else None):
+                return False
+        except Exception:
+            pass
         gkeys = [str(k) for k in (ev.get("grouped_rule_keys") or []) if k]
         if cat == "OCI Network":
             net_map = {
@@ -428,6 +458,7 @@ def _event_allowed_by_rules(ev: Dict[str, Any], rules: Dict[str, Any]) -> bool:
                 "Security List": "oci_security_list",
                 "NSG": "oci_nsg",
                 "Gateway": "oci_gateway",
+                "Private Service Access": "oci_psa",
             }
             sk = net_map.get(rtype)
             if sk and _rule_flag(rules, sk, "oci_networking"):
@@ -446,6 +477,7 @@ def _event_allowed_by_rules(ev: Dict[str, Any], rules: Dict[str, Any]) -> bool:
                 "Instance Pool": "oci_instance_pool",
                 "Autoscaling Config": "oci_instance_pool",
                 "Custom Image": "oci_custom_image",
+                "Reserved Public IP": "oci_reserved_public_ip",
             }
             sk = comp_map.get(rtype)
             if sk and bool(rules.get("oci_compute", True)) and bool(rules.get(sk, True)):
@@ -474,15 +506,60 @@ def _event_allowed_by_rules(ev: Dict[str, Any], rules: Dict[str, Any]) -> bool:
         if cat == "OCI Load Balancer":
             if not rules.get("oci_lb", True):
                 return False
+            if rtype == "LB Certificate" or action in ("CERT_EXPIRED", "CERT_EXPIRING"):
+                return bool(rules.get("oci_lb_certs", True))
+            if action == "UNHEALTHY_BACKEND":
+                return bool(rules.get("oci_lb_unhealthy", True))
             if rtype == "Application LB":
                 return bool(rules.get("oci_alb", True))
             if rtype == "Network LB":
                 return bool(rules.get("oci_nlb", True))
             return True
         if cat == "OCI Connectivity":
-            conn_map = {"IPSec": "oci_ipsec", "CPE": "oci_cpe", "DRG": "oci_drg"}
+            if rtype == "OKE Cluster":
+                return _rule_flag(rules, "oci_oke", "oci_services")
+            conn_map = {
+                "IPSec": "oci_ipsec",
+                "FastConnect": "oci_fastconnect",
+                "Cross Connect Group": "oci_fastconnect",
+                "Cross Connect": "oci_fastconnect",
+                "CPE": "oci_cpe",
+                "DRG": "oci_drg",
+                "API Gateway": "oci_api_gateway",
+                "API Gateway Certificate": "oci_api_gateway",
+            }
             sk = conn_map.get(rtype)
             return _rule_flag(rules, sk, "oci_connectivity") if sk else bool(rules.get("oci_connectivity", True))
+        if cat in ("OCI Databases", "OCI Database"):
+            db_map = {"Database": "oci_db_instances", "DB Backup": "oci_db_backups"}
+            sk = db_map.get(rtype)
+            return _rule_flag(rules, sk, "oci_databases") if sk else bool(rules.get("oci_databases", True))
+        if cat == "OCI Oracle Services":
+            os_map = {
+                "OKE Cluster": "oci_oke",
+                "Functions App": "oci_functions",
+                "Container Instance": "oci_container_instances",
+                "Container Registry": "oci_ocir",
+                "Artifact Registry": "oci_artifact_registry",
+                "Stream": "oci_streaming",
+                "Stream Pool": "oci_streaming",
+                "Kafka Connect": "oci_streaming",
+                "Connector": "oci_streaming",
+                "Queue": "oci_queue",
+            }
+            sk = os_map.get(rtype)
+            return _rule_flag(rules, sk, "oci_services") if sk else bool(rules.get("oci_services", True))
+        if cat == "OCI Security":
+            sec_map = {
+                "Network Firewall": "oci_network_firewall",
+                "WAF Firewall": "oci_waf",
+                "Identity Domain": "oci_identity_domain",
+                "Network Source": "oci_network_source",
+                "IAM Policy": "oci_iam_policy",
+                "Compartment": "oci_compartment",
+            }
+            sk = sec_map.get(rtype)
+            return _rule_flag(rules, sk, "oci_security") if sk else bool(rules.get("oci_security", True))
         return True
 
     if cat.startswith("AWS"):
@@ -579,14 +656,16 @@ def _event_allowed_by_rules(ev: Dict[str, Any], rules: Dict[str, Any]) -> bool:
             return _rule_flag(rules, "snmp_high_session", "snmp_cpu_memory")
         if act in ("DOWN", "UNREACHABLE", "RECOVERED"):
             return _rule_flag(rules, "snmp_host_down", "snmp_host_removed_down")
-        if act == "RESTARTED" and rtype == "SNMP Host":
+        if act in ("RESTARTED", "REBOOTED") and rtype == "SNMP Host":
             return _rule_flag(rules, "snmp_host_reboot", "snmp_host_removed_down")
-        if act in ("CREATED", "RECREATED", "MODIFIED") and rtype == "SNMP Host":
+        if act in ("CREATED", "RECREATED", "MODIFIED", "NEW_FOUND") and rtype == "SNMP Host":
             return bool(rules.get("snmp_enabled", True))
         if act in ("REMOVED", "DELETED"):
             return _rule_flag(rules, "snmp_host_removed", "snmp_host_removed_down")
         if rtype == "SNMP Port" or act == "HUNG":
             return _rule_flag(rules, "snmp_port_hung", "snmp_services_ports")
+        if act in ("STARTED", "STOPPED", "RESTARTED", "RECOVERED", "NEW_FOUND"):
+            return _rule_flag(rules, "snmp_service_stopped", "snmp_services_ports")
         return _rule_flag(rules, "snmp_service_stopped", "snmp_services_ports")
 
     if cat.startswith("Firewall"):
@@ -648,7 +727,7 @@ def _action_badge_style(action: str) -> tuple:
     act = str(action or "").strip().upper()
     if act in ("CREATED", "ADDED", "ONBOARDED", "RECREATED", "RECOVERED", "ONLINE", "UP", "LIVE"):
         return ("#dcfce7", "#86efac", "#166534")
-    if act in ("DELETED", "TERMINATED", "REMOVED", "DOWN", "CRITICAL", "UNREACHABLE", "STOPPED", "THREAT_HIT", "THREAT_ALERT", "SECURITY_FLAG", "UNTRUSTED_ADMIN", "IF_DOWN", "HA_SPLIT"):
+    if act in ("DELETED", "TERMINATED", "REMOVED", "DOWN", "CRITICAL", "UNREACHABLE", "STOPPED", "THREAT_HIT", "THREAT_ALERT", "SECURITY_FLAG", "UNTRUSTED_ADMIN", "IF_DOWN", "HA_SPLIT", "NODE_UNHEALTHY", "BGP_DOWN", "TUNNEL_DOWN", "UNHEALTHY_BACKEND", "CERT_EXPIRED", "HIGH_STORAGE", "HIGH_CPU", "HIGH_MEM"):
         return ("#fee2e2", "#fca5a5", "#991b1b")
     return ("#fef3c7", "#fcd34d", "#92400e")
 
@@ -745,7 +824,7 @@ def _resolve_event_display_fields(e: Dict[str, Any]) -> Dict[str, str]:
 
 
 def _summarize_impacted_change(act: str, rtype: str, parts: List[str], region: str) -> str:
-    """Produce a concise, explicit Impacted Change headline."""
+    """Produce a crystal-clear Impact Changed headline explaining exact resource & component changes."""
     act_u = str(act or "").upper()
     if act_u in ("THREAT_HIT", "THREAT_ALERT"):
         return f"Threat Intelligence Intercept Detected ({rtype})"
@@ -757,25 +836,79 @@ def _summarize_impacted_change(act: str, rtype: str, parts: List[str], region: s
         return f"Firewall Interface Link Down ({rtype})"
     if act_u == "ADMIN_DOWN":
         return f"Firewall Interface Administratively Disabled ({rtype})"
-    if act_u in ("HIGH_CPU", "HIGH_MEM", "HIGH_SESSION"):
-        return f"{rtype} Resource Threshold Breached ({act_u})"
+    if act_u in ("HIGH_CPU", "HIGH_MEM", "HIGH_SESSION", "HIGH_STORAGE"):
+        first_diff = parts[0].replace(" -> ", " → ") if parts else act_u
+        return f"{rtype} Resource Threshold Breached — {first_diff}"
+    if act_u == "NODE_UNHEALTHY":
+        return f"{rtype} Worker Node Health Dropped ({parts[0].replace(' -> ', ' → ') if parts else 'NotReady'})"
+    if act_u == "BGP_DOWN":
+        return f"{rtype} BGP Session Down ({parts[0].replace(' -> ', ' → ') if parts else 'DOWN'})"
+    if act_u == "TUNNEL_DOWN":
+        return f"{rtype} Tunnel Down ({parts[0] if parts else 'DOWN'})"
+    if act_u == "UNHEALTHY_BACKEND":
+        return f"{rtype} Unhealthy Backend Target ({parts[0] if parts else 'CRITICAL'})"
+    if act_u in ("CERT_EXPIRED", "CERT_EXPIRING"):
+        return f"{rtype} Certificate {'Expired' if act_u == 'CERT_EXPIRED' else 'Expiring Soon'} ({parts[0] if parts else ''})"
+    if act_u in ("STREAM_ERRORS", "DLQ_MESSAGES"):
+        return f"{rtype} Messaging Alert — {parts[0].replace(' -> ', ' → ') if parts else act_u}"
+    if act_u == "NEW_FOUND":
+        return f"New {rtype} Discovered & Running"
+    if act_u == "STARTED":
+        return f"{rtype} Started (Stopped → Running)"
+    if act_u == "RECOVERED":
+        return f"{rtype} Recovered (Down → Online)"
+    if act_u == "RESTARTED":
+        return f"{rtype} Restarted / Rebooted ({parts[0].replace(' -> ', ' → ') if parts else 'Restarted'})"
     if act_u in ("DOWN", "UNREACHABLE", "STOPPED", "HUNG"):
-        return f"{rtype} Availability / Service Impacted ({act_u})"
-    added = sum(1 for p in parts if p.startswith("+"))
-    removed = sum(1 for p in parts if p.startswith("-"))
-    if added or removed:
-        segs = []
-        if added:
-            segs.append(f"+{added} Added")
-        if removed:
-            segs.append(f"-{removed} Removed")
-        return f"{rtype} Rules / Entries Impacted ({', '.join(segs)})"
+        return f"{rtype} Availability Impacted ({act_u}: {parts[0].replace(' -> ', ' → ') if parts else act_u})"
+
+    add_items = [p[1:].strip() for p in parts if p.startswith("+")]
+    rem_items = [p[1:].strip() for p in parts if p.startswith("-")]
+    if add_items or rem_items:
+        # Summarize specific item verb (e.g., Volume Attached, Object Removed, Route Added)
+        verbs = []
+        if add_items:
+            tag = add_items[0].split(":", 1)[0].strip() if ":" in add_items[0] else "Item Added"
+            verbs.append(f"{tag} (+{len(add_items)})")
+        if rem_items:
+            tag = rem_items[0].split(":", 1)[0].strip() if ":" in rem_items[0] else "Item Removed"
+            verbs.append(f"{tag} (-{len(rem_items)})")
+        return f"{rtype}: " + " & ".join(verbs)
+
     if act_u in ("CREATED", "RECREATED"):
-        return f"New {rtype} Provisioned" + (f" in {region}" if region else "")
+        return f"New {rtype} Created" + (f" in {region}" if region else "")
     if act_u in ("DELETED", "TERMINATED", "REMOVED"):
-        return f"{rtype} Removed / Deleted" + (f" ({act_u})" if act_u == "TERMINATED" else "")
+        return f"{rtype} Deleted / Removed" + (f" ({act_u})" if act_u == "TERMINATED" else "")
+
+    field_Summaries: List[str] = []
+    for p in parts:
+        if " -> " in p and ":" in p.split(" -> ", 1)[0]:
+            left_s, new_v = p.split(" -> ", 1)
+            fk, old_v = left_s.split(":", 1)
+            fk_clean = fk.strip()
+            ov_s = (old_v.strip() or "-")
+            nv_s = (new_v.strip() or "-")
+            if fk_clean == "attached_instance":
+                if ov_s in ("", "-", "None"):
+                    return f"{rtype} Attached to Instance '{nv_s}'"
+                if nv_s in ("", "-", "None"):
+                    return f"{rtype} Detached from Instance '{ov_s}'"
+                return f"{rtype} Reattached ({ov_s} → {nv_s})"
+            if fk_clean == "assigned_private_ip":
+                if ov_s in ("", "-", "None"):
+                    return f"{rtype} Assigned to Private IP {nv_s}"
+                if nv_s in ("", "-", "None"):
+                    return f"{rtype} Unassigned from Private IP {ov_s}"
+                return f"{rtype} Reassigned ({ov_s} → {nv_s})"
+            pretty_lbl = _human_field_label(fk_clean, rtype)
+            field_Summaries.append(f"{pretty_lbl} ({ov_s} → {nv_s})")
+    if field_Summaries:
+        head = "; ".join(field_Summaries[:2])
+        if len(field_Summaries) > 2:
+            head += f" (+{len(field_Summaries) - 2} more)"
+        return f"{rtype} Updated: {head}"
     if parts:
-        return f"{rtype} Configuration Updated ({len(parts)} field{'s' if len(parts) != 1 else ''})"
+        return f"{rtype} Updated ({len(parts)} change{'s' if len(parts) != 1 else ''})"
     return f"{rtype} {act_u.title()} Impact"
 
 
@@ -797,24 +930,24 @@ def _format_grouped_components_html(components: List[Dict[str, Any]]) -> str:
         rows.append(
             f"<tr>"
             f"  <td style='padding:7px 10px;border-top:1px solid #e2e8f0;vertical-align:top;width:24%;'>"
-            f"    <span style='display:inline-block;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:700;background:{pill_bg};border:1px solid {pill_bdr};color:{pill_txt};margin-bottom:3px;'>{html.escape(grp)}</span><br/>"
-            f"    <span style='font-size:12px;font-weight:700;color:#0f172a;'>{html.escape(comp_name)}</span>"
+            f"    <span style='display:inline-block;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:400;background:{pill_bg};border:1px solid {pill_bdr};color:{pill_txt};margin-bottom:3px;'>{html.escape(grp)}</span><br/>"
+            f"    <span style='font-size:12px;font-weight:400;color:#0f172a;'>{html.escape(comp_name)}</span>"
             f"  </td>"
-            f"  <td style='padding:7px 10px;border-top:1px solid #e2e8f0;border-left:1px solid #f1f5f9;vertical-align:top;width:24%;font-size:12.5px;font-weight:600;color:#0f172a;word-break:break-word;'>{html.escape(name_val)}</td>"
+            f"  <td style='padding:7px 10px;border-top:1px solid #e2e8f0;border-left:1px solid #f1f5f9;vertical-align:top;width:24%;font-size:12.5px;font-weight:400;color:#0f172a;word-break:break-word;'>{html.escape(name_val)}</td>"
             f"  <td style='padding:7px 10px;border-top:1px solid #e2e8f0;border-left:1px solid #f1f5f9;vertical-align:top;width:28%;font-size:12px;color:#334155;word-break:break-word;'>{html.escape(det_val)}</td>"
-            f"  <td style='padding:7px 10px;border-top:1px solid #e2e8f0;border-left:1px solid #f1f5f9;vertical-align:top;width:24%;font-family:Consolas,monospace;font-size:11.5px;color:#475569;word-break:break-all;'>{html.escape(rid_val)}</td>"
+            f"  <td style='padding:7px 10px;border-top:1px solid #e2e8f0;border-left:1px solid #f1f5f9;vertical-align:top;width:24%;font-family:Calibri,Arial,sans-serif;font-weight:400;font-size:11.5px;color:#475569;word-break:break-all;'>{html.escape(rid_val)}</td>"
             f"</tr>"
         )
     return (
         f"<tr>"
         f"  <td colspan='2' style='padding:10px 14px 12px 14px;border-top:1px solid #e2e8f0;background:#f8fafc;vertical-align:top;'>"
-        f"    <div style='font-size:11.5px;font-weight:700;color:#1e40af;margin-bottom:7px;text-transform:uppercase;letter-spacing:0.4px;'>Provisioned / Linked OCI Components ({len(components)})</div>"
+        f"    <div style='font-size:11.5px;font-weight:400;color:#1e40af;margin-bottom:7px;text-transform:uppercase;letter-spacing:0.4px;'>Provisioned / Linked OCI Components ({len(components)})</div>"
         f"    <table role='presentation' cellpadding='0' cellspacing='0' width='100%' style='border:1px solid #cbd5e1;border-radius:8px;background:#ffffff;border-collapse:separate;border-spacing:0;overflow:hidden;'>"
         f"      <tr style='background:#f1f5f9;'>"
-        f"        <th align='left' style='padding:6px 10px;font-size:11px;font-weight:700;color:#475569;'>Component</th>"
-        f"        <th align='left' style='padding:6px 10px;border-left:1px solid #e2e8f0;font-size:11px;font-weight:700;color:#475569;'>Resource / Value</th>"
-        f"        <th align='left' style='padding:6px 10px;border-left:1px solid #e2e8f0;font-size:11px;font-weight:700;color:#475569;'>Details</th>"
-        f"        <th align='left' style='padding:6px 10px;border-left:1px solid #e2e8f0;font-size:11px;font-weight:700;color:#475569;'>OCID / ID / Spec</th>"
+        f"        <th align='left' style='padding:6px 10px;font-size:11px;font-weight:400;color:#475569;'>Component</th>"
+        f"        <th align='left' style='padding:6px 10px;border-left:1px solid #e2e8f0;font-size:11px;font-weight:400;color:#475569;'>Resource / Value</th>"
+        f"        <th align='left' style='padding:6px 10px;border-left:1px solid #e2e8f0;font-size:11px;font-weight:400;color:#475569;'>Details</th>"
+        f"        <th align='left' style='padding:6px 10px;border-left:1px solid #e2e8f0;font-size:11px;font-weight:400;color:#475569;'>OCID / ID / Spec</th>"
         f"      </tr>"
         f"      {''.join(rows)}"
         f"    </table>"
@@ -832,7 +965,8 @@ _FIELD_DISPLAY_LABELS = {
     "rules_count": "Security Rules Count",
     "ingress_count": "Ingress Rules Count",
     "egress_count": "Egress Rules Count",
-    "vnics_count": "Attached VNICs",
+    "vnics_count": "Attached VNICs Count",
+    "volumes_count": "Attached Volumes Count",
     "role": "Database Role",
     "engine": "Database Engine",
     "engine_version": "Engine Version",
@@ -848,6 +982,82 @@ _FIELD_DISPLAY_LABELS = {
     "attached_instance": "Attached Instance",
     "size_in_gbs": "Size (GB)",
     "size_gb": "Size (GB)",
+    "vpus_per_gb": "VPUs per GB",
+    "objects_count": "Objects Count",
+    "approximate_size": "Total Bucket Size (Bytes)",
+    "public_access_type": "Public Access Type",
+    "versioning": "Bucket Versioning",
+    "is_read_only": "Read-Only Mode",
+    "lifecycle_rules_count": "Lifecycle Rules Count",
+    "retention_rules_count": "Retention Rules Count",
+    "replication_enabled": "Replication Enabled",
+    "service_name": "Target OCI Service",
+    "ipv4_ip": "Private IPv4 Address",
+    "vcn_name": "VCN",
+    "subnet_name": "Subnet",
+    "fqdns": "Private DNS FQDNs",
+    "nsg_names": "Network Security Groups",
+    "zpr_count": "ZPR Attributes Count",
+    "ip_address": "Public IPv4 Address",
+    "assigned_private_ip": "Assigned Private IP",
+    "assigned_entity_type": "Assigned Entity Type",
+    "metered_bytes": "Metered Size (Bytes)",
+    "exports_count": "NFS Exports Count",
+    "volumes_count": "Attached Volumes Count",
+    "schedules_count": "Backup Schedules Count",
+    "fqdn": "Private FQDN",
+    "shape_name": "Shape",
+    "compute_count": "Compute Count (OCPUs/ECPUs)",
+    "storage_gb": "Allocated Storage (GB)",
+    "is_ha": "High Availability (HA)",
+    "data_guard_enabled": "Data Guard Enabled",
+    "delete_protected": "Delete Protection",
+    "endpoint": "DB Endpoint",
+    "port": "DB Port",
+    "db_name": "Database Name",
+    "backup_type": "Backup Type",
+    "kubernetes_version": "Kubernetes Version",
+    "node_pools_count": "Node Pools Count",
+    "nodes_total": "Total Worker Nodes",
+    "nodes_ready": "Ready Worker Nodes",
+    "api_endpoint": "Kubernetes API Endpoint",
+    "functions_count": "Functions Count",
+    "containers_count": "Containers Count",
+    "is_public": "Public Access",
+    "is_immutable": "Immutable Repository",
+    "images_count": "Container Images Count",
+    "repository_type": "Repository Type",
+    "artifacts_count": "Artifacts Count",
+    "partitions": "Stream Partitions",
+    "retention_in_hours": "Retention (Hours)",
+    "stream_pool_name": "Stream Pool",
+    "is_private": "Private Endpoint",
+    "kafka_num_partitions": "Kafka Default Partitions",
+    "kafka_log_retention_hours": "Kafka Log Retention (Hours)",
+    "lifecycle_details": "Lifecycle Details",
+    "channels_count": "Queue Channels Count",
+    "consumer_groups_count": "Consumer Groups Count",
+    "retention_in_seconds": "Message Retention (Sec)",
+    "visibility_in_seconds": "Visibility Timeout (Sec)",
+    "dlq_delivery_count": "DLQ Delivery Threshold",
+    "policy_name": "Security Policy",
+    "attached_lbs_count": "Attached Load Balancers",
+    "license_type": "Identity Domain License",
+    "users_count": "Users Count",
+    "groups_count": "Groups Count",
+    "dynamic_groups_count": "Dynamic Groups Count",
+    "integrated_apps_count": "Integrated Apps Count",
+    "admin_assigned_count": "Assigned Admin Members",
+    "public_cidrs": "Allowed Public CIDRs",
+    "vcn_sources_count": "Allowed VCN Sources Count",
+    "statements_count": "Policy Statements Count",
+    "parent_compartment_name": "Parent Compartment",
+    "policies_count": "Policies Count",
+    "bandwidth_shape_name": "FastConnect Bandwidth",
+    "bgp_session_state": "BGP Session State",
+    "customer_bgp_ip": "Customer BGP IP",
+    "oracle_bgp_ip": "Oracle BGP IP",
+    "provider_name": "FastConnect Provider",
     "healthy_targets": "Healthy Targets",
     "unhealthy_targets": "Unhealthy Targets",
     "total_targets": "Total Targets",
@@ -885,62 +1095,141 @@ def _human_field_label(raw_key: str, rtype: str = "") -> str:
 
 
 def _format_details_html(details: Any, act: str = "", rtype: str = "", region: str = "") -> str:
-    """Render Impacted Change summary + clean change items across full card width."""
+    """Render Impacted Change summary + structured Before/After or Config table across full card width."""
     raw = str(details or "").strip()
-    parts = [p.strip() for p in re.split(r"\s*;\s*|\n+", raw) if p.strip()] if raw and raw != "-" else []
+    if ";" in raw or "\n" in raw:
+        parts = [p.strip() for p in re.split(r"\s*;\s*|\n+", raw) if p.strip()] if raw and raw != "-" else []
+    elif ", " in raw and "=" in raw and " -> " not in raw:
+        parts = [p.strip() for p in raw.split(", ") if p.strip()]
+    else:
+        parts = [raw] if raw and raw != "-" else []
+
     impact_title = _summarize_impacted_change(act, rtype, parts, region)
     impact_banner = (
-        f"<div style='margin:0 0 8px 0;padding:7px 12px;border-radius:6px;background:#eff6ff;"
-        f"border:1px solid #bfdbfe;color:#1e40af;font-size:13px;font-weight:700;'>"
+        f"<div style='margin:0 0 8px 0;padding:6px 10px;border-radius:6px;background:#eff6ff;"
+        f"border:1px solid #bfdbfe;color:#1e40af;font-size:12.5px;font-weight:400;'>"
         f"{html.escape(impact_title)}</div>"
     )
 
     if not parts:
         return impact_banner
 
-    lines = [impact_banner]
+    act_u = str(act or "").upper()
+    kv_pairs: List[tuple] = []
+    other_lines: List[str] = []
+
     for part in parts:
         if " -> " in part and ":" in part.split(" -> ", 1)[0]:
             left_side, new_val = part.split(" -> ", 1)
             field_lbl, old_val = left_side.split(":", 1)
             pretty_lbl = _human_field_label(field_lbl.strip(), rtype)
-            lines.append(
+            other_lines.append(
                 f"<table role='presentation' cellpadding='0' cellspacing='0' width='100%' "
                 f"style='margin:0 0 6px 0;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;'>"
                 f"  <tr>"
-                f"    <td style='padding:7px 12px;border-bottom:1px solid #e2e8f0;font-size:12px;font-weight:700;color:#334155;'>"
+                f"    <td style='padding:6px 10px;border-bottom:1px solid #e2e8f0;font-size:12px;font-weight:400;color:#334155;'>"
                 f"      Field Changed: <span style='color:#0f172a;'>{html.escape(pretty_lbl)}</span>"
                 f"    </td>"
                 f"  </tr>"
                 f"  <tr>"
-                f"    <td style='padding:7px 12px;font-size:12.5px;line-height:1.5;'>"
-                f"      <div style='margin-bottom:4px;'><span style='display:inline-block;min-width:68px;color:#991b1b;font-weight:700;'>Previous:</span> "
-                f"      <span style='font-family:Consolas,monospace;color:#7f1d1d;word-break:break-all;'>{html.escape(old_val.strip() or '-')}</span></div>"
-                f"      <div><span style='display:inline-block;min-width:68px;color:#166534;font-weight:700;'>Updated:</span> "
-                f"      <span style='font-family:Consolas,monospace;color:#14532d;word-break:break-all;'>{html.escape(new_val.strip() or '-')}</span></div>"
+                f"    <td style='padding:6px 10px;font-size:12px;line-height:1.45;'>"
+                f"      <div style='margin-bottom:3px;'><span style='display:inline-block;min-width:64px;color:#991b1b;font-weight:400;'>Before:</span> "
+                f"      <span style='font-family:Calibri,Arial,sans-serif;font-weight:400;color:#7f1d1d;word-break:break-all;'>{html.escape(old_val.strip() or '-')}</span></div>"
+                f"      <div><span style='display:inline-block;min-width:64px;color:#166534;font-weight:400;'>After:</span> "
+                f"      <span style='font-family:Calibri,Arial,sans-serif;font-weight:400;color:#14532d;word-break:break-all;'>{html.escape(new_val.strip() or '-')}</span></div>"
                 f"    </td>"
                 f"  </tr>"
                 f"</table>"
             )
             continue
 
-        esc = html.escape(part)
-        if part.startswith("+"):
-            lines.append(
-                f"<div style='margin:0 0 5px 0;padding:7px 12px;border-radius:6px;"
-                f"background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;font-size:12.5px;line-height:1.5;word-break:break-word;'>{esc}</div>"
+        if part.startswith("+") or part.startswith("-"):
+            is_add = part.startswith("+")
+            clean_p = part[1:].strip()
+            if ":" in clean_p:
+                item_lbl, item_val = clean_p.split(":", 1)
+                item_lbl = item_lbl.strip()
+                item_val = item_val.strip() or "-"
+            else:
+                item_lbl = "Added Item" if is_add else "Removed Item"
+                item_val = clean_p
+            prev_txt = "Not Present / Not Attached" if is_add else item_val
+            now_txt = item_val if is_add else "Removed / Detached"
+            hdr_bg = "#f0fdf4" if is_add else "#fef2f2"
+            hdr_bdr = "#bbf7d0" if is_add else "#fecaca"
+            hdr_col = "#166534" if is_add else "#991b1b"
+            other_lines.append(
+                f"<table role='presentation' cellpadding='0' cellspacing='0' width='100%' "
+                f"style='margin:0 0 6px 0;background:#ffffff;border:1px solid {hdr_bdr};border-radius:6px;'>"
+                f"  <tr>"
+                f"    <td style='padding:5px 10px;background:{hdr_bg};border-bottom:1px solid {hdr_bdr};font-size:12px;font-weight:400;color:{hdr_col};'>"
+                f"      {html.escape(item_lbl)}"
+                f"    </td>"
+                f"  </tr>"
+                f"  <tr>"
+                f"    <td style='padding:6px 10px;font-size:12px;line-height:1.45;'>"
+                f"      <div style='margin-bottom:3px;'><span style='display:inline-block;min-width:64px;color:#991b1b;font-weight:400;'>Before:</span> "
+                f"      <span style='font-family:Calibri,Arial,sans-serif;font-weight:400;color:#7f1d1d;word-break:break-word;'>{html.escape(prev_txt)}</span></div>"
+                f"      <div><span style='display:inline-block;min-width:64px;color:#166534;font-weight:400;'>After:</span> "
+                f"      <span style='font-family:Calibri,Arial,sans-serif;font-weight:400;color:#14532d;word-break:break-word;'>{html.escape(now_txt)}</span></div>"
+                f"    </td>"
+                f"  </tr>"
+                f"</table>"
             )
-        elif part.startswith("-"):
-            lines.append(
-                f"<div style='margin:0 0 5px 0;padding:7px 12px;border-radius:6px;"
-                f"background:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:12.5px;line-height:1.5;word-break:break-word;'>{esc}</div>"
-            )
-        else:
-            lines.append(
-                f"<div style='margin:0 0 5px 0;padding:7px 12px;border-radius:6px;"
-                f"background:#f8fafc;border:1px solid #e2e8f0;color:#0f172a;font-size:12.5px;line-height:1.5;word-break:break-word;'>{esc}</div>"
-            )
-    return "".join(lines)
+            continue
+
+        if "=" in part and not part.startswith("http"):
+            k_raw, v_raw = part.split("=", 1)
+            k_clean = k_raw.strip()
+            if k_clean in ("name", "region", "compartment", "tenancy_name", "tenancy_id", "account_id"):
+                continue
+            kv_pairs.append((_human_field_label(k_clean, rtype), v_raw.strip() or "-"))
+            continue
+
+        other_lines.append(
+            f"<div style='margin:0 0 5px 0;padding:6px 10px;border-radius:6px;"
+            f"background:#f8fafc;border:1px solid #e2e8f0;color:#0f172a;font-size:12px;line-height:1.45;word-break:break-word;'>{html.escape(part)}</div>"
+        )
+
+    kv_table_html = ""
+    if kv_pairs:
+        tbl_title = "Last Known Resource Configuration (Before Deletion)" if act_u in ("DELETED", "TERMINATED", "REMOVED") else "Provisioned Resource Configuration"
+        kv_rows = []
+        for i in range(0, len(kv_pairs), 2):
+            k1, v1 = kv_pairs[i]
+            p2 = kv_pairs[i + 1] if i + 1 < len(kv_pairs) else None
+            if p2:
+                k2, v2 = p2
+                kv_rows.append(
+                    f"<tr>"
+                    f"  <td width='50%' style='padding:6px 10px;border-top:1px solid #e2e8f0;vertical-align:top;'>"
+                    f"    <div style='font-size:10.5px;color:#64748b;text-transform:uppercase;'>{html.escape(k1)}</div>"
+                    f"    <div style='font-size:12.5px;color:#0f172a;font-weight:400;word-break:break-word;'>{html.escape(v1)}</div>"
+                    f"  </td>"
+                    f"  <td width='50%' style='padding:6px 10px;border-top:1px solid #e2e8f0;border-left:1px solid #e2e8f0;vertical-align:top;'>"
+                    f"    <div style='font-size:10.5px;color:#64748b;text-transform:uppercase;'>{html.escape(k2)}</div>"
+                    f"    <div style='font-size:12.5px;color:#0f172a;font-weight:400;word-break:break-word;'>{html.escape(v2)}</div>"
+                    f"  </td>"
+                    f"</tr>"
+                )
+            else:
+                kv_rows.append(
+                    f"<tr>"
+                    f"  <td colspan='2' style='padding:6px 10px;border-top:1px solid #e2e8f0;vertical-align:top;'>"
+                    f"    <div style='font-size:10.5px;color:#64748b;text-transform:uppercase;'>{html.escape(k1)}</div>"
+                    f"    <div style='font-size:12.5px;color:#0f172a;font-weight:400;word-break:break-word;'>{html.escape(v1)}</div>"
+                    f"  </td>"
+                    f"</tr>"
+                )
+        kv_table_html = (
+            f"<table role='presentation' cellpadding='0' cellspacing='0' width='100%' "
+            f"style='margin:0 0 6px 0;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;border-collapse:separate;border-spacing:0;overflow:hidden;'>"
+            f"  <tr><td colspan='2' style='padding:6px 10px;background:#f1f5f9;font-size:11.5px;font-weight:400;color:#334155;'>{html.escape(tbl_title)}</td></tr>"
+            f"  {''.join(kv_rows)}"
+            f"</table>"
+        )
+
+    return impact_banner + kv_table_html + "".join(other_lines)
 
 
 def _build_event_email_html(
@@ -982,18 +1271,18 @@ def _build_event_email_html(
 
         meta_pairs: List[tuple] = []
         if acct_disp:
-            meta_pairs.append(("Account / Tenancy", f"<strong>{html.escape(acct_disp)}</strong>"))
+            meta_pairs.append(("Account / Tenancy", f"<span>{html.escape(acct_disp)}</span>"))
         if region_disp:
             meta_pairs.append((
                 "Region / Zone",
-                f"<span style='display:inline-block;padding:2px 9px;border-radius:6px;background:#f1f5f9;border:1px solid #cbd5e1;color:#0f172a;font-family:Consolas,monospace;font-size:12.5px;font-weight:600;'>{html.escape(region_disp)}</span>",
+                f"<span style='display:inline-block;padding:2px 9px;border-radius:6px;background:#f1f5f9;border:1px solid #cbd5e1;color:#0f172a;font-family:Calibri,Arial,sans-serif;font-weight:400;font-size:12.5px;font-weight:400;'>{html.escape(region_disp)}</span>",
             ))
         meta_pairs.append(("Resource Type", html.escape(rtype)))
-        meta_pairs.append(("Resource Name", f"<strong>{html.escape(rname)}</strong>"))
+        meta_pairs.append(("Resource Name", f"<span>{html.escape(rname)}</span>"))
         if scope:
             meta_pairs.append(("VPC / Scope", html.escape(scope)))
         if host_ip:
-            meta_pairs.append(("Host / IP", f"<span style='font-family:Consolas,monospace;font-size:12.5px;color:#0f172a;font-weight:600;'>{html.escape(host_ip)}</span>"))
+            meta_pairs.append(("Host / IP", f"<span style='font-family:Calibri,Arial,sans-serif;font-weight:400;font-size:12.5px;color:#0f172a;font-weight:400;'>{html.escape(host_ip)}</span>"))
         if os_name:
             meta_pairs.append(("Operating System", html.escape(os_name)))
 
@@ -1001,30 +1290,35 @@ def _build_event_email_html(
         for i in range(0, len(meta_pairs), 2):
             l1, v1 = meta_pairs[i]
             pair2 = meta_pairs[i + 1] if i + 1 < len(meta_pairs) else None
-            c1 = (
-                f"<td width='50%' style='padding:9px 14px;border-top:1px solid #f1f5f9;vertical-align:top;'>"
-                f"  <div style='font-size:11.5px;font-weight:600;color:#64748b;margin-bottom:3px;'>{html.escape(l1)}</div>"
-                f"  <div style='font-size:13px;color:#0f172a;'>{v1}</div>"
-                f"</td>"
-            )
             if pair2:
                 l2, v2 = pair2
+                c1 = (
+                    f"<td width='50%' style='padding:7px 12px;border-top:1px solid #f1f5f9;vertical-align:top;'>"
+                    f"  <div style='font-size:11px;font-weight:400;color:#64748b;margin-bottom:2px;'>{html.escape(l1)}</div>"
+                    f"  <div style='font-size:13px;color:#0f172a;'>{v1}</div>"
+                    f"</td>"
+                )
                 c2 = (
-                    f"<td width='50%' style='padding:9px 14px;border-top:1px solid #f1f5f9;border-left:1px solid #f1f5f9;vertical-align:top;'>"
-                    f"  <div style='font-size:11.5px;font-weight:600;color:#64748b;margin-bottom:3px;'>{html.escape(l2)}</div>"
+                    f"<td width='50%' style='padding:7px 12px;border-top:1px solid #f1f5f9;border-left:1px solid #f1f5f9;vertical-align:top;'>"
+                    f"  <div style='font-size:11px;font-weight:400;color:#64748b;margin-bottom:2px;'>{html.escape(l2)}</div>"
                     f"  <div style='font-size:13px;color:#0f172a;'>{v2}</div>"
                     f"</td>"
                 )
+                grid_rows_html.append(f"<tr>{c1}{c2}</tr>")
             else:
-                c2 = "<td width='50%' style='padding:9px 14px;border-top:1px solid #f1f5f9;border-left:1px solid #f1f5f9;'></td>"
-            grid_rows_html.append(f"<tr>{c1}{c2}</tr>")
+                grid_rows_html.append(
+                    f"<tr><td colspan='2' style='padding:7px 12px;border-top:1px solid #f1f5f9;vertical-align:top;'>"
+                    f"  <div style='font-size:11px;font-weight:400;color:#64748b;margin-bottom:2px;'>{html.escape(l1)}</div>"
+                    f"  <div style='font-size:13px;color:#0f172a;'>{v1}</div>"
+                    f"</td></tr>"
+                )
 
         is_snmp_item = ("snmp" in cat.lower()) or ("snmp" in rtype.lower())
         rid_block = (
             f"<tr>"
             f"  <td colspan='2' style='padding:9px 14px;border-top:1px solid #f1f5f9;vertical-align:top;'>"
-            f"    <div style='font-size:11.5px;font-weight:600;color:#64748b;margin-bottom:3px;'>Resource ID</div>"
-            f"    <div style='font-family:Consolas,monospace;font-size:12.5px;color:#1e293b;word-break:break-all;'>{html.escape(rid)}</div>"
+            f"    <div style='font-size:11.5px;font-weight:400;color:#64748b;margin-bottom:3px;'>Resource ID</div>"
+            f"    <div style='font-family:Calibri,Arial,sans-serif;font-weight:400;font-size:12.5px;color:#1e293b;word-break:break-all;'>{html.escape(rid)}</div>"
             f"  </td>"
             f"</tr>"
         ) if (rid and rid != "-" and not is_snmp_item) else ""
@@ -1036,11 +1330,11 @@ def _build_event_email_html(
             f"      <table role='presentation' cellpadding='0' cellspacing='0' width='100%'>"
             f"        <tr>"
             f"          <td style='vertical-align:middle;'>"
-            f"            <span style='display:inline-block;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:700;letter-spacing:0.3px;background:{abg};border:1px solid {abdr};color:{atxt};margin-right:8px;'>{html.escape(act)}</span>"
-            f"            <span style='font-size:15px;font-weight:700;color:#0f172a;vertical-align:middle;'>{html.escape(rtype)}: {html.escape(rname)}{f' ({html.escape(host_ip)})' if host_ip and host_ip not in rname else ''}</span>"
+            f"            <span style='display:inline-block;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:400;letter-spacing:0.3px;background:{abg};border:1px solid {abdr};color:{atxt};margin-right:8px;'>{html.escape(act)}</span>"
+            f"            <span style='font-size:15px;font-weight:400;color:#0f172a;vertical-align:middle;'>{html.escape(rtype)}: {html.escape(rname)}{f' ({html.escape(host_ip)})' if host_ip and host_ip not in rname else ''}</span>"
             f"          </td>"
             f"          <td style='text-align:right;vertical-align:middle;white-space:nowrap;'>"
-            f"            <span style='display:inline-block;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:600;background:{cbg};border:1px solid {cbdr};color:{ctxt};'>{html.escape(cat)}</span>"
+            f"            <span style='display:inline-block;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:400;background:{cbg};border:1px solid {cbdr};color:{ctxt};'>{html.escape(cat)}</span>"
             f"          </td>"
             f"        </tr>"
             f"      </table>"
@@ -1048,8 +1342,8 @@ def _build_event_email_html(
             f"  </tr>"
             f"  <tr>"
             f"    <td colspan='2' style='padding:10px 14px;vertical-align:top;'>"
-            f"      <div style='font-size:11.5px;font-weight:600;color:#64748b;margin-bottom:3px;'>Summary</div>"
-            f"      <div style='font-size:13.5px;font-weight:700;color:#0f172a;'>{html.escape(summary)}</div>"
+            f"      <div style='font-size:11.5px;font-weight:400;color:#64748b;margin-bottom:3px;'>Summary</div>"
+            f"      <div style='font-size:13.5px;font-weight:400;color:#0f172a;'>{html.escape(summary)}</div>"
             f"    </td>"
             f"  </tr>"
             f"  {''.join(grid_rows_html)}"
@@ -1057,7 +1351,7 @@ def _build_event_email_html(
             f"  {grouped_html}"
             f"  <tr>"
             f"    <td colspan='2' style='padding:10px 14px 12px 14px;border-top:1px solid #f1f5f9;vertical-align:top;'>"
-            f"      <div style='font-size:11.5px;font-weight:600;color:#64748b;margin-bottom:6px;'>Impacted Change</div>"
+            f"      <div style='font-size:11.5px;font-weight:400;color:#64748b;margin-bottom:6px;'>Impacted Change</div>"
             f"      {details_html}"
             f"    </td>"
             f"  </tr>"
@@ -1065,18 +1359,18 @@ def _build_event_email_html(
         )
 
     return f"""
-    <div style="background:#f1f5f9;padding:12px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;">
+    <div style="background:#f1f5f9;padding:12px;font-family:Calibri,Arial,sans-serif;font-weight:400;color:#0f172a;">
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:1160px;margin:0 auto;background:#ffffff;border:1px solid #cbd5e1;border-radius:12px;overflow:hidden;">
         <tr>
           <td style="background:#0f172a;padding:16px 22px;border-bottom:3px solid #2563eb;">
             <table role="presentation" cellpadding="0" cellspacing="0" width="100%">
               <tr>
                 <td>
-                  <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.8px;color:#93c5fd;font-weight:700;">N-Monitor Live Monitoring</div>
-                  <div style="font-size:18px;font-weight:700;color:#ffffff;margin-top:3px;">Live Change &amp; Alert Notification</div>
+                  <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.8px;color:#93c5fd;font-weight:400;">N-Monitor Live Monitoring</div>
+                  <div style="font-size:18px;font-weight:400;color:#ffffff;margin-top:3px;">Live Change &amp; Alert Notification</div>
                 </td>
                 <td style="text-align:right;vertical-align:middle;">
-                  <span style="display:inline-block;padding:5px 12px;border-radius:999px;background:#1e293b;border:1px solid #334155;color:#e2e8f0;font-size:12px;font-weight:600;">{html.escape(count_label)}</span>
+                  <span style="display:inline-block;padding:5px 12px;border-radius:999px;background:#1e293b;border:1px solid #334155;color:#e2e8f0;font-size:12px;font-weight:400;">{html.escape(count_label)}</span>
                 </td>
               </tr>
             </table>
@@ -1087,16 +1381,16 @@ def _build_event_email_html(
             <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="font-size:12.5px;">
               <tr>
                 <td style="padding:3px 12px 3px 0;color:#64748b;width:28%;">
-                  <strong style="color:#334155;">Sender:</strong> <span style="color:#0f172a;">{sender_email}</span> ({sender_name})
+                  <strong style="color:#334155;">Sender:</span> <span style="color:#0f172a;">{sender_email}</span> ({sender_name})
                 </td>
                 <td style="padding:3px 12px 3px 0;color:#64748b;width:26%;">
-                  <strong style="color:#334155;">Recipient:</strong> <span style="color:#0f172a;">{rcpt_esc}</span>
+                  <strong style="color:#334155;">Recipient:</span> <span style="color:#0f172a;">{rcpt_esc}</span>
                 </td>
                 <td style="padding:3px 12px 3px 0;color:#64748b;width:23%;">
-                  <strong style="color:#334155;">Cloud / Source:</strong> <span style="color:#0f172a;">{sources_esc}</span>
+                  <strong style="color:#334155;">Cloud / Source:</span> <span style="color:#0f172a;">{sources_esc}</span>
                 </td>
                 <td style="padding:3px 0;color:#64748b;width:23%;text-align:right;">
-                  <strong style="color:#334155;">Detected At:</strong> <span style="color:#0f172a;">{ts_display}</span>
+                  <strong style="color:#334155;">Detected At:</span> <span style="color:#0f172a;">{ts_display}</span>
                 </td>
               </tr>
             </table>
@@ -1256,7 +1550,7 @@ def dispatch_monitoring_events_email(events: List[Dict[str, Any]]) -> None:
             if ev_sig in seen_set:
                 continue
             act = ev_sig[3]
-            if act in ("CREATED", "RECREATED", "MODIFIED", "DELETED", "TERMINATED", "REMOVED"):
+            if act in ("CREATED", "RECREATED", "MODIFIED", "DELETED", "TERMINATED", "REMOVED", "NEW_FOUND", "STARTED", "STOPPED", "RESTARTED", "REBOOTED", "RECOVERED"):
                 seen_set.add(ev_sig)
                 matched.append(ev)
             else:
@@ -1324,20 +1618,26 @@ def dispatch_monitoring_events_email(events: List[Dict[str, Any]]) -> None:
                     else:
                         det0 = str(e0.get("details") or "").strip()
                         det_parts = [p.strip() for p in re.split(r"\s*;\s*|\n+", det0) if p.strip() and p.strip() != "-"]
-                        snip = det_parts[0] if det_parts else ""
-                        if len(det_parts) > 1:
-                            snip = f"{snip} (+{len(det_parts) - 1} more)"
-                        if len(snip) > 95:
-                            snip = snip[:92] + "..."
-                        base_lbl = f"{e0.get('resource_type', '-')} '{e0.get('resource_name', '-')}'"
-                        change_summary = f"{base_lbl}: {snip}" if snip else str(e0.get("summary") or base_lbl)
+                        rf0 = _resolve_event_display_fields(e0)
+                        impact_lbl = _summarize_impacted_change(act0, str(e0.get("resource_type") or "-"), det_parts, str(rf0.get("region") or ""))
+                        det_pretty = [p.replace(" -> ", " → ") for p in det_parts[:2]]
+                        snip = " | ".join(det_pretty) if det_pretty else ""
+                        if len(det_parts) > 2:
+                            snip = f"{snip} (+{len(det_parts) - 2} more)"
+                        rname0 = str(e0.get("resource_name") or "-")
+                        change_summary = f"{impact_lbl} [{rname0}]: {snip}" if snip else f"{impact_lbl} [{rname0}]"
                     action_badge = act0
                 else:
                     acts = sorted({str(e.get("action") or "").upper() for e in matched if e.get("action")})
                     action_badge = acts[0] if len(acts) == 1 else f"{len(matched)} CHANGES"
-                    brief_items = [str(e.get("audit_brief") or f"{e.get('action')} {e.get('resource_type')} '{e.get('resource_name')}'") for e in matched[:2]]
-                    if len(matched) > 2:
-                        brief_items.append(f"+{len(matched) - 2} more")
+                    brief_items = []
+                    for e in matched[:3]:
+                        d_txt = str(e.get("details") or "").strip().replace(" -> ", " → ")
+                        d_first = d_txt.split(";")[0].strip() if d_txt and d_txt != "-" else ""
+                        lbl = str(e.get("audit_brief") or f"{e.get('action')} {e.get('resource_type')} '{e.get('resource_name')}'")
+                        brief_items.append(f"{lbl} ({d_first})" if d_first and d_first not in lbl else lbl)
+                    if len(matched) > 3:
+                        brief_items.append(f"+{len(matched) - 3} more")
                     change_summary = "; ".join(brief_items)
 
                 ok, msg = _send_email_blocking(cfg, [rcpt], subject, html_body, text_body)
@@ -1454,25 +1754,56 @@ def _build_dynamic_notification_catalog() -> Dict[str, Any]:
 
     oci_seen = set()
     oci_net = _read_json_safe("network_cache.json", {}) or {}
-    for key, rtype in (("vcns", "VCN"), ("subnets", "Subnet"), ("route_tables", "Route Table"), ("security_lists", "Security List"), ("nsgs", "NSG"), ("gateways", "Gateway")):
+    for key, rtype in (("vcns", "VCN"), ("subnets", "Subnet"), ("route_tables", "Route Table"), ("security_lists", "Security List"), ("nsgs", "NSG"), ("gateways", "Gateway"), ("private_service_accesses", "Private Service Access")):
         for item in (oci_net.get(key) or []):
             _add_res(oci_resources, oci_seen, item.get("id"), item.get("display_name") or item.get("name"), rtype, item.get("tenancy_name") or item.get("account_name"), item.get("region"), "oci_networking")
     oci_cmp = _read_json_safe("compute_cache.json", {}) or {}
-    for key, rtype in (("instances", "Instance"), ("dedicated_hosts", "Dedicated Host"), ("instance_pools", "Instance Pool"), ("autoscaling_configs", "Autoscaling Config"), ("custom_images", "Custom Image")):
+    for key, rtype in (("instances", "Instance"), ("dedicated_hosts", "Dedicated Host"), ("instance_pools", "Instance Pool"), ("autoscaling_configs", "Autoscaling Config"), ("custom_images", "Custom Image"), ("reserved_public_ips", "Reserved Public IP")):
         for item in (oci_cmp.get(key) or []):
-            _add_res(oci_resources, oci_seen, item.get("id"), item.get("display_name") or item.get("name"), rtype, item.get("tenancy_name") or item.get("account_name"), item.get("region"), "oci_compute")
+            _add_res(oci_resources, oci_seen, item.get("id") or item.get("ip_address"), item.get("display_name") or item.get("name") or item.get("ip_address"), rtype, item.get("tenancy_name") or item.get("account_name"), item.get("region"), "oci_compute")
     oci_stg = _read_json_safe("storage_cache.json", {}) or {}
     for key, rtype in (("block_volumes", "Block Volume"), ("boot_volumes", "Boot Volume"), ("volume_groups", "Volume Group"), ("backup_policies", "Backup Policy"), ("file_systems", "File System"), ("buckets", "Bucket")):
         for item in (oci_stg.get(key) or []):
             _add_res(oci_resources, oci_seen, item.get("id") or item.get("name"), item.get("display_name") or item.get("name"), rtype, item.get("tenancy_name") or item.get("account_name"), item.get("region"), "oci_storage")
+    oci_db = _read_json_safe("oci_db_cache.json", {}) or {}
+    for key, rtype in (("databases", "Database"), ("backups", "DB Backup")):
+        for item in (oci_db.get(key) or []):
+            _add_res(oci_resources, oci_seen, item.get("id"), item.get("display_name") or item.get("db_name") or item.get("name"), rtype, item.get("tenancy_name") or item.get("account_name"), item.get("region"), "oci_databases")
     oci_lb = _read_json_safe("lb_cache.json", {}) or {}
     for key, rtype in (("application_lbs", "Application LB"), ("network_lbs", "Network LB")):
         for item in (oci_lb.get(key) or []):
             _add_res(oci_resources, oci_seen, item.get("id") or item.get("display_name"), item.get("display_name") or item.get("name"), rtype, item.get("tenancy_name") or item.get("account_name"), item.get("region"), "oci_lb")
     oci_cc = _read_json_safe("connectivity_cache.json", {}) or {}
-    for key, rtype in (("ipsec_connections", "IPSec"), ("cpes", "CPE"), ("drgs", "DRG")):
+    for key, rtype in (("ipsec_connections", "IPSec"), ("virtual_circuits", "FastConnect"), ("cpes", "CPE"), ("drgs", "DRG")):
         for item in (oci_cc.get(key) or []):
             _add_res(oci_resources, oci_seen, item.get("id"), item.get("display_name") or item.get("name"), rtype, item.get("tenancy_name") or item.get("account_name"), item.get("region"), "oci_connectivity")
+    for item in (oci_cc.get("kubernetes_clusters") or []):
+        _add_res(oci_resources, oci_seen, item.get("id"), item.get("name") or item.get("display_name"), "OKE Cluster", item.get("tenancy_name") or item.get("account_name"), item.get("region"), "oci_services")
+    oci_os = _read_json_safe("oracle_services_cache.json", {}) or {}
+    for key, rtype in (
+        ("functions_apps", "Functions App"),
+        ("container_instances", "Container Instance"),
+        ("ocir_repos", "Container Registry"),
+        ("artifact_repos", "Artifact Registry"),
+        ("streams", "Stream"),
+        ("stream_pools", "Stream Pool"),
+        ("kafka_connect_configs", "Kafka Connect"),
+        ("connectors", "Connector"),
+        ("queues", "Queue"),
+    ):
+        for item in (oci_os.get(key) or []):
+            _add_res(oci_resources, oci_seen, item.get("id") or item.get("name"), item.get("display_name") or item.get("name"), rtype, item.get("tenancy_name") or item.get("account_name"), item.get("region"), "oci_services")
+    oci_sec = _read_json_safe("security_cache.json", {}) or {}
+    for key, rtype in (
+        ("network_firewalls", "Network Firewall"),
+        ("waf_firewalls", "WAF Firewall"),
+        ("identity_domains", "Identity Domain"),
+        ("network_sources", "Network Source"),
+        ("iam_policies", "IAM Policy"),
+        ("compartments", "Compartment"),
+    ):
+        for item in (oci_sec.get(key) or []):
+            _add_res(oci_resources, oci_seen, item.get("id"), item.get("display_name") or item.get("name"), rtype, item.get("tenancy_name") or item.get("account_name"), item.get("region"), "oci_security")
 
     # 2. AWS Accounts & Live Resources
     aws_accounts = []
@@ -1605,6 +1936,7 @@ def _build_dynamic_notification_catalog() -> Dict[str, Any]:
         "oci_security_list": _cnt(oci_net, "security_lists"),
         "oci_nsg": _cnt(oci_net, "nsgs"),
         "oci_gateway": _cnt(oci_net, "gateways"),
+        "oci_psa": _cnt(oci_net, "private_service_accesses"),
         # OCI Compute
         "oci_instance_changes": _cnt(oci_cmp, "instances"),
         "oci_instance_cpu": _cnt(oci_cmp, "instances"),
@@ -1612,17 +1944,37 @@ def _build_dynamic_notification_catalog() -> Dict[str, Any]:
         "oci_dedicated_host": _cnt(oci_cmp, "dedicated_hosts"),
         "oci_instance_pool": _cnt(oci_cmp, "instance_pools") + _cnt(oci_cmp, "autoscaling_configs"),
         "oci_custom_image": _cnt(oci_cmp, "custom_images"),
+        "oci_reserved_public_ip": _cnt(oci_cmp, "reserved_public_ips"),
         # OCI Storage
         "oci_block_volume": _cnt(oci_stg, "block_volumes") + _cnt(oci_stg, "block_volume_backups") + _cnt(oci_stg, "block_volume_replicas"),
         "oci_boot_volume": _cnt(oci_stg, "boot_volumes") + _cnt(oci_stg, "boot_volume_backups") + _cnt(oci_stg, "boot_volume_replicas"),
         "oci_volume_group": _cnt(oci_stg, "volume_groups") + _cnt(oci_stg, "volume_group_backups") + _cnt(oci_stg, "volume_group_replicas") + _cnt(oci_stg, "backup_policies"),
         "oci_file_storage": _cnt(oci_stg, "file_systems") + _cnt(oci_stg, "mount_targets") + _cnt(oci_stg, "outbound_connectors") + _cnt(oci_stg, "snapshot_policies"),
         "oci_object_storage": _cnt(oci_stg, "buckets") + _cnt(oci_stg, "private_endpoints"),
+        # OCI Databases
+        "oci_db_instances": _cnt(oci_db, "databases"),
+        "oci_db_backups": _cnt(oci_db, "backups"),
+        # OCI Oracle Service's
+        "oci_oke": _cnt(oci_cc, "kubernetes_clusters"),
+        "oci_functions": _cnt(oci_os, "functions_apps"),
+        "oci_container_instances": _cnt(oci_os, "container_instances"),
+        "oci_ocir": _cnt(oci_os, "ocir_repos"),
+        "oci_artifact_registry": _cnt(oci_os, "artifact_repos"),
+        "oci_streaming": _cnt(oci_os, "streams") + _cnt(oci_os, "stream_pools") + _cnt(oci_os, "kafka_connect_configs") + _cnt(oci_os, "connectors"),
+        "oci_queue": _cnt(oci_os, "queues"),
+        # OCI Security & Identity
+        "oci_network_firewall": _cnt(oci_sec, "network_firewalls"),
+        "oci_waf": _cnt(oci_sec, "waf_firewalls"),
+        "oci_identity_domain": _cnt(oci_sec, "identity_domains"),
+        "oci_network_source": _cnt(oci_sec, "network_sources"),
+        "oci_iam_policy": _cnt(oci_sec, "iam_policies"),
+        "oci_compartment": _cnt(oci_sec, "compartments"),
         # OCI Load Balancing
         "oci_alb": _cnt(oci_lb, "application_lbs"),
         "oci_nlb": _cnt(oci_lb, "network_lbs"),
         # OCI Connectivity
         "oci_ipsec": _cnt(oci_cc, "ipsec_connections"),
+        "oci_fastconnect": _cnt(oci_cc, "virtual_circuits") + _cnt(oci_cc, "cross_connect_groups") + _cnt(oci_cc, "cross_connects"),
         "oci_cpe": _cnt(oci_cc, "cpes"),
         "oci_drg": _cnt(oci_cc, "drgs"),
         # AWS VPC
@@ -1675,11 +2027,14 @@ def _build_dynamic_notification_catalog() -> Dict[str, Any]:
     }
 
     group_counts: Dict[str, int] = {
-        "oci_networking": item_counts["oci_vcn"] + item_counts["oci_subnet"] + item_counts["oci_route_table"] + item_counts["oci_security_list"] + item_counts["oci_nsg"] + item_counts["oci_gateway"],
-        "oci_compute": item_counts["oci_instance_changes"] + item_counts["oci_dedicated_host"] + item_counts["oci_instance_pool"] + item_counts["oci_custom_image"],
+        "oci_networking": item_counts["oci_vcn"] + item_counts["oci_subnet"] + item_counts["oci_route_table"] + item_counts["oci_security_list"] + item_counts["oci_nsg"] + item_counts["oci_gateway"] + item_counts["oci_psa"],
+        "oci_compute": item_counts["oci_instance_changes"] + item_counts["oci_dedicated_host"] + item_counts["oci_instance_pool"] + item_counts["oci_custom_image"] + item_counts["oci_reserved_public_ip"],
         "oci_storage": item_counts["oci_block_volume"] + item_counts["oci_boot_volume"] + item_counts["oci_volume_group"] + item_counts["oci_file_storage"] + item_counts["oci_object_storage"],
+        "oci_databases": item_counts["oci_db_instances"] + item_counts["oci_db_backups"],
+        "oci_services": item_counts["oci_oke"] + item_counts["oci_functions"] + item_counts["oci_container_instances"] + item_counts["oci_ocir"] + item_counts["oci_artifact_registry"] + item_counts["oci_streaming"] + item_counts["oci_queue"],
+        "oci_security": item_counts["oci_network_firewall"] + item_counts["oci_waf"] + item_counts["oci_identity_domain"] + item_counts["oci_network_source"] + item_counts["oci_iam_policy"] + item_counts["oci_compartment"],
         "oci_lb": item_counts["oci_alb"] + item_counts["oci_nlb"],
-        "oci_connectivity": item_counts["oci_ipsec"] + item_counts["oci_cpe"] + item_counts["oci_drg"],
+        "oci_connectivity": item_counts["oci_ipsec"] + item_counts["oci_fastconnect"] + item_counts["oci_cpe"] + item_counts["oci_drg"],
         "aws_vpc": item_counts["aws_vpc_core"] + item_counts["aws_subnet"] + item_counts["aws_route_table"] + item_counts["aws_security_group"] + item_counts["aws_network_acl"] + item_counts["aws_gateway"] + item_counts["aws_endpoint"],
         "aws_compute": item_counts["aws_ec2_changes"] + item_counts["aws_launch_template"] + item_counts["aws_asg"] + item_counts["aws_dedicated_host"] + item_counts["aws_capacity_reservation"] + item_counts["aws_ami"],
         "aws_storage": item_counts["aws_ebs_volume"] + item_counts["aws_ebs_snapshot"] + item_counts["aws_dlm_policy"],
@@ -1916,11 +2271,15 @@ _TEST_MAIL_CLOUDS = [
             ("oci_lb", "Load Balancing", [
                 ("oci_alb", "Application Load Balancers (ALB)"),
                 ("oci_nlb", "Network Load Balancers (NLB)"),
+                ("oci_lb_certs", "SSL/TLS Certificates (Expiring / Expired)"),
+                ("oci_lb_unhealthy", "Backend Set Health & Unhealthy Targets"),
             ]),
             ("oci_connectivity", "Customer Connectivity & VPN", [
                 ("oci_ipsec", "IPsec VPN Connections & Tunnels"),
+                ("oci_fastconnect", "FastConnect Virtual Circuits"),
                 ("oci_cpe", "CPE Devices"),
                 ("oci_drg", "Dynamic Routing Gateways (DRG)"),
+                ("oci_api_gateway", "API Gateways & Certificates"),
             ]),
         ],
     },
@@ -2151,7 +2510,7 @@ def _build_test_email_html(
             )
             group_rows.append(
                 f"<tr>"
-                f"  <td style='padding:8px 12px;border-top:1px solid #e2e8f0;width:28%;vertical-align:top;font-size:12.5px;font-weight:700;color:#334155;'>{html.escape(g['group_label'])}</td>"
+                f"  <td style='padding:8px 12px;border-top:1px solid #e2e8f0;width:28%;vertical-align:top;font-size:12.5px;font-weight:400;color:#334155;'>{html.escape(g['group_label'])}</td>"
                 f"  <td style='padding:8px 12px;border-top:1px solid #e2e8f0;border-left:1px solid #f1f5f9;vertical-align:top;'>{comp_pills}</td>"
                 f"</tr>"
             )
@@ -2163,8 +2522,8 @@ def _build_test_email_html(
             f"      <table role='presentation' cellpadding='0' cellspacing='0' width='100%'>"
             f"        <tr>"
             f"          <td>"
-            f"            <span style='display:inline-block;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:700;background:#dcfce7;border:1px solid #86efac;color:#166534;margin-right:8px;'>ACTIVE</span>"
-            f"            <span style='font-size:15px;font-weight:700;color:#0f172a;'>{html.escape(b['cloud_title'])}</span>"
+            f"            <span style='display:inline-block;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:400;background:#dcfce7;border:1px solid #86efac;color:#166534;margin-right:8px;'>ACTIVE</span>"
+            f"            <span style='font-size:15px;font-weight:400;color:#0f172a;'>{html.escape(b['cloud_title'])}</span>"
             f"          </td>"
             f"          <td style='text-align:right;font-size:12px;color:#475569;'>{html.escape(scope_badge)}</td>"
             f"        </tr>"
@@ -2174,13 +2533,13 @@ def _build_test_email_html(
             f"  <tr>"
             f"    <td style='padding:12px 16px;'>"
             f"      <div style='font-size:12.5px;color:#334155;margin-bottom:10px;'>"
-            f"        <strong>Account / Tenancy:</strong> {html.escape(acct_txt)} &nbsp;|&nbsp; "
-            f"        <strong>Thresholds:</strong> CPU &ge; {b['cpu_threshold_pct']}% · Mem &ge; {b['memory_threshold_pct']}% · Cooldown {b['cooldown_minutes']}m"
+            f"        <span>Account / Tenancy:</span> {html.escape(acct_txt)} &nbsp;|&nbsp; "
+            f"        <span>Thresholds:</span> CPU &ge; {b['cpu_threshold_pct']}% · Mem &ge; {b['memory_threshold_pct']}% · Cooldown {b['cooldown_minutes']}m"
             f"      </div>"
             f"      <table role='presentation' cellpadding='0' cellspacing='0' width='100%' style='border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;border-collapse:separate;border-spacing:0;'>"
             f"        <tr style='background:#f1f5f9;'>"
-            f"          <th align='left' style='padding:6px 12px;font-size:11px;color:#475569;'>Selected Service</th>"
-            f"          <th align='left' style='padding:6px 12px;border-left:1px solid #e2e8f0;font-size:11px;color:#475569;'>Selected Components</th>"
+            f"          <th align='left' style='font-weight:400;padding:6px 12px;font-size:11px;color:#475569;'>Selected Service</th>"
+            f"          <th align='left' style='font-weight:400;padding:6px 12px;border-left:1px solid #e2e8f0;font-size:11px;color:#475569;'>Selected Components</th>"
             f"        </tr>"
             f"        {''.join(group_rows)}"
             f"      </table>"
@@ -2190,18 +2549,18 @@ def _build_test_email_html(
         )
 
     return f"""
-    <div style="background:#f1f5f9;padding:14px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;">
+    <div style="background:#f1f5f9;padding:14px;font-family:Calibri,Arial,sans-serif;font-weight:400;color:#0f172a;">
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:1160px;margin:0 auto;background:#ffffff;border:1px solid #cbd5e1;border-radius:12px;overflow:hidden;">
         <tr>
           <td style="background:#0f172a;padding:16px 22px;border-bottom:3px solid #16a34a;">
             <table role="presentation" cellpadding="0" cellspacing="0" width="100%">
               <tr>
                 <td>
-                  <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.8px;color:#86efac;font-weight:700;">N-Monitor Active Alert Verification</div>
-                  <div style="font-size:18px;font-weight:700;color:#ffffff;margin-top:3px;">Active Subscription Test — {html.escape(clouds_label)}</div>
+                  <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.8px;color:#86efac;font-weight:400;">N-Monitor Active Alert Verification</div>
+                  <div style="font-size:18px;font-weight:400;color:#ffffff;margin-top:3px;">Active Subscription Test — {html.escape(clouds_label)}</div>
                 </td>
                 <td style="text-align:right;vertical-align:middle;">
-                  <span style="display:inline-block;padding:5px 12px;border-radius:999px;background:#1e293b;border:1px solid #334155;color:#86efac;font-size:12px;font-weight:600;">{len(blocks)} Active Rule(s)</span>
+                  <span style="display:inline-block;padding:5px 12px;border-radius:999px;background:#1e293b;border:1px solid #334155;color:#86efac;font-size:12px;font-weight:400;">{len(blocks)} Active Rule(s)</span>
                 </td>
               </tr>
             </table>
@@ -2209,9 +2568,9 @@ def _build_test_email_html(
         </tr>
         <tr>
           <td style="padding:12px 22px;background:#f8fafc;border-bottom:1px solid #e2e8f0;font-size:12.5px;color:#334155;">
-            <strong>Sender:</strong> {sender_email} ({sender_name}) &nbsp;|&nbsp;
-            <strong>Recipient:</strong> {rcpt_esc} &nbsp;|&nbsp;
-            <strong>Verified At:</strong> {ts_display}
+            <span>Sender:</span> {sender_email} ({sender_name}) &nbsp;|&nbsp;
+            <span>Recipient:</span> {rcpt_esc} &nbsp;|&nbsp;
+            <span>Verified At:</span> {ts_display}
           </td>
         </tr>
         <tr>

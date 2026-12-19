@@ -1,4 +1,5 @@
 import base64
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 import hashlib
 import re
@@ -6,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 from cryptography.hazmat.primitives import serialization
 import oci
+import oci.psa
 import requests
 
 
@@ -198,6 +200,25 @@ def _safe_list_all(fn, **kwargs) -> list:
     return oci.pagination.list_call_get_all_results(fn, **kwargs).data
 
 
+def _parallel_map(items: List[Any], fn: Any, max_workers: int = 6) -> List[Any]:
+    """Execute fn(item) concurrently across a bounded ThreadPoolExecutor, preserving order."""
+    if not items:
+        return []
+    if len(items) == 1:
+        return [fn(items[0])]
+    workers = max(1, min(int(max_workers or 6), len(items)))
+    results: List[Any] = [None] * len(items)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = {pool.submit(fn, item): idx for idx, item in enumerate(items)}
+        for fut in as_completed(futs):
+            idx = futs[fut]
+            try:
+                results[idx] = fut.result()
+            except Exception:
+                results[idx] = None
+    return results
+
+
 def _list_compartments(identity_client: oci.identity.IdentityClient, tenancy: dict) -> Dict[str, str]:
     """Return {compartment_ocid: compartment_name} including root tenancy."""
     compartments: Dict[str, str] = {
@@ -255,6 +276,7 @@ def sync_tenancy_networking(tenancy: dict) -> Dict[str, Any]:
     security_lists: List[dict] = []
     nsgs: List[dict] = []
     gateways: List[dict] = []
+    private_service_accesses: List[dict] = []
 
     t_id = tenancy["id"]
     t_name = tenancy["tenancy_name"]
@@ -276,16 +298,22 @@ def sync_tenancy_networking(tenancy: dict) -> Dict[str, Any]:
         region_drgs: List[Tuple[str, str, Any]] = []
         region_drg_attachments: Dict[str, List[dict]] = {}
 
-        for comp_id, comp_name in compartments.items():
-            # 1. VCNs
+        def _collect_net_comp(pair: Tuple[str, str]) -> dict:
+            comp_id, comp_name = pair
+            out: Dict[str, Any] = {
+                "vcns": [], "vcn_names": {}, "subnets": [], "subnet_names": {},
+                "rts": [], "rt_names": {}, "sls": [], "sl_names": {},
+                "nsgs": [], "gws": [], "entity_names": {}, "drgs": [], "drg_atts": {},
+            }
+            c_vnet = oci.core.VirtualNetworkClient(reg_config)
             try:
-                comp_vcns = _safe_list_all(vnet.list_vcns, compartment_id=comp_id)
+                comp_vcns = _safe_list_all(c_vnet.list_vcns, compartment_id=comp_id)
             except oci.exceptions.ServiceError:
-                continue
+                return out
 
             for vcn in comp_vcns:
-                vcn_name_map[vcn.id] = vcn.display_name or vcn.id
-                vcns.append({
+                out["vcn_names"][vcn.id] = vcn.display_name or vcn.id
+                out["vcns"].append({
                     "id": vcn.id,
                     "display_name": vcn.display_name or vcn.id,
                     "cidr_block": vcn.cidr_block,
@@ -305,175 +333,153 @@ def sync_tenancy_networking(tenancy: dict) -> Dict[str, Any]:
                     "tenancy_name": t_name,
                 })
 
-            # 2. Subnets
-            try:
-                for sub in _safe_list_all(vnet.list_subnets, compartment_id=comp_id):
-                    subnet_name_map[sub.id] = sub.display_name or sub.id
-                    region_subnets.append((comp_id, comp_name, sub))
-            except oci.exceptions.ServiceError:
-                pass
-
-            # 3. Route Tables
-            try:
-                for rt in _safe_list_all(vnet.list_route_tables, compartment_id=comp_id):
-                    rt_name_map[rt.id] = rt.display_name or rt.id
-                    region_route_tables.append((comp_id, comp_name, rt))
-            except oci.exceptions.ServiceError:
-                pass
-
-            # 4. Security Lists
-            try:
-                for sl in _safe_list_all(vnet.list_security_lists, compartment_id=comp_id):
-                    sl_name_map[sl.id] = sl.display_name or sl.id
-                    region_sec_lists.append((comp_id, comp_name, sl))
-            except oci.exceptions.ServiceError:
-                pass
-
-            # 5. Network Security Groups
-            try:
-                for nsg in _safe_list_all(vnet.list_network_security_groups, compartment_id=comp_id):
-                    region_nsgs.append((comp_id, comp_name, nsg))
-            except oci.exceptions.ServiceError:
-                pass
-
-            # 6. Gateways: Internet Gateways
-            try:
-                for igw in _safe_list_all(vnet.list_internet_gateways, compartment_id=comp_id):
-                    entity_name_map[igw.id] = igw.display_name or "Internet Gateway"
-                    gateways.append({
-                        "id": igw.id,
-                        "display_name": igw.display_name or igw.id,
-                        "gateway_type": "Internet Gateway",
-                        "vcn_id": igw.vcn_id,
-                        "vcn_name": vcn_name_map.get(igw.vcn_id, igw.vcn_id),
-                        "route_table_id": getattr(igw, "route_table_id", None) or "",
-                        "is_enabled": getattr(igw, "is_enabled", None),
-                        "block_traffic": None,
-                        "nat_ip": "",
-                        "services": [],
-                        "peering_status": "",
-                        "peer_advertised_cidr": "",
-                        "attachments": [],
-                        "lifecycle_state": igw.lifecycle_state,
-                        "compartment_id": comp_id,
-                        "compartment_name": comp_name,
-                        "region": region,
-                        "tenancy_id": t_id,
-                        "tenancy_name": t_name,
-                    })
-            except oci.exceptions.ServiceError:
-                pass
-
-            # 6b. NAT Gateways
-            try:
-                for nat in _safe_list_all(vnet.list_nat_gateways, compartment_id=comp_id):
-                    entity_name_map[nat.id] = nat.display_name or "NAT Gateway"
-                    gateways.append({
-                        "id": nat.id,
-                        "display_name": nat.display_name or nat.id,
-                        "gateway_type": "NAT Gateway",
-                        "vcn_id": nat.vcn_id,
-                        "vcn_name": vcn_name_map.get(nat.vcn_id, nat.vcn_id),
-                        "route_table_id": getattr(nat, "route_table_id", None) or "",
-                        "is_enabled": not bool(getattr(nat, "block_traffic", False)),
-                        "block_traffic": getattr(nat, "block_traffic", False),
-                        "nat_ip": getattr(nat, "nat_ip", "") or "",
-                        "services": [],
-                        "peering_status": "",
-                        "peer_advertised_cidr": "",
-                        "attachments": [],
-                        "lifecycle_state": nat.lifecycle_state,
-                        "compartment_id": comp_id,
-                        "compartment_name": comp_name,
-                        "region": region,
-                        "tenancy_id": t_id,
-                        "tenancy_name": t_name,
-                    })
-            except oci.exceptions.ServiceError:
-                pass
-
-            # 6c. Service Gateways
-            try:
-                for sgw in _safe_list_all(vnet.list_service_gateways, compartment_id=comp_id):
-                    entity_name_map[sgw.id] = sgw.display_name or "Service Gateway"
-                    svc_names = [
-                        getattr(s, "service_name", "") or getattr(s, "service_id", "")
-                        for s in (getattr(sgw, "services", None) or [])
-                    ]
-                    gateways.append({
-                        "id": sgw.id,
-                        "display_name": sgw.display_name or sgw.id,
-                        "gateway_type": "Service Gateway",
-                        "vcn_id": sgw.vcn_id,
-                        "vcn_name": vcn_name_map.get(sgw.vcn_id, sgw.vcn_id),
-                        "route_table_id": getattr(sgw, "route_table_id", None) or "",
-                        "is_enabled": not bool(getattr(sgw, "block_traffic", False)),
-                        "block_traffic": getattr(sgw, "block_traffic", False),
-                        "nat_ip": "",
-                        "services": svc_names,
-                        "peering_status": "",
-                        "peer_advertised_cidr": "",
-                        "attachments": [],
-                        "lifecycle_state": sgw.lifecycle_state,
-                        "compartment_id": comp_id,
-                        "compartment_name": comp_name,
-                        "region": region,
-                        "tenancy_id": t_id,
-                        "tenancy_name": t_name,
-                    })
-            except oci.exceptions.ServiceError:
-                pass
-
-            # 6d. DRGs & Attachments
-            try:
-                for drg in _safe_list_all(vnet.list_drgs, compartment_id=comp_id):
-                    entity_name_map[drg.id] = drg.display_name or "DRG"
-                    region_drgs.append((comp_id, comp_name, drg))
-                for att in _safe_list_all(vnet.list_drg_attachments, compartment_id=comp_id):
-                    net_details = getattr(att, "network_details", None)
-                    net_type = getattr(net_details, "type", "") if net_details else ""
-                    att_vcn = getattr(att, "vcn_id", None) or (
-                        getattr(net_details, "id", None) if net_details and net_type == "VCN" else ""
-                    )
-                    region_drg_attachments.setdefault(att.drg_id, []).append({
-                        "id": att.id,
-                        "display_name": att.display_name or att.id,
-                        "network_type": net_type or ("VCN" if att_vcn else "OTHER"),
-                        "vcn_id": att_vcn or "",
-                        "vcn_name": vcn_name_map.get(att_vcn, att_vcn) if att_vcn else "",
-                        "lifecycle_state": att.lifecycle_state,
-                    })
-            except oci.exceptions.ServiceError:
-                pass
-
-            # 6e. Local Peering Gateways (per VCN in this compartment)
-            for vcn in comp_vcns:
+            def _q_subnets():
                 try:
-                    for lpg in _safe_list_all(vnet.list_local_peering_gateways, compartment_id=comp_id, vcn_id=vcn.id):
-                        entity_name_map[lpg.id] = lpg.display_name or "Local Peering Gateway"
-                        gateways.append({
-                            "id": lpg.id,
-                            "display_name": lpg.display_name or lpg.id,
-                            "gateway_type": "Local Peering Gateway",
-                            "vcn_id": lpg.vcn_id,
-                            "vcn_name": vcn_name_map.get(lpg.vcn_id, lpg.vcn_id),
-                            "route_table_id": getattr(lpg, "route_table_id", None) or "",
-                            "is_enabled": None,
-                            "block_traffic": None,
-                            "nat_ip": "",
-                            "services": [],
-                            "peering_status": getattr(lpg, "peering_status", "") or "",
-                            "peer_advertised_cidr": getattr(lpg, "peer_advertised_cidr", "") or "",
-                            "attachments": [],
-                            "lifecycle_state": lpg.lifecycle_state,
-                            "compartment_id": comp_id,
-                            "compartment_name": comp_name,
-                            "region": region,
-                            "tenancy_id": t_id,
-                            "tenancy_name": t_name,
+                    for sub in _safe_list_all(c_vnet.list_subnets, compartment_id=comp_id):
+                        out["subnet_names"][sub.id] = sub.display_name or sub.id
+                        out["subnets"].append((comp_id, comp_name, sub))
+                except oci.exceptions.ServiceError:
+                    pass
+
+            def _q_rts():
+                try:
+                    for rt in _safe_list_all(c_vnet.list_route_tables, compartment_id=comp_id):
+                        out["rt_names"][rt.id] = rt.display_name or rt.id
+                        out["rts"].append((comp_id, comp_name, rt))
+                except oci.exceptions.ServiceError:
+                    pass
+
+            def _q_sls():
+                try:
+                    for sl in _safe_list_all(c_vnet.list_security_lists, compartment_id=comp_id):
+                        out["sl_names"][sl.id] = sl.display_name or sl.id
+                        out["sls"].append((comp_id, comp_name, sl))
+                except oci.exceptions.ServiceError:
+                    pass
+
+            def _q_nsgs():
+                try:
+                    for nsg in _safe_list_all(c_vnet.list_network_security_groups, compartment_id=comp_id):
+                        out["nsgs"].append((comp_id, comp_name, nsg))
+                except oci.exceptions.ServiceError:
+                    pass
+
+            def _q_igws():
+                try:
+                    for igw in _safe_list_all(c_vnet.list_internet_gateways, compartment_id=comp_id):
+                        out["entity_names"][igw.id] = igw.display_name or "Internet Gateway"
+                        out["gws"].append({
+                            "id": igw.id, "display_name": igw.display_name or igw.id,
+                            "gateway_type": "Internet Gateway", "vcn_id": igw.vcn_id,
+                            "vcn_name": out["vcn_names"].get(igw.vcn_id, igw.vcn_id),
+                            "route_table_id": getattr(igw, "route_table_id", None) or "",
+                            "is_enabled": getattr(igw, "is_enabled", None), "block_traffic": None,
+                            "nat_ip": "", "services": [], "peering_status": "", "peer_advertised_cidr": "",
+                            "attachments": [], "lifecycle_state": igw.lifecycle_state,
+                            "compartment_id": comp_id, "compartment_name": comp_name,
+                            "region": region, "tenancy_id": t_id, "tenancy_name": t_name,
                         })
                 except oci.exceptions.ServiceError:
                     pass
+
+            def _q_nats():
+                try:
+                    for nat in _safe_list_all(c_vnet.list_nat_gateways, compartment_id=comp_id):
+                        out["entity_names"][nat.id] = nat.display_name or "NAT Gateway"
+                        out["gws"].append({
+                            "id": nat.id, "display_name": nat.display_name or nat.id,
+                            "gateway_type": "NAT Gateway", "vcn_id": nat.vcn_id,
+                            "vcn_name": out["vcn_names"].get(nat.vcn_id, nat.vcn_id),
+                            "route_table_id": getattr(nat, "route_table_id", None) or "",
+                            "is_enabled": not bool(getattr(nat, "block_traffic", False)),
+                            "block_traffic": getattr(nat, "block_traffic", False),
+                            "nat_ip": getattr(nat, "nat_ip", "") or "", "services": [],
+                            "peering_status": "", "peer_advertised_cidr": "", "attachments": [],
+                            "lifecycle_state": nat.lifecycle_state,
+                            "compartment_id": comp_id, "compartment_name": comp_name,
+                            "region": region, "tenancy_id": t_id, "tenancy_name": t_name,
+                        })
+                except oci.exceptions.ServiceError:
+                    pass
+
+            def _q_sgws():
+                try:
+                    for sgw in _safe_list_all(c_vnet.list_service_gateways, compartment_id=comp_id):
+                        out["entity_names"][sgw.id] = sgw.display_name or "Service Gateway"
+                        svc_names = [getattr(s, "service_name", "") or getattr(s, "service_id", "") for s in (getattr(sgw, "services", None) or [])]
+                        out["gws"].append({
+                            "id": sgw.id, "display_name": sgw.display_name or sgw.id,
+                            "gateway_type": "Service Gateway", "vcn_id": sgw.vcn_id,
+                            "vcn_name": out["vcn_names"].get(sgw.vcn_id, sgw.vcn_id),
+                            "route_table_id": getattr(sgw, "route_table_id", None) or "",
+                            "is_enabled": not bool(getattr(sgw, "block_traffic", False)),
+                            "block_traffic": getattr(sgw, "block_traffic", False),
+                            "nat_ip": "", "services": svc_names, "peering_status": "", "peer_advertised_cidr": "",
+                            "attachments": [], "lifecycle_state": sgw.lifecycle_state,
+                            "compartment_id": comp_id, "compartment_name": comp_name,
+                            "region": region, "tenancy_id": t_id, "tenancy_name": t_name,
+                        })
+                except oci.exceptions.ServiceError:
+                    pass
+
+            def _q_drgs():
+                try:
+                    for drg in _safe_list_all(c_vnet.list_drgs, compartment_id=comp_id):
+                        out["entity_names"][drg.id] = drg.display_name or "DRG"
+                        out["drgs"].append((comp_id, comp_name, drg))
+                    for att in _safe_list_all(c_vnet.list_drg_attachments, compartment_id=comp_id):
+                        net_details = getattr(att, "network_details", None)
+                        net_type = getattr(net_details, "type", "") if net_details else ""
+                        att_vcn = getattr(att, "vcn_id", None) or (getattr(net_details, "id", None) if net_details and net_type == "VCN" else "")
+                        out["drg_atts"].setdefault(att.drg_id, []).append({
+                            "id": att.id, "display_name": att.display_name or att.id,
+                            "network_type": net_type or ("VCN" if att_vcn else "OTHER"),
+                            "vcn_id": att_vcn or "", "vcn_name": out["vcn_names"].get(att_vcn, att_vcn) if att_vcn else "",
+                            "lifecycle_state": att.lifecycle_state,
+                        })
+                except oci.exceptions.ServiceError:
+                    pass
+
+            def _q_lpgs():
+                for vcn in comp_vcns:
+                    try:
+                        for lpg in _safe_list_all(c_vnet.list_local_peering_gateways, compartment_id=comp_id, vcn_id=vcn.id):
+                            out["entity_names"][lpg.id] = lpg.display_name or "Local Peering Gateway"
+                            out["gws"].append({
+                                "id": lpg.id, "display_name": lpg.display_name or lpg.id,
+                                "gateway_type": "Local Peering Gateway", "vcn_id": lpg.vcn_id,
+                                "vcn_name": out["vcn_names"].get(lpg.vcn_id, lpg.vcn_id),
+                                "route_table_id": getattr(lpg, "route_table_id", None) or "",
+                                "is_enabled": None, "block_traffic": None, "nat_ip": "", "services": [],
+                                "peering_status": getattr(lpg, "peering_status", "") or "",
+                                "peer_advertised_cidr": getattr(lpg, "peer_advertised_cidr", "") or "",
+                                "attachments": [], "lifecycle_state": lpg.lifecycle_state,
+                                "compartment_id": comp_id, "compartment_name": comp_name,
+                                "region": region, "tenancy_id": t_id, "tenancy_name": t_name,
+                            })
+                    except oci.exceptions.ServiceError:
+                        pass
+
+            _parallel_map([_q_subnets, _q_rts, _q_sls, _q_nsgs, _q_igws, _q_nats, _q_sgws, _q_drgs, _q_lpgs], lambda fn: fn(), max_workers=6)
+            return out
+
+        for res_c in _parallel_map(list(compartments.items()), _collect_net_comp, max_workers=6):
+            if not res_c:
+                continue
+            vcns.extend(res_c["vcns"])
+            vcn_name_map.update(res_c["vcn_names"])
+            subnet_name_map.update(res_c["subnet_names"])
+            region_subnets.extend(res_c["subnets"])
+            rt_name_map.update(res_c["rt_names"])
+            region_route_tables.extend(res_c["rts"])
+            sl_name_map.update(res_c["sl_names"])
+            region_sec_lists.extend(res_c["sls"])
+            region_nsgs.extend(res_c["nsgs"])
+            gateways.extend(res_c["gws"])
+            entity_name_map.update(res_c["entity_names"])
+            region_drgs.extend(res_c["drgs"])
+            for did, atts in res_c["drg_atts"].items():
+                region_drg_attachments.setdefault(did, []).extend(atts)
 
         # Finalize DRGs with resolved attachments and VCN names across all compartments
         for comp_id, comp_name, drg in region_drgs:
@@ -930,6 +936,120 @@ def sync_tenancy_networking(tenancy: dict) -> Dict[str, Any]:
             if v_item.get("region") == region and "dns_resolver" not in v_item:
                 v_item["dns_resolver"] = dns_resolver_by_vcn.get(v_item["id"])
 
+        # 8. Private Service Access (PSA) endpoints in this region
+        try:
+            psa_client = oci.psa.PrivateServiceAccessClient(reg_config)
+            psa_service_map: Dict[str, dict] = {}
+            try:
+                svc_resp = psa_client.list_psa_services()
+                svc_items = getattr(svc_resp.data, "items", svc_resp.data) or []
+                for svc in svc_items:
+                    sid = getattr(svc, "id", "") or ""
+                    if sid:
+                        psa_service_map[sid] = {
+                            "display_name": getattr(svc, "display_name", "") or sid,
+                            "description": getattr(svc, "description", "") or "",
+                            "fqdns": list(getattr(svc, "fqdns", None) or []),
+                            "is_v6_enabled": bool(getattr(svc, "is_v6_enabled", False)),
+                        }
+            except Exception:
+                pass
+
+            subnet_name_map = {s["id"]: s["display_name"] for s in subnets if s.get("region") == region}
+            nsg_obj_map = {n["id"]: n for n in nsgs if n.get("region") == region}
+
+            for comp_id, comp_name in compartments.items():
+                try:
+                    psa_resp = psa_client.list_private_service_accesses(compartment_id=comp_id)
+                    psa_items = getattr(psa_resp.data, "items", psa_resp.data) or []
+                except Exception:
+                    psa_items = []
+                for psa_sum in psa_items:
+                    psa_id = getattr(psa_sum, "id", "") or ""
+                    if not psa_id:
+                        continue
+                    psa = psa_sum
+                    try:
+                        psa = psa_client.get_private_service_access(private_service_access_id=psa_id).data
+                    except Exception:
+                        pass
+
+                    svc_id = getattr(psa, "service_id", "") or ""
+                    svc_info = psa_service_map.get(svc_id, {})
+                    vcn_id = getattr(psa, "vcn_id", "") or ""
+                    subnet_id = getattr(psa, "subnet_id", "") or ""
+                    vnic_id = getattr(psa, "vnic_id", "") or ""
+                    nsg_ids = list(getattr(psa, "nsg_ids", None) or [])
+
+                    vnic_info: Dict[str, Any] = {}
+                    if vnic_id:
+                        try:
+                            vnic_obj = vnet.get_vnic(vnic_id=vnic_id).data
+                            vnic_info = {
+                                "id": vnic_id,
+                                "display_name": getattr(vnic_obj, "display_name", "") or vnic_id,
+                                "private_ip": getattr(vnic_obj, "private_ip", "") or "",
+                                "mac_address": getattr(vnic_obj, "mac_address", "") or "",
+                                "hostname_label": getattr(vnic_obj, "hostname_label", "") or "",
+                                "skip_source_dest_check": bool(getattr(vnic_obj, "skip_source_dest_check", False)),
+                                "lifecycle_state": getattr(vnic_obj, "lifecycle_state", "") or "-",
+                            }
+                        except Exception:
+                            pass
+
+                    sec_attrs = getattr(psa, "security_attributes", None) or {}
+                    sec_attr_rows: List[dict] = []
+                    if isinstance(sec_attrs, dict):
+                        for ns_key, ns_vals in sec_attrs.items():
+                            if isinstance(ns_vals, dict):
+                                for attr_k, attr_v in ns_vals.items():
+                                    val_str = attr_v.get("value") if isinstance(attr_v, dict) else attr_v
+                                    sec_attr_rows.append({"namespace": ns_key, "attribute": attr_k, "value": str(val_str)})
+
+                    nsg_details = [
+                        {
+                            "id": nid,
+                            "display_name": (nsg_obj_map[nid]["display_name"] if nid in nsg_obj_map else nid),
+                            "rules": (nsg_obj_map[nid].get("rules", []) if nid in nsg_obj_map else []),
+                        }
+                        for nid in nsg_ids
+                    ]
+
+                    private_service_accesses.append({
+                        "id": psa_id,
+                        "display_name": getattr(psa, "display_name", "") or psa_id,
+                        "description": getattr(psa, "description", "") or "",
+                        "lifecycle_state": getattr(psa, "lifecycle_state", "") or "-",
+                        "service_id": svc_id,
+                        "service_name": svc_info.get("display_name") or svc_id or "-",
+                        "service_description": svc_info.get("description") or "",
+                        "service_fqdns": svc_info.get("fqdns") or [],
+                        "is_v6_enabled": svc_info.get("is_v6_enabled", False),
+                        "vcn_id": vcn_id,
+                        "vcn_name": vcn_name_map.get(vcn_id, vcn_id or "-"),
+                        "subnet_id": subnet_id,
+                        "subnet_name": subnet_name_map.get(subnet_id, subnet_id or "-"),
+                        "ipv4_ip": getattr(psa, "ipv4_ip", "") or vnic_info.get("private_ip") or "-",
+                        "fqdns": list(getattr(psa, "fqdns", None) or []),
+                        "vnic_id": vnic_id,
+                        "vnic": vnic_info,
+                        "nsg_ids": nsg_ids,
+                        "nsg_names": [n["display_name"] for n in nsg_details],
+                        "nsgs": nsg_details,
+                        "security_attributes": sec_attr_rows,
+                        "time_created": _serialize_dt(getattr(psa, "time_created", None)),
+                        "time_updated": _serialize_dt(getattr(psa, "time_updated", None)),
+                        "freeform_tags": getattr(psa, "freeform_tags", None) or {},
+                        "defined_tags": getattr(psa, "defined_tags", None) or {},
+                        "compartment_id": comp_id,
+                        "compartment_name": comp_name,
+                        "region": region,
+                        "tenancy_id": t_id,
+                        "tenancy_name": t_name,
+                    })
+        except Exception:
+            pass
+
     return {
         "regions": regions,
         "compartments_count": len(compartments),
@@ -939,11 +1059,86 @@ def sync_tenancy_networking(tenancy: dict) -> Dict[str, Any]:
         "security_lists": security_lists,
         "nsgs": nsgs,
         "gateways": gateways,
+        "private_service_accesses": private_service_accesses,
     }
 
 
 def _serialize_dt(val: Any) -> str:
     return str(val) if val else ""
+
+
+def _cert_status_and_days(not_after_dt: Optional[datetime]) -> Tuple[Optional[int], str]:
+    if not not_after_dt:
+        return None, "Unknown"
+    if not_after_dt.tzinfo is None:
+        not_after_dt = not_after_dt.replace(tzinfo=timezone.utc)
+    days_left = int((not_after_dt - datetime.now(timezone.utc)).total_seconds() // 86400)
+    if days_left < 0:
+        return days_left, "Expired"
+    if days_left <= 30:
+        return days_left, "Expiring Soon"
+    return days_left, "Valid"
+
+
+def _parse_pem_cert_dates(pem_text: str) -> Dict[str, Any]:
+    """Parse X.509 PEM public certificate to extract Valid From, Expires At, Days Remaining, Subject."""
+    raw = (pem_text or "").strip()
+    if not raw or "BEGIN CERTIFICATE" not in raw:
+        return {}
+    try:
+        from cryptography import x509
+        cert = x509.load_pem_x509_certificate(raw.encode("utf-8"))
+        nb = getattr(cert, "not_valid_before_utc", None) or cert.not_valid_before.replace(tzinfo=timezone.utc)
+        na = getattr(cert, "not_valid_after_utc", None) or cert.not_valid_after.replace(tzinfo=timezone.utc)
+        days_left, status = _cert_status_and_days(na)
+        subj = cert.subject.rfc4514_string() if cert.subject else ""
+        iss = cert.issuer.rfc4514_string() if cert.issuer else ""
+        return {
+            "valid_from": nb.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "valid_to": na.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "days_remaining": days_left,
+            "status": status,
+            "subject": subj,
+            "issuer": iss,
+        }
+    except Exception:
+        return {}
+
+
+def _fetch_oci_cert_details(cert_mgmt_client: Any, cert_id: str, cache: Dict[str, dict]) -> Dict[str, Any]:
+    """Fetch OCI Certificates service certificate metadata & validity dates."""
+    cid = str(cert_id or "").strip()
+    if not cid:
+        return {}
+    if cid in cache:
+        return cache[cid]
+    out: Dict[str, Any] = {"certificate_id": cid, "name": cid, "valid_from": "", "valid_to": "", "days_remaining": None, "status": "Unknown", "subject": ""}
+    if cert_mgmt_client is None:
+        cache[cid] = out
+        return out
+    try:
+        c_obj = cert_mgmt_client.get_certificate(certificate_id=cid).data
+        out["name"] = getattr(c_obj, "name", "") or cid
+        out["subject"] = str(getattr(getattr(c_obj, "subject", None), "common_name", "") or "")
+        cv = getattr(c_obj, "current_version", None)
+        val = getattr(cv, "validity", None) if cv else None
+        nb = getattr(val, "time_of_validity_not_before", None) if val else None
+        na = getattr(val, "time_of_validity_not_after", None) if val else None
+        if nb:
+            if nb.tzinfo is None:
+                nb = nb.replace(tzinfo=timezone.utc)
+            out["valid_from"] = nb.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if na:
+            if na.tzinfo is None:
+                na = na.replace(tzinfo=timezone.utc)
+            out["valid_to"] = na.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            days_left, status = _cert_status_and_days(na)
+            out["days_remaining"] = days_left
+            out["status"] = status
+    except Exception:
+        pass
+    cache[cid] = out
+    return out
 
 
 def _resolve_image_info(compute_client: oci.core.ComputeClient, image_cache: Dict[str, dict], image_id: Optional[str]) -> dict:
@@ -1040,34 +1235,54 @@ def sync_tenancy_compute(tenancy: dict) -> Dict[str, Any]:
 
         # Pre-resolve VCN, Route Table, Security List, Subnet & NSG names in this region
         raw_subnets_region: List[Any] = []
-        for comp_id in compartments:
-            try:
-                for vcn in _safe_list_all(vnet.list_vcns, compartment_id=comp_id):
-                    vcn_name_map[vcn.id] = vcn.display_name or "VCN"
-            except oci.exceptions.ServiceError:
-                pass
-            try:
-                for rt in _safe_list_all(vnet.list_route_tables, compartment_id=comp_id):
-                    rt_name_map[rt.id] = rt.display_name or "Route Table"
-            except oci.exceptions.ServiceError:
-                pass
-            try:
-                for sl in _safe_list_all(vnet.list_security_lists, compartment_id=comp_id):
-                    sl_name_map[sl.id] = sl.display_name or "Security List"
-            except oci.exceptions.ServiceError:
-                pass
-            try:
-                for sub in _safe_list_all(vnet.list_subnets, compartment_id=comp_id):
-                    subnet_name_map[sub.id] = sub.display_name or "Subnet"
-                    subnet_vcn_map[sub.id] = sub.vcn_id
-                    raw_subnets_region.append(sub)
-            except oci.exceptions.ServiceError:
-                pass
-            try:
-                for nsg in _safe_list_all(vnet.list_network_security_groups, compartment_id=comp_id):
-                    nsg_name_map[nsg.id] = nsg.display_name or "NSG"
-            except oci.exceptions.ServiceError:
-                pass
+        def _pre_comp_names(comp_id: str) -> dict:
+            c_vnet = oci.core.VirtualNetworkClient(reg_config)
+            res = {"vcn": {}, "rt": {}, "sl": {}, "sub": {}, "sub_vcn": {}, "raw_subs": [], "nsg": {}}
+            def _q1():
+                try:
+                    for vcn in _safe_list_all(c_vnet.list_vcns, compartment_id=comp_id):
+                        res["vcn"][vcn.id] = vcn.display_name or "VCN"
+                except oci.exceptions.ServiceError:
+                    pass
+            def _q2():
+                try:
+                    for rt in _safe_list_all(c_vnet.list_route_tables, compartment_id=comp_id):
+                        res["rt"][rt.id] = rt.display_name or "Route Table"
+                except oci.exceptions.ServiceError:
+                    pass
+            def _q3():
+                try:
+                    for sl in _safe_list_all(c_vnet.list_security_lists, compartment_id=comp_id):
+                        res["sl"][sl.id] = sl.display_name or "Security List"
+                except oci.exceptions.ServiceError:
+                    pass
+            def _q4():
+                try:
+                    for sub in _safe_list_all(c_vnet.list_subnets, compartment_id=comp_id):
+                        res["sub"][sub.id] = sub.display_name or "Subnet"
+                        res["sub_vcn"][sub.id] = sub.vcn_id
+                        res["raw_subs"].append(sub)
+                except oci.exceptions.ServiceError:
+                    pass
+            def _q5():
+                try:
+                    for nsg in _safe_list_all(c_vnet.list_network_security_groups, compartment_id=comp_id):
+                        res["nsg"][nsg.id] = nsg.display_name or "NSG"
+                except oci.exceptions.ServiceError:
+                    pass
+            _parallel_map([_q1, _q2, _q3, _q4, _q5], lambda f: f(), max_workers=5)
+            return res
+
+        for res_n in _parallel_map(list(compartments.keys()), _pre_comp_names, max_workers=6):
+            if not res_n:
+                continue
+            vcn_name_map.update(res_n["vcn"])
+            rt_name_map.update(res_n["rt"])
+            sl_name_map.update(res_n["sl"])
+            subnet_name_map.update(res_n["sub"])
+            subnet_vcn_map.update(res_n["sub_vcn"])
+            raw_subnets_region.extend(res_n["raw_subs"])
+            nsg_name_map.update(res_n["nsg"])
 
         for sub in raw_subnets_region:
             rt_id = getattr(sub, "route_table_id", "") or ""
@@ -2778,6 +2993,8 @@ def sync_tenancy_load_balancers(tenancy: dict) -> Dict[str, Any]:
         reg_config = build_oci_config(tenancy, region_override=region)
         lb_client = oci.load_balancer.LoadBalancerClient(reg_config)
         nlb_client = oci.network_load_balancer.NetworkLoadBalancerClient(reg_config)
+        cert_mgmt_client = oci.certificates_management.CertificatesManagementClient(reg_config) if hasattr(oci, "certificates_management") else None
+        cert_cache: Dict[str, dict] = {}
         vnet = oci.core.VirtualNetworkClient(reg_config)
         compute = oci.core.ComputeClient(reg_config)
         waf_client = oci.waf.WafClient(reg_config)
@@ -2903,10 +3120,46 @@ def sync_tenancy_load_balancers(tenancy: dict) -> Dict[str, Any]:
                     min_bw = getattr(sd, "minimum_bandwidth_in_mbps", None) if sd else None
                     max_bw = getattr(sd, "maximum_bandwidth_in_mbps", None) if sd else None
 
+                    certs_by_name: Dict[str, dict] = {}
+                    certs_list: List[dict] = []
+                    for k, c in (getattr(lb, "certificates", None) or {}).items():
+                        cname = getattr(c, "certificate_name", None) or k
+                        parsed = _parse_pem_cert_dates(getattr(c, "public_certificate", "") or "")
+                        c_entry = {
+                            "name": cname,
+                            "certificate_id": "",
+                            "source": "LB Managed Certificate",
+                            "valid_from": parsed.get("valid_from", ""),
+                            "valid_to": parsed.get("valid_to", ""),
+                            "days_remaining": parsed.get("days_remaining"),
+                            "status": parsed.get("status", "Unknown"),
+                            "subject": parsed.get("subject", ""),
+                        }
+                        certs_by_name[cname] = c_entry
+                        certs_list.append(c_entry)
+
+                    def _resolve_ssl_certs(ssl_obj: Any) -> List[dict]:
+                        if not ssl_obj:
+                            return []
+                        out_c: List[dict] = []
+                        cn = getattr(ssl_obj, "certificate_name", "") or ""
+                        if cn:
+                            out_c.append(certs_by_name.get(cn, {"name": cn, "source": "LB Certificate", "valid_from": "", "valid_to": "", "days_remaining": None, "status": "Unknown"}))
+                        for ocid_c in (getattr(ssl_obj, "certificate_ids", None) or []):
+                            cd = _fetch_oci_cert_details(cert_mgmt_client, ocid_c, cert_cache)
+                            if cd:
+                                cd_copy = dict(cd)
+                                cd_copy["source"] = "OCI Certificates"
+                                out_c.append(cd_copy)
+                                if not any(x.get("certificate_id") == ocid_c for x in certs_list):
+                                    certs_list.append(cd_copy)
+                        return out_c
+
                     listeners_list = []
                     for l_name, l_obj in (getattr(lb, "listeners", None) or {}).items():
                         ssl_cfg = getattr(l_obj, "ssl_configuration", None)
                         conn_cfg = getattr(l_obj, "connection_configuration", None)
+                        l_certs = _resolve_ssl_certs(ssl_cfg)
                         listeners_list.append({
                             "name": getattr(l_obj, "name", None) or l_name,
                             "protocol": getattr(l_obj, "protocol", "") or "-",
@@ -2916,7 +3169,8 @@ def sync_tenancy_load_balancers(tenancy: dict) -> Dict[str, Any]:
                             "path_route_set_name": getattr(l_obj, "path_route_set_name", "") or "",
                             "routing_policy_name": getattr(l_obj, "routing_policy_name", "") or "",
                             "rule_set_names": list(getattr(l_obj, "rule_set_names", None) or []),
-                            "ssl_certificate_name": getattr(ssl_cfg, "certificate_name", "") if ssl_cfg else "",
+                            "ssl_certificate_name": (getattr(ssl_cfg, "certificate_name", "") if ssl_cfg else "") or (l_certs[0]["name"] if l_certs else ""),
+                            "ssl_certificates": l_certs,
                             "ssl_cipher_suite": getattr(ssl_cfg, "cipher_suite_name", "") if ssl_cfg else "",
                             "idle_timeout": getattr(conn_cfg, "idle_timeout", None) if conn_cfg else None,
                         })
@@ -2954,11 +3208,14 @@ def sync_tenancy_load_balancers(tenancy: dict) -> Dict[str, Any]:
                                 "health_status": be_status,
                             })
 
+                        bs_ssl_cfg = getattr(bs_obj, "ssl_configuration", None)
+                        bs_certs = _resolve_ssl_certs(bs_ssl_cfg)
                         backend_sets_list.append({
                             "name": getattr(bs_obj, "name", None) or bs_name,
                             "policy": getattr(bs_obj, "policy", "") or "-",
                             "health_status": bs_health,
-                            "ssl_enabled": bool(getattr(bs_obj, "ssl_configuration", None)),
+                            "ssl_enabled": bool(bs_ssl_cfg),
+                            "ssl_certificates": bs_certs,
                             "session_persistence": bool(
                                 getattr(bs_obj, "session_persistence_configuration", None)
                                 or getattr(bs_obj, "lb_cookie_session_persistence_configuration", None)
@@ -2974,11 +3231,6 @@ def sync_tenancy_load_balancers(tenancy: dict) -> Dict[str, Any]:
                             },
                             "backends": backends,
                         })
-
-                    certs_list = [
-                        {"name": getattr(c, "certificate_name", None) or k}
-                        for k, c in (getattr(lb, "certificates", None) or {}).items()
-                    ]
                     hostnames_list = [
                         {"name": getattr(h, "name", None) or k, "hostname": getattr(h, "hostname", "")}
                         for k, h in (getattr(lb, "hostnames", None) or {}).items()
@@ -3729,6 +3981,8 @@ def sync_tenancy_connectivity(tenancy: dict) -> Dict[str, Any]:
             dep_client = oci.apigateway.DeploymentClient(reg_config)
             vnet_apigw = oci.core.VirtualNetworkClient(reg_config)
             mon_apigw = oci.monitoring.MonitoringClient(reg_config)
+            cert_apigw = oci.certificates_management.CertificatesManagementClient(reg_config) if hasattr(oci, "certificates_management") else None
+            apigw_cert_cache: Dict[str, dict] = {}
         except Exception:
             continue
 
@@ -3807,6 +4061,8 @@ def sync_tenancy_connectivity(tenancy: dict) -> Dict[str, Any]:
                     except Exception:
                         pass
 
+                gw_cert_id = getattr(gw, "certificate_id", "") or ""
+                gw_cert_info = _fetch_oci_cert_details(cert_apigw, gw_cert_id, apigw_cert_cache) if gw_cert_id else {}
                 gw_obj = {
                     "id": gw.id,
                     "display_name": getattr(gw, "display_name", "") or "-",
@@ -3816,7 +4072,8 @@ def sync_tenancy_connectivity(tenancy: dict) -> Dict[str, Any]:
                     "subnet_id": sub_id,
                     "subnet_name": sub_name_map.get(sub_id, sub_id or "-"),
                     "nsg_names": [nsg_name_map.get(nid, nid) for nid in nsg_ids],
-                    "certificate_id": getattr(gw, "certificate_id", "") or "",
+                    "certificate_id": gw_cert_id,
+                    "certificate_info": gw_cert_info,
                     "ca_bundles": ca_list,
                     "deployments": deps_by_gw.get(gw.id, []),
                     "deployments_count": len(deps_by_gw.get(gw.id, [])),

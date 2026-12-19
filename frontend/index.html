@@ -3638,6 +3638,39 @@
     }
     body.auth-pending { background: #070b14; overflow: hidden; }
     body.auth-pending .sidebar, body.auth-pending .main-container { display: none !important; }
+    .oci-mon-dot-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      padding: 0;
+      margin: 0 2px;
+      border: 1px solid transparent;
+      border-radius: 999px;
+      background: transparent;
+      cursor: pointer;
+      vertical-align: middle;
+      flex-shrink: 0;
+      transition: transform 0.12s ease, background 0.15s ease;
+    }
+    .oci-mon-dot-btn:hover { transform: scale(1.18); background: rgba(148, 163, 184, 0.14); }
+    .oci-mon-dot-btn .oci-mon-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      display: inline-block;
+      transition: background 0.15s ease, box-shadow 0.15s ease;
+    }
+    .oci-mon-dot-btn.on .oci-mon-dot {
+      background: #16a34a;
+      box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.22);
+    }
+    .oci-mon-dot-btn.off .oci-mon-dot {
+      background: #94a3b8;
+      box-shadow: 0 0 0 2px rgba(148, 163, 184, 0.2);
+      opacity: 0.65;
+    }
   </style>
 </head>
 <body class="auth-pending">
@@ -3713,10 +3746,6 @@
       <button class="nav-item" data-page="SNMP">
         <span class="nav-icon-badge nav-ico-snmp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><circle cx="7" cy="6.5" r="1"/><circle cx="7" cy="17.5" r="1"/><line x1="11" y1="6.5" x2="18" y2="6.5"/><line x1="11" y1="17.5" x2="18" y2="17.5"/></svg></span>
         SNMP Monitor
-      </button>
-      <button class="nav-item" data-page="Logging">
-        <span class="nav-icon-badge nav-ico-log"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></span>
-        Logging
       </button>
       <button class="nav-item" data-page="Reports">
         <span class="nav-icon-badge nav-ico-snmp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 3v18h18"/><rect x="7" y="10" width="3" height="7"/><rect x="12" y="6" width="3" height="11"/><rect x="17" y="13" width="3" height="4"/></svg></span>
@@ -4129,7 +4158,7 @@
       { id: "security_rules", label: "Security Rules" },
       { id: "nsg", label: "NSG" },
       { id: "gateways", label: "Gateways" },
-      { id: "psc", label: "PSC" }
+      { id: "psc", label: "Private Service Access" }
     ];
 
     const INSTANCE_TABS = [
@@ -4288,14 +4317,15 @@
 
     let ociTenancies = [];
     let networkData = {
-      summary: { vcns: 0, subnets: 0, route_tables: 0, security_lists: 0, security_rules: 0, nsgs: 0, nsg_rules: 0, gateways: 0 },
+      summary: { vcns: 0, subnets: 0, route_tables: 0, security_lists: 0, security_rules: 0, nsgs: 0, nsg_rules: 0, gateways: 0, private_service_accesses: 0 },
       sync_info: { last_sync_at: null, next_sync_at: null, sync_interval_minutes: 60, last_error: "", tenancy_results: [] },
       vcns: [],
       subnets: [],
       route_tables: [],
       security_lists: [],
       nsgs: [],
-      gateways: []
+      gateways: [],
+      private_service_accesses: []
     };
     let computeData = {
       summary: { instances: 0, maintenance_events: 0, dedicated_hosts: 0, instance_configs: 0, instance_pools: 0, autoscaling_configs: 0, capacity_reservations: 0, custom_images: 0, reserved_public_ips: 0 },
@@ -4899,8 +4929,8 @@
       if (isSyncing) return;
       isSyncing = true;
       apiError = "";
-      renderPage(false);
       try {
+        renderPage(false);
         const res = await fetch(`${API_BASE}/network/sync${_ociSyncQs(selectedTenancyFilter, selectedRegionFilter)}`, { method: "POST" });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
@@ -4912,7 +4942,7 @@
         apiError = err.message || "Failed to sync Oracle Cloud networking.";
       } finally {
         isSyncing = false;
-        renderPage(false);
+        try { renderPage(false); } catch (_) {}
       }
     }
 
@@ -4920,8 +4950,8 @@
       if (isInstSyncing) return;
       isInstSyncing = true;
       apiError = "";
-      renderPage(false);
       try {
+        renderPage(false);
         const res = await fetch(`${API_BASE}/instances/sync${_ociSyncQs(instTenancyFilter, instRegionFilter)}`, { method: "POST" });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
@@ -4933,7 +4963,7 @@
         apiError = err.message || "Failed to sync Oracle Cloud instances.";
       } finally {
         isInstSyncing = false;
-        renderPage(false);
+        try { renderPage(false); } catch (_) {}
       }
     }
 
@@ -4941,8 +4971,8 @@
       if (isStorageSyncing) return;
       isStorageSyncing = true;
       apiError = "";
-      renderPage(false);
       try {
+        renderPage(false);
         const res = await fetch(`${API_BASE}/storage/sync${_ociSyncQs(stTenancyFilter, stRegionFilter)}`, { method: "POST" });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
@@ -4954,7 +4984,7 @@
         apiError = err.message || "Failed to sync Oracle Cloud storage.";
       } finally {
         isStorageSyncing = false;
-        renderPage(false);
+        try { renderPage(false); } catch (_) {}
       }
     }
 
@@ -4962,8 +4992,8 @@
       if (isLbSyncing) return;
       isLbSyncing = true;
       apiError = "";
-      renderPage(false);
       try {
+        renderPage(false);
         const res = await fetch(`${API_BASE}/load-balancers/sync${_ociSyncQs(lbTenancyFilter, lbRegionFilter)}`, { method: "POST" });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
@@ -4975,7 +5005,7 @@
         apiError = err.message || "Failed to sync Oracle Cloud load balancers.";
       } finally {
         isLbSyncing = false;
-        renderPage(false);
+        try { renderPage(false); } catch (_) {}
       }
     }
 
@@ -4983,8 +5013,8 @@
       if (isCcSyncing) return;
       isCcSyncing = true;
       apiError = "";
-      renderPage(false);
       try {
+        renderPage(false);
         const res = await fetch(`${API_BASE}/connectivity/sync${_ociSyncQs(ccTenancyFilter, ccRegionFilter)}`, { method: "POST" });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
@@ -4996,7 +5026,7 @@
         apiError = err.message || "Failed to sync Oracle Cloud customer connectivity.";
       } finally {
         isCcSyncing = false;
-        renderPage(false);
+        try { renderPage(false); } catch (_) {}
       }
     }
 
@@ -5004,8 +5034,8 @@
       if (isSecSyncing) return;
       isSecSyncing = true;
       apiError = "";
-      renderPage(false);
       try {
+        renderPage(false);
         const res = await fetch(`${API_BASE}/security/sync${_ociSyncQs(secTenancyFilter, secRegionFilter)}`, { method: "POST" });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
@@ -5017,7 +5047,7 @@
         apiError = err.message || "Failed to sync Oracle Cloud security.";
       } finally {
         isSecSyncing = false;
-        renderPage(false);
+        try { renderPage(false); } catch (_) {}
       }
     }
 
@@ -5488,6 +5518,273 @@
       renderInstancesBodyOnly(false);
     }
 
+    const OCI_MON_WIN_OPTIONS = [
+      { h: 1, lbl: "1h" },
+      { h: 6, lbl: "6h" },
+      { h: 24, lbl: "24h" },
+      { h: 168, lbl: "7d" },
+      { h: 360, lbl: "15d" },
+      { h: 720, lbl: "30d" }
+    ];
+    let ociMonHoursByKey = {};
+    let ociMonDataByKey = {};
+    let ociMonLoading = {};
+
+    const OCI_MON_SPECS = {
+      instances: [
+        { key: "cpu_percent", title: "CPU Utilization", unit: "%", color: "#0ea5e9" },
+        { key: "memory_percent", title: "Memory Utilization", unit: "%", color: "#8b5cf6" },
+        { key: "load_average", title: "Load Average (1m)", unit: "", color: "#14b8a6" },
+        { key: "net_bytes_in", title: "Network Bytes In", unit: " B/s", color: "#6366f1" },
+        { key: "net_bytes_out", title: "Network Bytes Out", unit: " B/s", color: "#0284c7" },
+        { key: "disk_bytes_read", title: "Disk Bytes Read", unit: " B/s", color: "#16a34a" },
+        { key: "disk_bytes_written", title: "Disk Bytes Written", unit: " B/s", color: "#d97706" },
+        { key: "disk_iops_read", title: "Disk Read IOPS", unit: " IOPS", color: "#ec4899" },
+        { key: "disk_iops_written", title: "Disk Write IOPS", unit: " IOPS", color: "#dc2626" }
+      ],
+      alb: [
+        { key: "http_requests", title: "HTTP Requests", unit: "", color: "#0ea5e9" },
+        { key: "http_responses", title: "HTTP Responses", unit: "", color: "#16a34a" },
+        { key: "active_connections", title: "Active Connections", unit: "", color: "#8b5cf6" },
+        { key: "bytes_received", title: "Bytes Received", unit: " B", color: "#14b8a6" },
+        { key: "bytes_sent", title: "Bytes Sent", unit: " B", color: "#6366f1" },
+        { key: "unhealthy_backends", title: "Unhealthy Backends", unit: "", color: "#dc2626" },
+        { key: "peak_bandwidth", title: "Peak Bandwidth", unit: " bps", color: "#d97706" },
+        { key: "http_4xx", title: "HTTP 4xx Responses", unit: "", color: "#f59e0b" },
+        { key: "http_5xx", title: "HTTP 5xx Responses", unit: "", color: "#be123c" }
+      ],
+      nlb: [
+        { key: "processed_bytes", title: "Processed Bytes", unit: " B", color: "#0ea5e9" },
+        { key: "processed_packets", title: "Processed Packets", unit: "", color: "#16a34a" },
+        { key: "active_connections", title: "Active Connections", unit: "", color: "#8b5cf6" },
+        { key: "new_connections", title: "New Connections", unit: "", color: "#14b8a6" },
+        { key: "ingress_dropped_sl", title: "Ingress Dropped (SL)", unit: "", color: "#dc2626" },
+        { key: "egress_dropped_sl", title: "Egress Dropped (SL)", unit: "", color: "#d97706" }
+      ],
+      ipsec: [
+        { key: "tunnel_state", title: "Tunnel State (1=UP, 0=DOWN)", unit: "", color: "#16a34a" },
+        { key: "bytes_received", title: "Bytes Received", unit: " B", color: "#0ea5e9" },
+        { key: "bytes_sent", title: "Bytes Sent", unit: " B", color: "#8b5cf6" },
+        { key: "packets_received", title: "Packets Received", unit: "", color: "#14b8a6" },
+        { key: "packets_sent", title: "Packets Sent", unit: "", color: "#6366f1" },
+        { key: "packets_error", title: "Packet Errors", unit: "", color: "#f59e0b" },
+        { key: "packets_discarded", title: "Packets Discarded", unit: "", color: "#dc2626" }
+      ],
+      ipsec_tunnel: [
+        { key: "tunnel_state", title: "Tunnel State (1=UP, 0=DOWN)", unit: "", color: "#16a34a" },
+        { key: "bytes_received", title: "Bytes Received", unit: " B", color: "#0ea5e9" },
+        { key: "bytes_sent", title: "Bytes Sent", unit: " B", color: "#8b5cf6" },
+        { key: "packets_received", title: "Packets Received", unit: "", color: "#14b8a6" },
+        { key: "packets_sent", title: "Packets Sent", unit: "", color: "#6366f1" },
+        { key: "packets_error", title: "Packet Errors", unit: "", color: "#f59e0b" },
+        { key: "packets_discarded", title: "Packets Discarded", unit: "", color: "#dc2626" }
+      ],
+      fastconnect: [
+        { key: "bytes_in", title: "FastConnect Bytes In", unit: " B", color: "#0ea5e9" },
+        { key: "bytes_out", title: "FastConnect Bytes Out", unit: " B", color: "#8b5cf6" },
+        { key: "packets_in", title: "FastConnect Packets In", unit: "", color: "#14b8a6" },
+        { key: "packets_out", title: "FastConnect Packets Out", unit: "", color: "#6366f1" },
+        { key: "connection_state", title: "Connection State", unit: "", color: "#16a34a" },
+        { key: "drop_packets", title: "Dropped Packets", unit: "", color: "#dc2626" }
+      ]
+    };
+
+    function _ociMonSafeId(domain, resId) {
+      return `${domain}_${String(resId || "").replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+    }
+
+    function _ociToSparkSeries(pts) {
+      return (pts || []).map(p => {
+        const rawTs = p && p.ts ? String(p.ts) : "";
+        const dt = rawTs ? new Date(rawTs) : null;
+        const unixSec = dt && !Number.isNaN(dt.getTime()) ? Math.floor(dt.getTime() / 1000) : 0;
+        const fullStr = rawTs ? formatUtc(rawTs) : "";
+        const shortStr = dt && !Number.isNaN(dt.getTime())
+          ? dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+          : "";
+        return {
+          timestamp: unixSec,
+          value: p.val !== null && p.val !== undefined ? Number(p.val) : null,
+          time_iso: fullStr,
+          time_short: shortStr
+        };
+      });
+    }
+
+    function _ociRenderChartsGridHtml(domain, rawSeries, selHrs) {
+      const specs = OCI_MON_SPECS[domain] || [];
+      const cutoffSec = Math.floor(Date.now() / 1000) - Math.round(selHrs * 3600);
+      const winLabel = OCI_MON_WIN_OPTIONS.find(r => r.h === selHrs)?.lbl || `${selHrs}h`;
+      return `
+        <div style="display:grid;grid-template-columns:repeat(3, minmax(0, 1fr));gap:12px;">
+          ${specs.map(sp => {
+            const pts = _ociToSparkSeries(rawSeries[sp.key]).filter(p => !p.timestamp || p.timestamp >= cutoffSec);
+            const valid = pts.filter(p => p.value !== null && p.value !== undefined);
+            const curVal = valid.length ? valid[valid.length - 1].value : null;
+            return renderFwSparkChartSvg(sp.title, `Local DB (${winLabel} Saved)`, pts, [], curVal, sp.unit, sp.color, { inlineSub: true });
+          }).join("")}
+        </div>`;
+    }
+
+    function setOciMonHours(domain, resId, hrs) {
+      const key = `${domain}::${resId}`;
+      ociMonHoursByKey[key] = hrs;
+      const sId = _ociMonSafeId(domain, resId);
+      const winBar = document.getElementById(`ociMonWinBar_${sId}`);
+      if (winBar) {
+        winBar.querySelectorAll(".snmp-win-btn").forEach(btn => {
+          btn.classList.toggle("active", Number(btn.getAttribute("data-hrs")) === hrs);
+        });
+      }
+      const chartsEl = document.getElementById(`ociMonCharts_${sId}`);
+      const cached = ociMonDataByKey[key];
+      if (chartsEl && cached && cached.series) {
+        chartsEl.innerHTML = _ociRenderChartsGridHtml(domain, cached.series, hrs);
+        return;
+      }
+      fetchOciMonHistory(domain, resId);
+    }
+
+    async function fetchOciMonHistory(domain, resId) {
+      const key = `${domain}::${resId}`;
+      if (ociMonLoading[key]) return;
+      ociMonLoading[key] = true;
+      try {
+        const res = await fetch(`${API_BASE}/oci/metrics?domain=${encodeURIComponent(domain)}&resource_id=${encodeURIComponent(resId)}&hours=720`);
+        if (res.ok) ociMonDataByKey[key] = await res.json();
+      } catch (_) {}
+      ociMonLoading[key] = false;
+      const sId = _ociMonSafeId(domain, resId);
+      const chartsEl = document.getElementById(`ociMonCharts_${sId}`);
+      const cached = ociMonDataByKey[key];
+      if (chartsEl && cached && cached.series) {
+        const selHrs = ociMonHoursByKey[key] || 6;
+        chartsEl.innerHTML = _ociRenderChartsGridHtml(domain, cached.series, selHrs);
+      }
+    }
+
+    function renderOciMetricsTabHtml(domain, resId, nsLabel) {
+      const key = `${domain}::${resId}`;
+      const selHrs = ociMonHoursByKey[key] || 6;
+      const sId = _ociMonSafeId(domain, resId);
+      const cached = ociMonDataByKey[key];
+      const winLabel = OCI_MON_WIN_OPTIONS.find(r => r.h === selHrs)?.lbl || `${selHrs}h`;
+      if (!cached && !ociMonLoading[key]) {
+        setTimeout(() => fetchOciMonHistory(domain, resId), 0);
+      }
+      const winBarHtml = `
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+          <span style="font-size:15.5px;color:var(--text-muted);">Metrics History Window (${escapeHtml(nsLabel)} · 30d Local DB Retention)</span>
+          <div class="snmp-win-bar" id="ociMonWinBar_${sId}">
+            ${OCI_MON_WIN_OPTIONS.map(r => `<button type="button" class="snmp-win-btn ${selHrs === r.h ? "active" : ""}" data-hrs="${r.h}" onclick="event.stopPropagation();setOciMonHours('${escapeAttr(domain)}','${escapeAttr(resId)}',${r.h})">${r.lbl}</button>`).join("")}
+          </div>
+        </div>`;
+      const chartsHtml = cached && cached.series
+        ? _ociRenderChartsGridHtml(domain, cached.series, selHrs)
+        : `<div class="empty-state" style="padding:18px;">Loading ${winLabel} metrics history...</div>`;
+      return `<div class="vcn-group-list" style="gap:10px;">${winBarHtml}<div id="ociMonCharts_${sId}">${chartsHtml}</div></div>`;
+    }
+
+    function renderOciCertPillHtml(c) {
+      if (!c || (!c.name && !c.certificate_id)) return "";
+      const st = String(c.status || "Unknown");
+      const cls = st === "Valid" ? "status-enabled" : (st === "Expiring Soon" ? "status-warning" : (st === "Expired" ? "status-error" : "pill-neutral"));
+      const daysTxt = c.days_remaining !== null && c.days_remaining !== undefined ? `${c.days_remaining}d left` : st;
+      const fromShort = c.valid_from ? new Date(c.valid_from).toLocaleDateString() : "-";
+      const toShort = c.valid_to ? new Date(c.valid_to).toLocaleDateString() : "-";
+      const hasDates = !!(c.valid_from || c.valid_to);
+      return `<span class="status-pill ${cls}" title="Valid: ${escapeAttr(fromShort)} → ${escapeAttr(toShort)}">Cert: ${escapeHtml(c.name || "Cert")}${hasDates ? ` · ${escapeHtml(fromShort)} → ${escapeHtml(toShort)} (${escapeHtml(daysTxt)})` : ""}</span>`;
+    }
+
+    function renderOciCertsTableHtml(certs) {
+      if (!certs || !certs.length) return "";
+      return `
+        <div class="table-wrap" style="margin-top:8px;">
+          <table>
+            <thead><tr><th>Applied Certificate</th><th>Source</th><th>Subject / CN</th><th>Valid From</th><th>Expires At</th><th>Remaining</th><th>Status</th></tr></thead>
+            <tbody>
+              ${certs.map(c => {
+                const st = String(c.status || "Unknown");
+                const cls = st === "Valid" ? "status-enabled" : (st === "Expiring Soon" ? "status-warning" : (st === "Expired" ? "status-error" : "pill-neutral"));
+                const daysTxt = c.days_remaining !== null && c.days_remaining !== undefined ? `${c.days_remaining} day(s)` : "-";
+                return `
+                  <tr>
+                    <td>${escapeHtml(c.name || "-")}</td>
+                    <td>${escapeHtml(c.source || "OCI Certificate")}</td>
+                    <td>${escapeHtml(c.subject || "-")}</td>
+                    <td>${c.valid_from ? escapeHtml(formatUtc(c.valid_from)) : "-"}</td>
+                    <td>${c.valid_to ? escapeHtml(formatUtc(c.valid_to)) : "-"}</td>
+                    <td>${escapeHtml(daysTxt)}</td>
+                    <td><span class="status-pill ${cls}">${escapeHtml(st)}</span></td>
+                  </tr>
+                `;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    window.ociDisabledResMap = window.ociDisabledResMap || {};
+    function isOciResMonitored(resId) {
+      if (!resId) return true;
+      return !(window.ociDisabledResMap && window.ociDisabledResMap[String(resId)]);
+    }
+    function _syncOciMonDotElements() {
+      document.querySelectorAll(".oci-mon-dot-btn[data-res-id]").forEach(btn => {
+        const rid = btn.getAttribute("data-res-id") || "";
+        const on = isOciResMonitored(rid);
+        btn.classList.toggle("on", on);
+        btn.classList.toggle("off", !on);
+        btn.title = on ? "Monitoring & Alerts: ON (click to disable)" : "Monitoring & Alerts: OFF (click to enable)";
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+    }
+    async function loadOciResourceMonitoring() {
+      try {
+        const r = await fetch("/api/oci/resource-monitoring");
+        if (!r.ok) return;
+        const d = await r.json();
+        if (d && d.disabled && typeof d.disabled === "object") {
+          window.ociDisabledResMap = d.disabled;
+          _syncOciMonDotElements();
+        }
+      } catch (e) {}
+    }
+    loadOciResourceMonitoring();
+    function ociMonDotHtml(resId, resName, resType) {
+      if (!resId) return "";
+      const rid = String(resId);
+      const on = isOciResMonitored(rid);
+      const cls = on ? "on" : "off";
+      const ttl = on ? "Monitoring & Alerts: ON (click to disable)" : "Monitoring & Alerts: OFF (click to enable)";
+      return `<span role="button" tabindex="0" class="oci-mon-dot-btn ${cls}" data-res-id="${escapeAttr(rid)}" title="${escapeAttr(ttl)}" aria-pressed="${on ? "true" : "false"}" onclick="toggleOciResMonDot(event, '${escapeAttr(rid)}', '${escapeAttr(resName || "")}', '${escapeAttr(resType || "")}')" onkeydown="if(event.key==='Enter'||event.key===' '){toggleOciResMonDot(event, '${escapeAttr(rid)}', '${escapeAttr(resName || "")}', '${escapeAttr(resType || "")}');}"><span class="oci-mon-dot"></span></span>`;
+    }
+    async function toggleOciResMonDot(ev, resId, resName, resType) {
+      if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+      if (!resId) return;
+      const rid = String(resId);
+      const nextEnabled = !isOciResMonitored(rid);
+      if (nextEnabled) {
+        delete window.ociDisabledResMap[rid];
+      } else {
+        window.ociDisabledResMap[rid] = { name: resName || "", resource_type: resType || "" };
+      }
+      _syncOciMonDotElements();
+      try {
+        const r = await fetch("/api/oci/resource-monitoring/toggle", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ resource_id: rid, enabled: nextEnabled, name: resName || "", resource_type: resType || "" })
+        });
+        if (r.ok) {
+          const d = await r.json();
+          if (d && d.disabled) window.ociDisabledResMap = d.disabled;
+        }
+      } catch (e) {}
+      _syncOciMonDotElements();
+    }
+
     function toggleSubCard(key) {
       if (expandedSubCards.has(key)) expandedSubCards.delete(key);
       else expandedSubCards.add(key);
@@ -5558,7 +5855,7 @@
       const subObj = dashOciSubnetFilter !== "ALL"
         ? (networkData.subnets || []).find(s => s.id === dashOciSubnetFilter)
         : null;
-      const matchTen = x => !dashOciTenancyFilter || dashOciTenancyFilter === "ALL" || x.tenancy_id === dashOciTenancyFilter || x.tenancy_name === dashOciTenancyFilter;
+      const matchTen = x => !dashOciTenancyFilter || dashOciTenancyFilter === "ALL" || (!x.tenancy_id && !x.tenancy_name) || x.tenancy_id === dashOciTenancyFilter || x.tenancy_name === dashOciTenancyFilter;
       const vcnsList = (networkData.vcns || []).filter(v => matchTen(v) && (dashOciVcnFilter === "ALL" || v.id === dashOciVcnFilter) && (!subObj || v.id === subObj.vcn_id));
       const vcnIds = new Set(vcnsList.map(v => v.id));
       const vcnNames = new Set(vcnsList.map(v => v.display_name));
@@ -5567,42 +5864,126 @@
       const secRulesList = (networkData.security_rules || []).filter(sr => matchTen(sr) && (dashOciVcnFilter === "ALL" || sr.vcn_id === dashOciVcnFilter));
       const nsgsList = (networkData.nsgs || []).filter(n => matchTen(n) && (dashOciVcnFilter === "ALL" || n.vcn_id === dashOciVcnFilter) && (!subObj || (n.attached_vnics || []).some(v => v.subnet_id === subObj.id || v.subnet_name === subObj.display_name)));
       const gwsList = (networkData.gateways || []).filter(g => matchTen(g) && (dashOciVcnFilter === "ALL" || !g.vcn_id || g.vcn_id === dashOciVcnFilter));
+      const psaList = (networkData.private_service_accesses || []).filter(p => matchTen(p) && (dashOciVcnFilter === "ALL" || p.vcn_id === dashOciVcnFilter) && (!subObj || p.subnet_id === subObj.id));
       const insts = (computeData.instances || []).filter(i => matchTen(i) && (dashOciVcnFilter === "ALL" || vcnNames.has(i.vcn_name)) && (!subObj || i.subnet_name === subObj.display_name));
-      const albList = (lbData.load_balancers || []).filter(l => matchTen(l) && (dashOciVcnFilter === "ALL" || (l.vcn_names || [l.vcn_name]).some(vn => vcnNames.has(vn))) && (!subObj || (l.subnet_names || [l.subnet_name]).includes(subObj.display_name)));
-      const nlbList = (lbData.network_load_balancers || []).filter(l => matchTen(l) && (dashOciVcnFilter === "ALL" || (l.vcn_names || [l.vcn_name]).some(vn => vcnNames.has(vn))) && (!subObj || (l.subnet_names || [l.subnet_name]).includes(subObj.display_name)));
+      const reservedIps = (computeData.reserved_public_ips || []).filter(matchTen);
+      const albList = (lbData.application_lbs || lbData.load_balancers || []).filter(l => matchTen(l) && (dashOciVcnFilter === "ALL" || (l.vcn_names || [l.vcn_name]).some(vn => vcnNames.has(vn))) && (!subObj || (l.subnet_names || [l.subnet_name]).includes(subObj.display_name)));
+      const nlbList = (lbData.network_lbs || lbData.network_load_balancers || []).filter(l => matchTen(l) && (dashOciVcnFilter === "ALL" || (l.vcn_names || [l.vcn_name]).some(vn => vcnNames.has(vn))) && (!subObj || (l.subnet_names || [l.subnet_name]).includes(subObj.display_name)));
       const ipsecs = (ccData.ipsec_connections || []).filter(matchTen);
       const vcs = (ccData.virtual_circuits || []).filter(matchTen);
+      const ccGroups = (ccData.cross_connect_groups || []).filter(matchTen);
+      const crossConnects = (ccData.cross_connects || []).filter(matchTen);
       const cpes = (ccData.cpes || []).filter(matchTen);
-      return { vcnsList, subnetsList, rtsList, secRulesList, nsgsList, gwsList, insts, albList, nlbList, ipsecs, vcs, cpes, vcnIds, vcnNames, subObj };
+      const drgs = (ccData.drgs || []).filter(matchTen);
+      const dbs = (typeof ociDbData !== "undefined" ? (ociDbData.databases || []) : []).filter(d => matchTen(d) && (dashOciVcnFilter === "ALL" || !d.vcn_id || d.vcn_id === dashOciVcnFilter) && (!subObj || !d.subnet_id || d.subnet_id === subObj.id));
+      const dbBackups = (typeof ociDbData !== "undefined" ? (ociDbData.backups || []) : []).filter(matchTen);
+      const osRaw = typeof oracleServicesData !== "undefined" ? oracleServicesData : {};
+      const okeClusters = (ccData.kubernetes_clusters || []).filter(matchTen);
+      const fnApps = (osRaw.functions_apps || []).filter(matchTen);
+      const contInsts = (osRaw.container_instances || []).filter(matchTen);
+      const ocirRepos = (osRaw.ocir_repos || []).filter(matchTen);
+      const artRepos = (osRaw.artifact_repos || []).filter(matchTen);
+      const streams = (osRaw.streams || []).filter(matchTen);
+      const streamPools = (osRaw.stream_pools || []).filter(matchTen);
+      const kafkaConfigs = (osRaw.kafka_connect_configs || []).filter(matchTen);
+      const connectors = (osRaw.connectors || []).filter(matchTen);
+      const queues = (osRaw.queues || []).filter(matchTen);
+      const secRaw = typeof securityData !== "undefined" ? securityData : {};
+      const nfws = (secRaw.network_firewalls || []).filter(matchTen);
+      const wafs = (secRaw.waf_firewalls || []).filter(matchTen);
+      const idDomains = (secRaw.identity_domains || []).filter(matchTen);
+      const netSources = (secRaw.network_sources || []).filter(matchTen);
+      const iamPolicies = (secRaw.iam_policies || []).filter(matchTen);
+      const compartments = (secRaw.compartments || []).filter(matchTen);
+      const stBlockVols = (storageData.block_volumes || []).filter(matchTen);
+      const stBootVols = (storageData.boot_volumes || []).filter(matchTen);
+      const stBootBkps = (storageData.boot_volume_backups || []).filter(matchTen);
+      const stBlockBkps = (storageData.block_volume_backups || []).filter(matchTen);
+      const stVolGroups = (storageData.volume_groups || []).filter(matchTen);
+      const stPolicies = (storageData.backup_policies || []).filter(matchTen);
+      const stFs = (storageData.file_systems || []).filter(matchTen);
+      const stMountTargets = (storageData.mount_targets || []).filter(matchTen);
+      const stBuckets = (storageData.buckets || []).filter(matchTen);
+      return {
+        vcnsList, subnetsList, rtsList, secRulesList, nsgsList, gwsList, psaList,
+        insts, reservedIps, albList, nlbList,
+        ipsecs, vcs, ccGroups, crossConnects, cpes, drgs,
+        dbs, dbBackups,
+        okeClusters, fnApps, contInsts, ocirRepos, artRepos, streams, streamPools, kafkaConfigs, connectors, queues,
+        nfws, wafs, idDomains, netSources, iamPolicies, compartments,
+        stBlockVols, stBootVols, stBootBkps, stBlockBkps, stVolGroups, stPolicies, stFs, stMountTargets, stBuckets,
+        vcnIds, vcnNames, subObj
+      };
     }
 
     function buildDashboardInventory() {
-      const { vcnsList, subnetsList, rtsList, secRulesList, nsgsList, gwsList, insts, albList, nlbList, ipsecs, vcs, cpes } = getDashOciScoped();
-      const netTotal = vcnsList.length + subnetsList.length + rtsList.length + secRulesList.length + nsgsList.length + gwsList.length;
+      const s = getDashOciScoped();
+      const {
+        vcnsList, subnetsList, rtsList, secRulesList, nsgsList, gwsList, psaList,
+        insts, reservedIps, albList, nlbList,
+        ipsecs, vcs, ccGroups, crossConnects, cpes, drgs,
+        dbs, dbBackups,
+        okeClusters, fnApps, contInsts, ocirRepos, artRepos, streams, streamPools, kafkaConfigs, connectors, queues,
+        nfws, wafs, idDomains, netSources, iamPolicies, compartments,
+        stBlockVols, stBootVols, stBootBkps, stBlockBkps, stVolGroups, stPolicies, stFs, stMountTargets, stBuckets
+      } = s;
+
+      const netTotal = vcnsList.length + subnetsList.length + rtsList.length + secRulesList.length + nsgsList.length + gwsList.length + psaList.length;
       const netParts = [
         vcnsList.length ? `${vcnsList.length} VCN` : "",
         subnetsList.length ? `${subnetsList.length} Sub` : "",
         rtsList.length ? `${rtsList.length} RT` : "",
         secRulesList.length ? `${secRulesList.length} Rule` : "",
         nsgsList.length ? `${nsgsList.length} NSG` : "",
-        gwsList.length ? `${gwsList.length} GW` : ""
+        gwsList.length ? `${gwsList.length} GW` : "",
+        psaList.length ? `${psaList.length} PSA` : ""
       ].filter(Boolean);
 
       const instRun = insts.filter(i => String(i.lifecycle_state || "").toUpperCase() === "RUNNING").length;
       const instStop = insts.filter(i => ["STOPPED", "TERMINATED", "FAULTY"].includes(String(i.lifecycle_state || "").toUpperCase())).length;
       const instWarn = Math.max(0, insts.length - instRun - instStop);
+      const compTotal = insts.length + reservedIps.length;
 
-      const stSum = storageData.summary || {};
       const stParts = [
-        (storageData.block_volumes || []).length ? `${storageData.block_volumes.length} Block Vol` : "",
-        (storageData.boot_volumes || []).length ? `${storageData.boot_volumes.length} Boot Vol` : "",
-        (storageData.boot_volume_backups || []).length ? `${storageData.boot_volume_backups.length} Boot Bkp` : "",
-        (storageData.block_volume_backups || []).length ? `${storageData.block_volume_backups.length} Block Bkp` : "",
-        (storageData.backup_policies || []).length ? `${storageData.backup_policies.length} Policy` : "",
-        (storageData.file_systems || []).length ? `${storageData.file_systems.length} FS` : "",
-        (storageData.buckets || []).length ? `${storageData.buckets.length} Bucket` : ""
+        stBlockVols.length ? `${stBlockVols.length} Block Vol` : "",
+        stBootVols.length ? `${stBootVols.length} Boot Vol` : "",
+        stBootBkps.length ? `${stBootBkps.length} Boot Bkp` : "",
+        stBlockBkps.length ? `${stBlockBkps.length} Block Bkp` : "",
+        stVolGroups.length ? `${stVolGroups.length} Vol Grp` : "",
+        stPolicies.length ? `${stPolicies.length} Policy` : "",
+        stFs.length ? `${stFs.length} FS` : "",
+        stMountTargets.length ? `${stMountTargets.length} Mount` : "",
+        stBuckets.length ? `${stBuckets.length} Bucket` : ""
       ].filter(Boolean);
-      const stTotal = (stSum.block_storage || 0) + (stSum.file_storage || 0) + (stSum.object_storage || 0);
+      const stTotal = stBlockVols.length + stBootVols.length + stBootBkps.length + stBlockBkps.length + stVolGroups.length + stPolicies.length + stFs.length + stMountTargets.length + stBuckets.length;
+
+      const dbAvail = dbs.filter(d => ["AVAILABLE", "ACTIVE", "RUNNING"].includes(String(d.lifecycle_state || "").toUpperCase())).length;
+      const dbOther = Math.max(0, dbs.length - dbAvail);
+      const dbTotal = dbs.length + dbBackups.length;
+
+      const osParts = [
+        okeClusters.length ? `${okeClusters.length} OKE` : "",
+        fnApps.length ? `${fnApps.length} Fn App` : "",
+        contInsts.length ? `${contInsts.length} Cont Inst` : "",
+        ocirRepos.length ? `${ocirRepos.length} OCIR` : "",
+        artRepos.length ? `${artRepos.length} Art Repo` : "",
+        streams.length ? `${streams.length} Stream` : "",
+        streamPools.length ? `${streamPools.length} Pool` : "",
+        kafkaConfigs.length ? `${kafkaConfigs.length} Kafka` : "",
+        connectors.length ? `${connectors.length} Conn` : "",
+        queues.length ? `${queues.length} Queue` : ""
+      ].filter(Boolean);
+      const osTotal = okeClusters.length + fnApps.length + contInsts.length + ocirRepos.length + artRepos.length + streams.length + streamPools.length + kafkaConfigs.length + connectors.length + queues.length;
+
+      const secParts = [
+        nfws.length ? `${nfws.length} NFW` : "",
+        wafs.length ? `${wafs.length} WAF` : "",
+        idDomains.length ? `${idDomains.length} Domain` : "",
+        netSources.length ? `${netSources.length} Net Src` : "",
+        iamPolicies.length ? `${iamPolicies.length} Policy` : "",
+        compartments.length ? `${compartments.length} Comp` : ""
+      ].filter(Boolean);
+      const secTotal = nfws.length + wafs.length + idDomains.length + netSources.length + iamPolicies.length + compartments.length;
 
       const lbs = albList.length + nlbList.length;
       let ipUp = 0, ipPartial = 0, ipDown = 0;
@@ -5615,6 +5996,8 @@
         else if (upT > 0) ipPartial++;
         else ipDown++;
       });
+
+      const fcTotal = vcs.length + ccGroups.length + crossConnects.length;
 
       const snmpTargets = snmpData.targets || [];
       const snmpHealthy = snmpTargets.filter(t => t.status === "Healthy").length;
@@ -5637,11 +6020,12 @@
           ]
         },
         {
-          id: "Instances", label: "Compute Instances", page: "Instances", count: insts.length, color: "#8b5cf6",
-          pill: "pill-rt", summary: insts.length ? `${instRun} Running · ${instStop} Stopped${instWarn ? ` · ${instWarn} Warn` : ""}` : "No compute instances",
+          id: "Instances", label: "Compute & Reserved IPs", page: "Instances", count: compTotal, color: "#8b5cf6",
+          pill: "pill-rt", summary: compTotal ? `${instRun} Running · ${instStop} Stopped${instWarn ? ` · ${instWarn} Warn` : ""}${reservedIps.length ? ` · ${reservedIps.length} Res IP` : ""}` : "No compute resources",
           statusBadges: [
             { text: `${instRun} Running`, cls: "status-pill status-enabled" },
             { text: `${instStop} Down/Stopped`, cls: "status-pill status-error" },
+            ...(reservedIps.length ? [{ text: `${reservedIps.length} Reserved IP`, cls: "color-pill pill-vcn" }] : []),
             ...(instWarn ? [{ text: `${instWarn} Warning`, cls: "status-pill status-warning" }] : [])
           ]
         },
@@ -5649,6 +6033,25 @@
           id: "Storage", label: "Storage Resources", page: "Storage", count: stTotal, color: "#f59e0b",
           pill: "pill-sec", summary: stParts.join(" · ") || "No storage resources",
           statusBadges: stParts.length ? stParts.slice(0, 3).map(p => ({ text: p, cls: "color-pill pill-sec" })) : [{ text: "0 Resources", cls: "color-pill pill-neutral" }]
+        },
+        {
+          id: "Databases", label: "Databases (OCI)", page: "Databases", count: dbTotal, color: "#e11d48",
+          pill: "pill-nsg", summary: dbTotal ? `${dbs.length} DB (${dbAvail} Avail)${dbBackups.length ? ` · ${dbBackups.length} Backup` : ""}` : "No databases synced",
+          statusBadges: [
+            { text: `${dbAvail} Available`, cls: "status-pill status-enabled" },
+            ...(dbOther ? [{ text: `${dbOther} Other`, cls: "status-pill status-warning" }] : []),
+            ...(dbBackups.length ? [{ text: `${dbBackups.length} Backups`, cls: "color-pill pill-neutral" }] : [])
+          ]
+        },
+        {
+          id: "Oracle Services", label: "Oracle Service's", page: "Oracle Services", count: osTotal, color: "#2563eb",
+          pill: "pill-vcn", summary: osParts.join(" · ") || "No Oracle Services synced",
+          statusBadges: osParts.length ? osParts.slice(0, 4).map(p => ({ text: p, cls: "color-pill pill-vcn" })) : [{ text: "0 Resources", cls: "color-pill pill-neutral" }]
+        },
+        {
+          id: "Security", label: "Security & Identity", page: "Security", count: secTotal, color: "#dc2626",
+          pill: "pill-gw", summary: secParts.join(" · ") || "No security resources",
+          statusBadges: secParts.length ? secParts.slice(0, 4).map(p => ({ text: p, cls: "color-pill pill-gw" })) : [{ text: "0 Resources", cls: "color-pill pill-neutral" }]
         },
         {
           id: "Load Balancing", label: "Load Balancers", page: "Load Balancing", count: lbs, color: "#14b8a6",
@@ -5665,12 +6068,17 @@
           ]
         },
         {
-          id: "FastConnect", label: "FastConnect", page: "Customer Connectivity", tab: "fastconnect", count: vcs.length, color: "#6366f1",
-          pill: "pill-comp", summary: `${vcs.length} Circuit${vcs.length === 1 ? "" : "s"}`,
-          statusBadges: [{ text: `${vcs.length} Circuit${vcs.length === 1 ? "" : "s"}`, cls: "color-pill pill-comp" }]
+          id: "FastConnect", label: "FastConnect", page: "Customer Connectivity", tab: "fastconnect", count: fcTotal, color: "#6366f1",
+          pill: "pill-comp", summary: fcTotal ? `${vcs.length} VC · ${ccGroups.length} XConn Grp · ${crossConnects.length} XConn` : "No FastConnect resources",
+          statusBadges: [{ text: `${vcs.length} Virtual Circuits`, cls: "color-pill pill-comp" }]
         },
         {
-          id: "CPE", label: "CPE Devices", page: "Customer Connectivity", tab: "ipsec", count: cpes.length, color: "#a855f7",
+          id: "DRG", label: "DRGs", page: "Customer Connectivity", tab: "drg", count: drgs.length, color: "#0284c7",
+          pill: "pill-vcn", summary: drgs.length ? `${drgs.length} Dynamic Routing Gateway${drgs.length === 1 ? "" : "s"}` : "No DRGs",
+          statusBadges: [{ text: `${drgs.length} DRG`, cls: "color-pill pill-vcn" }]
+        },
+        {
+          id: "CPE", label: "CPE Devices", page: "Customer Connectivity", tab: "cpe", count: cpes.length, color: "#a855f7",
           pill: "pill-rt", summary: cpes.length ? `${cpes.length} CPE Device${cpes.length === 1 ? "" : "s"}` : "No CPE devices",
           statusBadges: [{ text: `${cpes.length} Configured`, cls: "color-pill pill-rt" }]
         },
@@ -5707,6 +6115,7 @@
         const secLists = networkData.security_lists || [];
         const nsgsList = networkData.nsgs || [];
         const gwsList = networkData.gateways || [];
+        const psaList = networkData.private_service_accesses || [];
         bodyHtml = vcnsList.map(v => {
           const isOpen = dashExpandedVcns.has(v.id);
           const vSubs = subnetsList.filter(s => s.vcn_id === v.id);
@@ -5714,6 +6123,7 @@
           const vSls = secLists.filter(sl => sl.vcn_id === v.id);
           const vNsgs = nsgsList.filter(n => n.vcn_id === v.id);
           const vGws = gwsList.filter(g => g.vcn_id === v.id);
+          const vPsas = psaList.filter(p => p.vcn_id === v.id);
           const inner = isOpen ? `
             <div style="padding:8px 10px;border-top:1px solid var(--border-color);background:var(--bg-surface);display:flex;flex-direction:column;gap:6px;">
               <div style="display:flex;flex-wrap:wrap;gap:6px;">
@@ -5722,9 +6132,11 @@
                 <span class="color-pill pill-sec">Security Lists: ${vSls.length}</span>
                 <span class="color-pill pill-nsg">NSGs: ${vNsgs.length}</span>
                 <span class="color-pill pill-gw">Gateways: ${vGws.length}</span>
+                <span class="color-pill pill-vcn">PSA: ${vPsas.length}</span>
               </div>
-              ${vSubs.length ? `<div style="font-size:14.4px;color:var(--text-primary);"><span style="color:var(--text-muted);">Subnets:</span> ${vSubs.map(s => `${escapeHtml(s.display_name)} (${escapeHtml(s.cidr_block || "-")})`).join(", ")}</div>` : ""}
+              ${vSubs.length ? `<div style="font-size:14.4px;color:var(--text-primary);"><span style="color:var(--text-muted);">Subnets:</span> ${vSubs.map(s => escapeHtml(s.display_name)).join(", ")}</div>` : ""}
               ${vGws.length ? `<div style="font-size:14.4px;color:var(--text-primary);"><span style="color:var(--text-muted);">Gateways:</span> ${vGws.map(g => `${escapeHtml(g.display_name)} [${escapeHtml(g.gateway_type || g.type || "-")}]`).join(", ")}</div>` : ""}
+              ${vPsas.length ? `<div style="font-size:14.4px;color:var(--text-primary);"><span style="color:var(--text-muted);">Private Service Access:</span> ${vPsas.map(p => `${escapeHtml(p.display_name)} (${escapeHtml(p.service_name || "-")} · ${escapeHtml(p.ipv4_ip || "-")})`).join(", ")}</div>` : ""}
               ${vRts.length ? `<div style="font-size:14.4px;color:var(--text-muted);"><span>Route Tables:</span> ${vRts.map(r => escapeHtml(r.display_name)).join(", ")}</div>` : ""}
             </div>
           ` : "";
@@ -5743,9 +6155,11 @@
           `;
         }).join("");
       } else if (item.id === "Instances") {
-        const insts = computeData.instances || [];
-        bodyHtml = `
-          <div class="table-wrap">
+        const s = getDashOciScoped();
+        const insts = s.insts;
+        const rIps = s.reservedIps;
+        bodyHtml = (insts.length || rIps.length) ? `
+          ${insts.length ? `<div class="table-wrap">
             <table>
               <thead><tr><th>Instance</th><th>Private IP</th><th>Public IP</th><th>OS</th><th>Compute</th><th>State</th></tr></thead>
               <tbody>
@@ -5756,8 +6170,16 @@
                 }).join("")}
               </tbody>
             </table>
-          </div>
-        `;
+          </div>` : ""}
+          ${rIps.length ? `<div class="table-wrap">
+            <table>
+              <thead><tr><th>Reserved Public IPv4</th><th>Assigned Private IP</th><th>Region</th><th>State</th></tr></thead>
+              <tbody>
+                ${rIps.map(p => `<tr><td>${escapeHtml(p.ip_address || "-")}</td><td>${escapeHtml(p.assigned_private_ip || "-")}</td><td>${escapeHtml(p.region || "-")}</td><td><span class="status-pill status-enabled">${escapeHtml(p.lifecycle_state || "ASSIGNED")}</span></td></tr>`).join("")}
+              </tbody>
+            </table>
+          </div>` : ""}
+        ` : `<div style="font-size:14.9px;color:var(--text-muted);">No compute instances or reserved public IPs synced.</div>`;
       } else if (item.id === "SNMP") {
         const tgts = snmpData.targets || [];
         bodyHtml = `
@@ -5808,22 +6230,76 @@
           </div>
         `;
       } else if (item.id === "Storage") {
+        const s = getDashOciScoped();
         const stParts = [
-          { k: "Boot Volumes", list: storageData.boot_volumes || [] },
-          { k: "Block Volumes", list: storageData.block_volumes || [] },
-          { k: "Boot Volume Backups", list: storageData.boot_volume_backups || [] },
-          { k: "Block Volume Backups", list: storageData.block_volume_backups || [] },
-          { k: "Backup Policies", list: storageData.backup_policies || [] },
-          { k: "File Systems", list: storageData.file_systems || [] },
-          { k: "Buckets", list: storageData.buckets || [] }
+          { k: "Boot Volumes", list: s.stBootVols },
+          { k: "Block Volumes", list: s.stBlockVols },
+          { k: "Boot Volume Backups", list: s.stBootBkps },
+          { k: "Block Volume Backups", list: s.stBlockBkps },
+          { k: "Volume Groups", list: s.stVolGroups },
+          { k: "Backup Policies", list: s.stPolicies },
+          { k: "File Systems", list: s.stFs },
+          { k: "Mount Targets", list: s.stMountTargets },
+          { k: "Buckets", list: s.stBuckets }
         ].filter(x => x.list.length > 0);
-        bodyHtml = `<div class="line-kv-list">${stParts.map(p => `<div class="line-kv-row"><span class="line-kv-label">${escapeHtml(p.k)}</span><span class="line-kv-val">${p.list.length} item(s)</span></div>`).join("")}</div>`;
+        bodyHtml = stParts.length
+          ? `<div class="line-kv-list">${stParts.map(p => `<div class="line-kv-row"><span class="line-kv-label">${escapeHtml(p.k)}</span><span class="line-kv-val">${p.list.length} item(s)</span></div>`).join("")}</div>`
+          : `<div style="font-size:14.9px;color:var(--text-muted);">No storage resources synced.</div>`;
+      } else if (item.id === "Databases") {
+        const s = getDashOciScoped();
+        bodyHtml = s.dbs.length ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Database</th><th>Engine</th><th>Version / Shape</th><th>Region</th><th>State</th></tr></thead>
+            <tbody>${s.dbs.map(d => {
+              const st = String(d.lifecycle_state || "-").toUpperCase();
+              const cls = ["AVAILABLE", "ACTIVE", "RUNNING"].includes(st) ? "status-enabled" : "status-warning";
+              return `<tr><td>${escapeHtml(d.display_name || d.db_name || "-")}</td><td><span class="color-pill pill-nsg">${escapeHtml(d.db_type || d.engine || "-")}</span></td><td>${escapeHtml(d.db_version || d.shape || "-")}</td><td>${escapeHtml(d.region || "-")}</td><td><span class="status-pill ${cls}">${escapeHtml(st)}</span></td></tr>`;
+            }).join("")}</tbody>
+          </table></div>
+        ` : `<div style="font-size:14.9px;color:var(--text-muted);">No OCI databases synced.</div>`;
+      } else if (item.id === "Oracle Services") {
+        const s = getDashOciScoped();
+        const rows = [
+          ...s.okeClusters.map(x => ({ name: x.name || x.display_name, type: "OKE Cluster", reg: x.region, state: x.lifecycle_state })),
+          ...s.fnApps.map(x => ({ name: x.display_name, type: "Functions App", reg: x.region, state: x.lifecycle_state })),
+          ...s.contInsts.map(x => ({ name: x.display_name, type: "Container Instance", reg: x.region, state: x.lifecycle_state })),
+          ...s.ocirRepos.map(x => ({ name: x.display_name, type: "Container Registry", reg: x.region, state: "ACTIVE" })),
+          ...s.artRepos.map(x => ({ name: x.display_name, type: "Artifact Registry", reg: x.region, state: x.lifecycle_state || "AVAILABLE" })),
+          ...s.streams.map(x => ({ name: x.name, type: "Stream", reg: x.region, state: x.lifecycle_state })),
+          ...s.streamPools.map(x => ({ name: x.name, type: "Stream Pool", reg: x.region, state: x.lifecycle_state })),
+          ...s.kafkaConfigs.map(x => ({ name: x.display_name, type: "Kafka Connect", reg: x.region, state: x.lifecycle_state })),
+          ...s.connectors.map(x => ({ name: x.display_name, type: "Connector", reg: x.region, state: x.lifecycle_state })),
+          ...s.queues.map(x => ({ name: x.display_name, type: "Queue", reg: x.region, state: x.lifecycle_state }))
+        ];
+        bodyHtml = rows.length ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Resource</th><th>Service</th><th>Region</th><th>State</th></tr></thead>
+            <tbody>${rows.map(r => `<tr><td>${escapeHtml(r.name || "-")}</td><td><span class="color-pill pill-vcn">${escapeHtml(r.type)}</span></td><td>${escapeHtml(r.reg || "-")}</td><td><span class="status-pill status-enabled">${escapeHtml(r.state || "-")}</span></td></tr>`).join("")}</tbody>
+          </table></div>
+        ` : `<div style="font-size:14.9px;color:var(--text-muted);">No Oracle Services synced.</div>`;
+      } else if (item.id === "Security") {
+        const s = getDashOciScoped();
+        const rows = [
+          ...s.nfws.map(x => ({ name: x.display_name, type: "Network Firewall", meta: x.region || "-", state: x.lifecycle_state })),
+          ...s.wafs.map(x => ({ name: x.display_name, type: "WAF Firewall", meta: x.region || "-", state: x.lifecycle_state })),
+          ...s.idDomains.map(x => ({ name: x.display_name, type: "Identity Domain", meta: x.license_type || "-", state: x.lifecycle_state })),
+          ...s.netSources.map(x => ({ name: x.name, type: "Network Source", meta: `${(x.public_source_list || []).length} CIDR`, state: x.lifecycle_state || "ACTIVE" })),
+          ...s.iamPolicies.map(x => ({ name: x.name, type: "IAM Policy", meta: `${(x.statements || []).length} Statement(s)`, state: x.lifecycle_state || "ACTIVE" })),
+          ...s.compartments.map(x => ({ name: x.name, type: "Compartment", meta: x.region || "-", state: x.lifecycle_state || "ACTIVE" }))
+        ];
+        bodyHtml = rows.length ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Resource</th><th>Category</th><th>Details</th><th>State</th></tr></thead>
+            <tbody>${rows.map(r => `<tr><td>${escapeHtml(r.name || "-")}</td><td><span class="color-pill pill-gw">${escapeHtml(r.type)}</span></td><td>${escapeHtml(r.meta)}</td><td><span class="status-pill status-enabled">${escapeHtml(r.state || "-")}</span></td></tr>`).join("")}</tbody>
+          </table></div>
+        ` : `<div style="font-size:14.9px;color:var(--text-muted);">No security or identity resources synced.</div>`;
       } else if (item.id === "Load Balancing") {
-        const albs = lbData.load_balancers || [];
-        const nlbs = lbData.network_load_balancers || [];
+        const s = getDashOciScoped();
+        const albs = s.albList;
+        const nlbs = s.nlbList;
         const allLbs = [
-          ...albs.map(l => ({ name: l.display_name, type: "ALB", ips: (l.ip_addresses || []).join(", "), state: l.lifecycle_state })),
-          ...nlbs.map(l => ({ name: l.display_name, type: "NLB", ips: (l.ip_addresses || []).join(", "), state: l.lifecycle_state }))
+          ...albs.map(l => ({ name: l.display_name, type: "ALB", ips: (l.ip_addresses || []).map(ip => ip.ip_address || ip).join(", "), state: l.lifecycle_state })),
+          ...nlbs.map(l => ({ name: l.display_name, type: "NLB", ips: (l.ip_addresses || []).map(ip => ip.ip_address || ip).join(", "), state: l.lifecycle_state }))
         ];
         bodyHtml = allLbs.length ? `
           <div class="table-wrap"><table>
@@ -5857,6 +6333,14 @@
             <tbody>${vcs.map(x => `<tr><td>${escapeHtml(x.display_name || "-")}</td><td>${escapeHtml(x.bandwidth_shape_name || "-")}</td><td><span class="status-pill status-enabled">${escapeHtml(x.lifecycle_state || "-")}</span></td></tr>`).join("")}</tbody>
           </table></div>
         ` : `<div style="font-size:14.9px;color:var(--text-muted);">No FastConnect virtual circuits configured.</div>`;
+      } else if (item.id === "DRG") {
+        const drgs = getDashOciScoped().drgs;
+        bodyHtml = drgs.length ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>DRG Name</th><th>Region</th><th>State</th></tr></thead>
+            <tbody>${drgs.map(d => `<tr><td>${escapeHtml(d.display_name || "-")}</td><td>${escapeHtml(d.region || "-")}</td><td><span class="status-pill status-enabled">${escapeHtml(d.lifecycle_state || "-")}</span></td></tr>`).join("")}</tbody>
+          </table></div>
+        ` : `<div style="font-size:14.9px;color:var(--text-muted);">No DRGs configured.</div>`;
       } else if (item.id === "CPE") {
         const cpes = ccData.cpes || [];
         bodyHtml = cpes.length ? `
@@ -5887,6 +6371,86 @@
         </div>
         <div style="display:flex;flex-direction:column;gap:8px;">${bodyHtml}</div>
       `;
+    }
+
+    function dashHoverKpi(catId) {
+      const panel = document.getElementById("dashHoverPanel");
+      if (!panel) return;
+      panel.style.display = "grid";
+      document.querySelectorAll(".dash-kpi-card[data-kpi-id]").forEach(el => {
+        const isMatch = el.getAttribute("data-kpi-id") === catId;
+        el.style.borderColor = isMatch ? (el.getAttribute("data-kpi-color") || "var(--accent)") : "";
+        el.style.boxShadow = isMatch ? "0 4px 14px rgba(15,23,42,0.08)" : "";
+      });
+      const detailBox = document.getElementById("dashRotDetailBox");
+      const segGrp = document.getElementById("dashRotSegGroup");
+      const orbit = document.getElementById("dashRotatorOrbit");
+      const orbitDot = document.getElementById("dashRotatorOrbitDot");
+      const cVal = document.getElementById("dashRotCenterVal");
+      const cLbl = document.getElementById("dashRotCenterLbl");
+      const cSub = document.getElementById("dashRotCenterSub");
+
+      if (catId === "ALL") {
+        dashHoveredIdx = -1;
+        const total = dashRotatorItems.reduce((a, b) => a + b.count, 0);
+        if (segGrp) segGrp.classList.remove("has-selection");
+        document.querySelectorAll(".dash-rotator-seg").forEach(el => el.classList.remove("active"));
+        if (orbit) orbit.style.display = "none";
+        if (cVal) { cVal.textContent = String(total); cVal.style.color = "#0284c7"; }
+        if (cLbl) cLbl.textContent = "Total Live Resources";
+        if (cSub) cSub.textContent = `${dashRotatorItems.length} Modules`;
+        if (detailBox) {
+          detailBox.innerHTML = `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+              <span style="font-size:17.3px;font-weight:400;color:#0284c7;">All Onboarded OCI Modules (${dashRotatorItems.length})</span>
+              <span class="color-pill pill-vcn">${total} Total Resources</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Module</th><th>Resources</th><th>Share</th><th>Summary</th></tr></thead>
+                <tbody>
+                  ${dashRotatorItems.map(it => `
+                    <tr style="cursor:pointer;" onclick="dashOpenPage('${escapeAttr(it.page)}', '${escapeAttr(it.tab || "")}')">
+                      <td><span style="display:inline-flex;align-items:center;gap:6px;"><span style="width:8px;height:8px;border-radius:50%;background:${it.color};display:inline-block;"></span>${escapeHtml(it.label)}</span></td>
+                      <td>${it.count}</td>
+                      <td>${it.pct}%</td>
+                      <td style="color:var(--text-muted);">${escapeHtml(it.summary)}</td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>
+            </div>
+          `;
+        }
+        return;
+      }
+
+      const idx = dashRotatorItems.findIndex(it => it.id === catId);
+      if (idx < 0) return;
+      dashHoveredIdx = idx;
+      const item = dashRotatorItems[idx];
+      const hasSlice = !!(item && item.count > 0);
+      if (segGrp) segGrp.classList.toggle("has-selection", hasSlice);
+      document.querySelectorAll(".dash-rotator-seg").forEach(el => el.classList.toggle("active", Number(el.getAttribute("data-idx")) === idx));
+      if (orbit) {
+        orbit.style.display = hasSlice ? "block" : "none";
+        if (hasSlice && item.midDeg !== undefined) orbit.style.transform = `rotate(${item.midDeg}deg)`;
+      }
+      if (orbitDot) orbitDot.setAttribute("fill", item.color);
+      if (cVal) { cVal.textContent = String(item.count); cVal.style.color = item.color; }
+      if (cLbl) cLbl.textContent = item.label;
+      if (cSub) cSub.textContent = `${item.pct}% of resources`;
+      if (detailBox) detailBox.innerHTML = renderDashDetailHtml(item);
+    }
+
+    function dashClearKpiHover() {
+      dashHoveredIdx = -1;
+      const panel = document.getElementById("dashHoverPanel");
+      if (panel) panel.style.display = "none";
+      document.querySelectorAll(".dash-kpi-card[data-kpi-id]").forEach(el => {
+        el.style.borderColor = "";
+        el.style.boxShadow = "";
+      });
     }
 
     function dashRotatorHover(idx) {
@@ -5956,7 +6520,11 @@
       fastconnect: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`,
       cpe: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="13" width="20" height="7" rx="2"/><path d="M6 13V8M18 13V8"/><circle cx="6" cy="7" r="1"/><circle cx="18" cy="7" r="1"/><line x1="6" y1="16.5" x2="10" y2="16.5"/></svg>`,
       snmp: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
-      firewall: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`
+      firewall: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
+      database: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg>`,
+      services: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>`,
+      security: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>`,
+      drg: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="4"/><path d="M12 2v6M12 16v6M2 12h6M16 12h6"/></svg>`
     };
 
     function renderDashMiniRotator(okVal, warnVal, errVal, accentColor, labelVal, iconKey) {
@@ -6028,8 +6596,13 @@
       const fwOnline = fws.filter(f => String(f.status || "").toLowerCase() === "online" || String(f.status || "").toLowerCase() === "healthy").length;
       const fwCrit = Math.max(0, fws.length - fwOnline);
 
-      const stSum = storageData.summary || {};
-      const stTotal = (stSum.block_storage || 0) + (stSum.file_storage || 0) + (stSum.object_storage || 0);
+      const stTotal = (items.find(x => x.id === "Storage") || {}).count || 0;
+      const dbList = scoped.dbs || [];
+      const dbAvail = dbList.filter(d => ["AVAILABLE", "ACTIVE", "RUNNING"].includes(String(d.lifecycle_state || "").toUpperCase())).length;
+      const dbDown = Math.max(0, dbList.length - dbAvail);
+      const osItem = items.find(x => x.id === "Oracle Services") || { count: 0 };
+      const secItem = items.find(x => x.id === "Security") || { count: 0 };
+      const drgCount = (scoped.drgs || []).length;
 
       let startDeg = -90;
       const cx = 130, cy = 130, r = 78;
@@ -6110,8 +6683,9 @@
               ${buildGraphicDropdown("dashOciTen", "dash_oci_tenancy", dashOciTenancyFilter, dashTenOpts, "#c74634")}
             </div>
           </div>
+          <div id="dashInteractiveZone" onmouseleave="dashClearKpiHover()" style="display:flex;flex-direction:column;gap:12px;">
           <div class="dash-kpi-grid">
-            <div class="fw-kpi-card dash-kpi-card">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="ALL" data-kpi-color="#0284c7" onmouseenter="dashHoverKpi('ALL')">
               <span class="dash-mini-ring">${renderDashMiniRotator(total, 0, 0, "#0284c7", total, "total")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">Total Live Resources</div>
@@ -6121,7 +6695,7 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Networking')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Networking" data-kpi-color="#0ea5e9" onmouseenter="dashHoverKpi('Networking')" onclick="dashOpenPage('Networking')">
               <span class="dash-mini-ring">${renderDashMiniRotator((networkData.vcns || []).length, 0, 0, "#0284c7", (networkData.vcns || []).length, "network")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">Networking (VCNs)</div>
@@ -6131,7 +6705,7 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Instances')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Instances" data-kpi-color="#8b5cf6" onmouseenter="dashHoverKpi('Instances')" onclick="dashOpenPage('Instances')">
               <span class="dash-mini-ring">${renderDashMiniRotator(instRun, 0, instDown, "#16a34a", insts.length, "compute")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">Compute Instances</div>
@@ -6141,7 +6715,7 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Storage')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Storage" data-kpi-color="#f59e0b" onmouseenter="dashHoverKpi('Storage')" onclick="dashOpenPage('Storage')">
               <span class="dash-mini-ring">${renderDashMiniRotator(stTotal, 0, 0, "#d97706", stTotal, "storage")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">Storage Resources</div>
@@ -6151,7 +6725,37 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Load Balancing')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Databases" data-kpi-color="#e11d48" onmouseenter="dashHoverKpi('Databases')" onclick="dashOpenPage('Databases')">
+              <span class="dash-mini-ring">${renderDashMiniRotator(dbAvail, dbDown, 0, "#e11d48", dbList.length, "database")}</span>
+              <div style="min-width:0;flex:1;">
+                <div class="lb-kpi-label">Databases</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                  <span class="lb-kpi-value">${dbList.length}</span>
+                  <div style="display:flex;gap:3px;"><span class="status-pill status-enabled">${dbAvail} Avail</span>${dbDown ? `<span class="status-pill status-warning">${dbDown} Other</span>` : ""}</div>
+                </div>
+              </div>
+            </div>
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Oracle Services" data-kpi-color="#2563eb" onmouseenter="dashHoverKpi('Oracle Services')" onclick="dashOpenPage('Oracle Services')">
+              <span class="dash-mini-ring">${renderDashMiniRotator(osItem.count, 0, 0, "#2563eb", osItem.count, "services")}</span>
+              <div style="min-width:0;flex:1;">
+                <div class="lb-kpi-label">Oracle Service's</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                  <span class="lb-kpi-value">${osItem.count}</span>
+                  <span class="color-pill pill-vcn">${scoped.okeClusters.length} OKE · ${scoped.streams.length + scoped.queues.length} Msg</span>
+                </div>
+              </div>
+            </div>
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Security" data-kpi-color="#dc2626" onmouseenter="dashHoverKpi('Security')" onclick="dashOpenPage('Security')">
+              <span class="dash-mini-ring">${renderDashMiniRotator(secItem.count, 0, 0, "#dc2626", secItem.count, "security")}</span>
+              <div style="min-width:0;flex:1;">
+                <div class="lb-kpi-label">Security &amp; Identity</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                  <span class="lb-kpi-value">${secItem.count}</span>
+                  <span class="color-pill pill-gw">${scoped.idDomains.length} Dom · ${scoped.compartments.length} Comp</span>
+                </div>
+              </div>
+            </div>
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Load Balancing" data-kpi-color="#14b8a6" onmouseenter="dashHoverKpi('Load Balancing')" onclick="dashOpenPage('Load Balancing')">
               <span class="dash-mini-ring">${renderDashMiniRotator(lbsCount, 0, 0, "#0d9488", lbsCount, "lb")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">Load Balancers</div>
@@ -6161,7 +6765,7 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Customer Connectivity')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="IPSec" data-kpi-color="#ec4899" onmouseenter="dashHoverKpi('IPSec')" onclick="dashOpenPage('Customer Connectivity', 'ipsec')">
               <span class="dash-mini-ring">${renderDashMiniRotator(ipsecUp, ipsecPartial, ipsecDown, "#16a34a", ipsecList.length, "ipsec")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">IPSec Connections</div>
@@ -6175,7 +6779,7 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Customer Connectivity')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="FastConnect" data-kpi-color="#6366f1" onmouseenter="dashHoverKpi('FastConnect')" onclick="dashOpenPage('Customer Connectivity', 'fastconnect')">
               <span class="dash-mini-ring">${renderDashMiniRotator(fcUp, 0, Math.max(0, fcList.length - fcUp), "#6366f1", fcList.length, "fastconnect")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">FastConnect</div>
@@ -6185,7 +6789,17 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Customer Connectivity')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="DRG" data-kpi-color="#0284c7" onmouseenter="dashHoverKpi('DRG')" onclick="dashOpenPage('Customer Connectivity', 'drg')">
+              <span class="dash-mini-ring">${renderDashMiniRotator(drgCount, 0, 0, "#0284c7", drgCount, "drg")}</span>
+              <div style="min-width:0;flex:1;">
+                <div class="lb-kpi-label">DRGs</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                  <span class="lb-kpi-value">${drgCount}</span>
+                  <span class="color-pill pill-vcn">${drgCount} Gateways</span>
+                </div>
+              </div>
+            </div>
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="CPE" data-kpi-color="#a855f7" onmouseenter="dashHoverKpi('CPE')" onclick="dashOpenPage('Customer Connectivity', 'cpe')">
               <span class="dash-mini-ring">${renderDashMiniRotator(cpeCount, 0, 0, "#8b5cf6", cpeCount, "cpe")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">CPE Devices</div>
@@ -6195,7 +6809,7 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('SNMP')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="SNMP" data-kpi-color="#10b981" onmouseenter="dashHoverKpi('SNMP')" onclick="dashOpenPage('SNMP')">
               <span class="dash-mini-ring">${renderDashMiniRotator(snmpLive, snmpWarn, snmpCrit, "#16a34a", snmpTgts.length, "snmp")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">SNMP Endpoints</div>
@@ -6205,7 +6819,7 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Firewalls')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Firewalls" data-kpi-color="#f97316" onmouseenter="dashHoverKpi('Firewalls')" onclick="dashOpenPage('Firewalls')">
               <span class="dash-mini-ring">${renderDashMiniRotator(fwOnline, 0, fwCrit, "#ea580c", fws.length, "firewall")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">Firewalls</div>
@@ -6217,44 +6831,34 @@
             </div>
           </div>
 
-          <div class="dash-rotator-layout">
+          <div id="dashHoverPanel" class="dash-rotator-layout oci-db-panel-anim" style="display:none;">
             <div class="dash-rotator-card">
               <div style="font-size:16.1px;font-weight:400;color:var(--text-primary);margin-bottom:4px;">Live Resource Distribution Rotator (OCI)</div>
               <div class="dash-rotator-svg-wrap">
                 <svg width="210" height="210" viewBox="0 0 260 260">
                   <circle cx="130" cy="130" r="78" fill="none" stroke="var(--bg-subtle)" stroke-width="22" />
                   <circle cx="130" cy="130" r="61" fill="none" stroke="var(--border-color)" stroke-width="1" stroke-dasharray="3 3" opacity="0.65" />
-                  <g class="dash-rotator-orbit" id="dashRotatorOrbit" style="${activeItem ? `display:block;transform:rotate(${activeItem.midDeg}deg);` : "display:none;"}">
+                  <g class="dash-rotator-orbit" id="dashRotatorOrbit" style="display:none;">
                     <circle cx="130" cy="130" r="109" fill="none" stroke="var(--border-color)" stroke-width="1.5" stroke-dasharray="5 5" opacity="0.8" />
-                    <circle id="dashRotatorOrbitDot" cx="239" cy="130" r="5" fill="${activeItem ? activeItem.color : "#94a3b8"}" stroke="var(--bg-surface)" stroke-width="1.5" />
+                    <circle id="dashRotatorOrbitDot" cx="239" cy="130" r="5" fill="#94a3b8" stroke="var(--bg-surface)" stroke-width="1.5" />
                   </g>
-                  <g id="dashRotSegGroup" class="${activeItem && activeItem.count > 0 ? "has-selection" : ""}" style="display:block;">
+                  <g id="dashRotSegGroup" style="display:block;">
                     ${segsSvg}
                   </g>
                 </svg>
                 <div class="dash-rotator-center">
-                  <div id="dashRotCenterVal" style="font-size:27.6px;font-weight:400;color:${activeItem ? activeItem.color : "var(--text-muted)"};line-height:1.1;">${activeItem ? activeItem.count : "-"}</div>
-                  <div id="dashRotCenterLbl" style="font-size:13.8px;font-weight:400;color:var(--text-primary);margin-top:2px;">${activeItem ? escapeHtml(activeItem.label) : "Select Resource"}</div>
-                  <div id="dashRotCenterSub" style="font-size:12.7px;font-weight:400;color:var(--text-muted);">${activeItem ? `${activeItem.pct}% of resources` : "Hover Breakdown row"}</div>
+                  <div id="dashRotCenterVal" style="font-size:27.6px;font-weight:400;color:var(--text-muted);line-height:1.1;">-</div>
+                  <div id="dashRotCenterLbl" style="font-size:13.8px;font-weight:400;color:var(--text-primary);margin-top:2px;">Resource</div>
+                  <div id="dashRotCenterSub" style="font-size:12.7px;font-weight:400;color:var(--text-muted);">Details</div>
                 </div>
               </div>
-              <div style="font-size:13.2px;color:var(--text-muted);margin-top:4px;text-align:center;">Hover or click any category to inspect</div>
+              <div style="font-size:13.2px;color:var(--text-muted);margin-top:4px;text-align:center;">Click any top card to open module</div>
             </div>
 
             <div class="fw-panel-card" style="margin-bottom:0;padding:12px 14px;display:flex;flex-direction:column;gap:8px;">
-              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-                <div style="font-size:16.7px;font-weight:400;color:var(--text-primary);">Dynamic Resource Breakdown &amp; Live Inspector</div>
-                <span class="sync-chip" style="padding:3px 9px;font-size:13.8px;"><span class="dot-indicator" style="background:#10b981;"></span>Live Dynamic View</span>
-              </div>
-              <div style="display:flex;flex-direction:column;gap:8px;">
-                <div class="dash-breakdown-grid">
-                  ${legendHtml || `<div class="empty-state">No active resources found.</div>`}
-                </div>
-                <div id="dashRotDetailBox" class="fw-subcard" style="padding:10px 12px;overflow-x:auto;">
-                  ${defaultDetail}
-                </div>
-              </div>
+              <div id="dashRotDetailBox" class="fw-subcard" style="padding:10px 12px;overflow-x:auto;"></div>
             </div>
+          </div>
           </div>
         </div>
       `;
@@ -7264,61 +7868,101 @@
           controlsSlot.innerHTML = renderCostingDropdownsHtml();
         }
 
+        const cleanZero = v => {
+          const n = Number(v || 0);
+          return Math.abs(n) < 0.005 ? 0 : n;
+        };
+        const netDisplayCost = cleanZero(sliceTotalCost);
+        const netDisplayInr = sliceTotalInr !== null && sliceTotalInr !== undefined ? cleanZero(sliceTotalInr) : null;
+        const grossDisplayInr = fx > 0 ? sliceGrossCost * fx : null;
+        const allWins = costingData.windows || {};
+        const wDaily = allWins.daily || {};
+        const wWeekly = allWins.weekly || {};
+        const wMtd = allWins.mtd || allWins["30d"] || {};
+        const useGrossRate = isAws && netDisplayCost === 0 && sliceGrossCost > 0;
+        const dailyVal = useGrossRate
+          ? Number(wDaily.gross_cost || slice.daily_avg_cost || (sliceGrossCost / Math.max(1, Number(slice.days_count || 1))))
+          : Number(slice.daily_avg_cost || wDaily.total_cost || 0);
+        const dailyInr = fx > 0 ? dailyVal * fx : Number(slice.daily_avg_inr || 0);
+        const weeklyVal = useGrossRate
+          ? Number(wWeekly.gross_cost || (dailyVal * 7))
+          : Number(slice.weekly_est_cost || wWeekly.total_cost || (dailyVal * 7));
+        const weeklyInr = fx > 0 ? weeklyVal * fx : Number(slice.weekly_est_inr || 0);
+        const mtdVal = useGrossRate
+          ? Number(wMtd.gross_cost || sliceGrossCost || 0)
+          : Number(wMtd.total_cost || sliceTotalCost || 0);
+        const mtdInr = fx > 0 ? mtdVal * fx : null;
+        const credShortPill = credTot > 0 ? `${credUsedPct}% Used` : (isAws ? "Promotional / Free Tier" : "Free Trial / PAYG");
+        const acctLinesHtml = acctList.length
+          ? acctList.map(a => {
+              const stLbl = isAws ? (a.status === "ok" ? "CE OK" : "CE Restricted") : (a.home_region || "Active");
+              const stCol = (isAws && a.status !== "ok") ? "#d97706" : "#16a34a";
+              return `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:13.2px;line-height:1.45;"><span style="color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(a.name)}</span><span style="color:${stCol};flex-shrink:0;">${escapeHtml(stLbl)}</span></div>`;
+            }).join("")
+          : `<div style="font-size:13.2px;color:var(--text-muted);">${escapeHtml(tenancyTxt)}</div>`;
+
         return `
           ${si.last_error ? `<div class="alert-error"><span>${cloudLabel} Cost API Notice: ${escapeHtml(si.last_error)}</span></div>` : ""}
-          <div class="fw-kpi-grid" style="grid-template-columns:repeat(4,minmax(0,1fr));">
-            <div class="fw-kpi-card" style="padding:14px 16px;border-top:3px solid #0284c7;">
-              <div>
-                <div class="lb-kpi-label">${isAws ? `Net Cost (${winTitle})` : `Total Cost (${winTitle})`}</div>
-                <div class="lb-kpi-value" style="font-size:20.7px;color:#0284c7;">${escapeHtml(fmtCostDual(sliceTotalCost, sliceTotalInr, cur))}</div>
-                ${isAws ? `<div style="font-size:13.2px;color:var(--text-muted);margin-top:2px;">Gross: ${escapeHtml(fmtCostDual(sliceGrossCost, null, cur))} · Credits: -${escapeHtml(fmtCostDual(sliceCreditCost, null, cur))}</div>` : ""}
+          <div class="fw-kpi-grid" style="grid-template-columns:repeat(4,minmax(0,1fr));align-items:stretch;">
+            <div class="fw-kpi-card" style="padding:14px 16px;border-top:3px solid #0284c7;display:flex;flex-direction:column;justify-content:space-between;align-items:stretch;gap:8px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                <span class="lb-kpi-label" style="margin:0;">${isAws ? `Net Cost (${winTitle})` : `Total Cost (${winTitle})`}</span>
+                <span class="color-pill pill-vcn" style="font-size:12px;">${escapeHtml(slice.time_start || "-")} → ${escapeHtml(slice.time_end || "-")}</span>
               </div>
-              <span class="color-pill pill-vcn">${escapeHtml(slice.time_start || "-")} → ${escapeHtml(slice.time_end || "-")}</span>
-            </div>
-            <div class="fw-kpi-card" style="padding:14px 16px;border-top:3px solid #7c3aed;">
               <div>
-                <div class="lb-kpi-label">Daily Avg / Weekly Est.</div>
-                <div class="lb-kpi-value" style="font-size:17.8px;color:#7c3aed;">${escapeHtml(fmtCostDual(slice.daily_avg_cost, slice.daily_avg_inr, cur))}/day</div>
+                <div class="lb-kpi-value" style="font-size:21px;color:#0284c7;">${escapeHtml(fmtCostDual(netDisplayCost, netDisplayInr, cur))}</div>
+                <div style="font-size:13.2px;color:var(--text-muted);margin-top:4px;">
+                  ${isAws
+                    ? `Gross: ${escapeHtml(fmtCostDual(sliceGrossCost, grossDisplayInr, cur))} · Credits: -${escapeHtml(fmtCostDual(sliceCreditCost, null, cur))}`
+                    : `${svcs.length} Services · ${acctScopedRes.length} Costed Resources`}
+                </div>
               </div>
-              <span class="color-pill pill-rt">Wk: ${escapeHtml(fmtCostDual(slice.weekly_est_cost, slice.weekly_est_inr, cur))}</span>
             </div>
-            <div class="fw-kpi-card" style="padding:14px 16px;border-top:3px solid #16a34a;">
-              <div style="width:100%;">
-                <div class="lb-kpi-label" style="font-size:14.9px;">Credits &amp; Active Subscription</div>
-                <div class="lb-kpi-value" style="font-size:17.8px;color:#16a34a;margin-top:3px;">
-                  Total: ${credTot > 0 ? escapeHtml(fmtCostDual(credTot, cred.total_inr, cred.currency || cur)) : `<span style="color:var(--text-muted);font-size:15.5px;">${isAws ? "AWS Promotional / Free Tier" : "Free Trial (OCI Console)"}</span>`}
+
+            <div class="fw-kpi-card" style="padding:14px 16px;border-top:3px solid #7c3aed;display:flex;flex-direction:column;justify-content:space-between;align-items:stretch;gap:8px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                <span class="lb-kpi-label" style="margin:0;">Daily &amp; Weekly Spend</span>
+                <span class="color-pill pill-rt" style="font-size:12px;">${useGrossRate ? "Gross Usage" : "Net Rate"}</span>
+              </div>
+              <div>
+                <div class="lb-kpi-value" style="font-size:20px;color:#7c3aed;">${escapeHtml(fmtCostDual(dailyVal, dailyInr, cur))}/day</div>
+                <div style="font-size:13.2px;color:var(--text-muted);margin-top:4px;display:flex;flex-direction:column;gap:2px;">
+                  <div>Weekly (7d): ${escapeHtml(fmtCostDual(weeklyVal, weeklyInr, cur))}</div>
+                  <div>MTD Spend: ${escapeHtml(fmtCostDual(mtdVal, mtdInr, cur))}</div>
                 </div>
-                <div style="font-size:15.5px;color:var(--text-muted);margin-top:4px;line-height:1.45;">
-                  <div><span style="color:#d97706;">${isAws ? "Credits Applied:" : "Used:"} ${escapeHtml(fmtCostDual(credUsed, cred.used_inr, cred.currency || cur))}</span></div>
-                  <div><span style="color:#16a34a;">Remaining: ${credTot > 0 ? escapeHtml(fmtCostDual(credFree, cred.free_inr, cred.currency || cur)) : (isAws ? "Check AWS Billing Console" : "Check OCI Billing Console")}</span></div>
+              </div>
+            </div>
+
+            <div class="fw-kpi-card" style="padding:14px 16px;border-top:3px solid #16a34a;display:flex;flex-direction:column;justify-content:space-between;align-items:stretch;gap:8px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                <span class="lb-kpi-label" style="margin:0;">Credits &amp; Subscription</span>
+                <span class="color-pill ${credTot > 0 ? "pill-subnet" : "pill-neutral"}" style="font-size:12px;">${escapeHtml(credShortPill)}</span>
+              </div>
+              <div>
+                <div class="lb-kpi-value" style="font-size:18.5px;color:#16a34a;">
+                  ${credTot > 0 ? `Remaining: ${escapeHtml(fmtCostDual(credFree, cred.free_inr, cred.currency || cur))}` : `Applied: ${escapeHtml(fmtCostDual(credUsed, cred.used_inr, cred.currency || cur))}`}
                 </div>
-                <div style="height:6px;border-radius:999px;background:var(--bg-subtle);overflow:hidden;margin-top:7px;display:flex;">
+                <div style="font-size:13.2px;color:var(--text-muted);margin-top:4px;">
+                  ${credTot > 0
+                    ? `Total: ${escapeHtml(fmtCostDual(credTot, cred.total_inr, cred.currency || cur))} · Used: ${escapeHtml(fmtCostDual(credUsed, cred.used_inr, cred.currency || cur))}`
+                    : `Remaining: ${isAws ? "Check AWS Billing Console" : "Check OCI Billing Console"}`}
+                </div>
+                <div style="height:5px;border-radius:999px;background:var(--bg-subtle);overflow:hidden;margin-top:6px;display:flex;">
                   <div style="width:${credUsedPct}%;background:#d97706;"></div>
                   <div style="width:${credFreePct}%;background:#16a34a;"></div>
                 </div>
-                ${(() => {
-                  const cSub = cred.subscription || {};
-                  const lines = [];
-                  if (cSub.tier) {
-                    const subParts = [cSub.tier, cSub.service_name, cSub.sku ? ("SKU " + cSub.sku) : ""].filter(Boolean);
-                    const dateRange = (cSub.start_date && cSub.end_date) ? (cSub.start_date + " → " + cSub.end_date) : "";
-                    const csiPart = cSub.csi_number ? ("CSI " + cSub.csi_number) : "";
-                    const metaParts = [dateRange, csiPart].filter(Boolean);
-                    lines.push(`<div>${escapeHtml(subParts.join(" · "))}</div>`);
-                    if (metaParts.length) lines.push(`<div>${escapeHtml(metaParts.join(" · "))}</div>`);
-                  }
-                  return lines.length ? `<div style="font-size:14.4px;color:var(--text-muted);margin-top:6px;line-height:1.45;">${lines.join("")}</div>` : "";
-                })()}
               </div>
-              <span class="color-pill ${credTot > 0 ? "pill-subnet" : "pill-neutral"}" style="font-size:13.8px;">${escapeHtml(cred.note || "PAYG")}</span>
             </div>
-            <div class="fw-kpi-card" style="padding:14px 16px;border-top:3px solid #0d9488;">
-              <div>
-                <div class="lb-kpi-label">${isAws ? "AWS Accounts · Cost Explorer" : "Tenancy · 60m Sync (IST)"}</div>
-                <div class="lb-kpi-value" style="font-size:15.5px;">${escapeHtml(tenancyTxt)}</div>
-                <div style="font-size:13.8px;color:var(--text-muted);margin-top:2px;">Last: ${escapeHtml(si.last_sync_at || "Pending")}</div>
+
+            <div class="fw-kpi-card" style="padding:14px 16px;border-top:3px solid #0d9488;display:flex;flex-direction:column;justify-content:space-between;align-items:stretch;gap:8px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                <span class="lb-kpi-label" style="margin:0;">${isAws ? `AWS Accounts (${acctList.length})` : `OCI Tenancies (${acctList.length})`}</span>
+                <span class="status-pill status-enabled" style="font-size:12px;">${fx > 0 ? `1 ${cur} = ₹${fx.toFixed(2)}` : "FX Pending"}</span>
               </div>
-              <span class="status-pill status-enabled">${fx > 0 ? `1 ${cur} = ₹${fx.toFixed(2)} INR` : "FX Pending"}</span>
+              <div style="display:flex;flex-direction:column;gap:3px;">
+                ${acctLinesHtml}
+              </div>
+              <div style="font-size:12.5px;color:var(--text-muted);">Last Sync: ${escapeHtml(si.last_sync_at || "Pending")}</div>
             </div>
           </div>
 
@@ -7335,20 +7979,25 @@
             const metricVal = s => isAws ? Math.max(0, Number(s.gross_cost || s.cost || 0)) : Math.max(0, Number(s.cost || 0));
             const totCostVal = Math.max(0.0001, allSvcsMerged.reduce((acc, s) => acc + metricVal(s), 0));
             const hasDonutVal = allSvcsMerged.some(s => metricVal(s) > 0);
-            const r = 68, cx = 92, cy = 92, circ = 2 * Math.PI * r;
+            const r = 76, cx = 100, cy = 100, circ = 2 * Math.PI * r;
             let offset = 0;
             const slicesHtml = !hasDonutVal
-              ? `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--border-color)" stroke-width="22" />`
+              ? `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--border-color)" stroke-width="20" />`
               : allSvcsMerged.map((s, idx) => {
                   const val = metricVal(s);
                   if (val <= 0) return "";
                   const dash = (val / totCostVal) * circ;
                   const gap = circ - dash;
                   const col = svcPalette[idx % svcPalette.length];
-                  const seg = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${col}" stroke-width="22" class="oci-excel-slice" stroke-dasharray="${dash.toFixed(2)} ${gap.toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" onclick="costingServiceFilter='${escapeAttr(s.service)}'; updateCostAnalysisDynamicOnly();" />`;
+                  const seg = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${col}" stroke-width="20" class="oci-excel-slice" stroke-dasharray="${dash.toFixed(2)} ${gap.toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" onclick="costingServiceFilter='${escapeAttr(s.service)}'; updateCostAnalysisDynamicOnly();" />`;
                   offset += dash;
                   return seg;
                 }).join("");
+
+            const donutMainVal = isAws ? sliceGrossCost : sliceTotalCost;
+            const donutInrVal = isAws ? (fx > 0 ? sliceGrossCost * fx : null) : (sliceTotalInr !== null && sliceTotalInr !== undefined ? sliceTotalInr : (fx > 0 ? sliceTotalCost * fx : null));
+            const donutPrimaryStr = `${cur} ${Number(donutMainVal || 0).toFixed(2)}`;
+            const donutInrStr = donutInrVal !== null && donutInrVal !== undefined ? `₹${Number(donutInrVal || 0).toFixed(2)}` : "";
 
             const resAggMap = new Map();
             filteredRes.forEach(resItem => {
@@ -7368,12 +8017,13 @@
                     <span style="font-size:16.1px;color:var(--text-primary);">${cloudLabel} Service Cost Breakdown (${winTitle})</span>
                     <span class="color-pill pill-vcn">${allSvcsMerged.length} ${cloudLabel} Services</span>
                   </div>
-                  <div style="display:grid;grid-template-columns:190px minmax(0,1fr);gap:12px;align-items:center;">
-                    <div style="position:relative;width:184px;height:184px;margin:0 auto;">
-                      <svg width="184" height="184" viewBox="0 0 184 184" style="transform:rotate(-90deg);">${slicesHtml}</svg>
-                      <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none;text-align:center;padding:12px;">
-                        <div style="font-size:17.3px;color:var(--text-primary);">${escapeHtml(fmtCostDual(isAws ? sliceGrossCost : sliceTotalCost, isAws ? null : sliceTotalInr, cur))}</div>
-                        <div style="font-size:12.7px;color:var(--text-muted);">${escapeHtml(isAws ? `Gross (${winTitle})` : winTitle)}</div>
+                  <div style="display:grid;grid-template-columns:208px minmax(0,1fr);gap:14px;align-items:center;">
+                    <div style="position:relative;width:200px;height:200px;margin:0 auto;">
+                      <svg width="200" height="200" viewBox="0 0 200 200" style="transform:rotate(-90deg);">${slicesHtml}</svg>
+                      <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none;text-align:center;padding:34px 32px;line-height:1.25;">
+                        <div style="font-size:15.5px;color:var(--text-primary);white-space:nowrap;">${escapeHtml(donutPrimaryStr)}</div>
+                        ${donutInrStr ? `<div style="font-size:13.2px;color:var(--text-primary);margin-top:2px;white-space:nowrap;">${escapeHtml(donutInrStr)}</div>` : ""}
+                        <div style="font-size:11.8px;color:var(--text-muted);margin-top:3px;max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(isAws ? `Gross (${winTitle})` : winTitle)}</div>
                       </div>
                     </div>
                     <div style="display:flex;flex-direction:column;gap:3px;max-height:220px;overflow:auto;">
@@ -8769,7 +9419,7 @@
           security_rules: summary.security_rules || 0,
           nsg: summary.nsgs || 0,
           gateways: summary.gateways || 0,
-          psc: null
+          psc: summary.private_service_accesses ?? (networkData.private_service_accesses || []).length
         };
         tabsEl.innerHTML = NETWORK_TABS.map(tab => {
           const cnt = tabCountMap[tab.id];
@@ -8787,7 +9437,7 @@
 
       const toolbarEl = document.getElementById("tabFilterToolbar");
       if (toolbarEl) {
-        if (activeNetTab === "psc" || ociTenancies.length === 0) {
+        if (ociTenancies.length === 0) {
           toolbarEl.innerHTML = "";
         } else {
           const scopedVcns = getScopedVcns();
@@ -8966,16 +9616,6 @@
       if (!target) return;
       const animClass = animate ? "animate-stage" : "";
 
-      if (activeNetTab === "psc") {
-        target.innerHTML = `
-          <div class="coming-soon-box ${animClass}">
-            <h3>PSC — Coming Soon</h3>
-            <p>Private Service Connect (PSC) inventory and monitoring will be available in an upcoming release.</p>
-          </div>
-        `;
-        return;
-      }
-
       if (ociTenancies.length === 0) {
         target.innerHTML = `
           <div class="empty-state ${animClass}">
@@ -8993,8 +9633,153 @@
       else if (activeNetTab === "security_rules") html = renderSecurityRulesGroupedView();
       else if (activeNetTab === "nsg") html = renderNsgGroupedView();
       else if (activeNetTab === "gateways") html = renderGatewaysGroupedView();
+      else if (activeNetTab === "psc") html = renderPrivateServiceAccessView();
 
       target.innerHTML = `<div class="${animClass}">${html}</div>`;
+    }
+
+    let psaInnerTabByKey = {};
+    function setPsaInnerTab(psaKey, tabId) {
+      psaInnerTabByKey[psaKey] = tabId;
+      renderNetworkingBodyOnly(false);
+    }
+
+    function renderPrivateServiceAccessView() {
+      const items = filterResourceList(
+        networkData.private_service_accesses || [],
+        p => `${p.display_name || ""} ${p.service_name || ""} ${p.ipv4_ip || ""} ${(p.fqdns || []).join(" ")} ${p.vcn_name || ""} ${p.subnet_name || ""} ${p.compartment_name || ""} ${p.region || ""}`
+      );
+      if (items.length === 0) {
+        return `<div class="empty-state">No Private Service Access (PSA) endpoints found in your synced tenancy. Create a PSA endpoint in OCI Networking and click Sync Networking.</div>`;
+      }
+      return `<div class="line-stack">${items.map(p => {
+        const psaKey = `psa_${p.id}`;
+        const isOpen = expandedVcnGroups.has(psaKey);
+        const curTab = psaInnerTabByKey[psaKey] || "details";
+        const fqdns = (p.fqdns && p.fqdns.length) ? p.fqdns : (p.service_fqdns || []);
+        const nsgs = p.nsgs || [];
+        const zprAttrs = p.security_attributes || [];
+        const vnic = p.vnic || {};
+        const freeTags = Object.entries(p.freeform_tags || {});
+        const defTags = [];
+        Object.entries(p.defined_tags || {}).forEach(([ns, kv]) => {
+          if (kv && typeof kv === "object") Object.entries(kv).forEach(([k, v]) => defTags.push([`${ns}.${k}`, v]));
+        });
+        const st = String(p.lifecycle_state || "-").toUpperCase();
+        const stCls = st === "ACTIVE" || st === "AVAILABLE" ? "status-enabled" : (st === "FAILED" || st === "DELETED" ? "status-error" : "status-warning");
+
+        let tabHtml = "";
+        if (curTab === "details") {
+          tabHtml = `
+            <div class="line-kv-list">
+              <div class="line-kv-row"><span class="line-kv-label">Display Name</span><span class="line-kv-val">${escapeHtml(p.display_name || "-")}</span></div>
+              <div class="line-kv-row"><span class="line-kv-label">Endpoint OCID</span><span class="line-kv-val">${formatOcidCopy(p.id)}</span></div>
+              <div class="line-kv-row"><span class="line-kv-label">Target OCI Service</span><span class="line-kv-val">${escapeHtml(p.service_name || "-")}${p.service_description ? ` — ${escapeHtml(p.service_description)}` : ""}</span></div>
+              <div class="line-kv-row"><span class="line-kv-label">Service OCID</span><span class="line-kv-val">${formatOcidCopy(p.service_id)}</span></div>
+              <div class="line-kv-row"><span class="line-kv-label">VCN / Subnet</span><span class="line-kv-val"><span class="color-pill pill-vcn">${escapeHtml(p.vcn_name || "-")}</span> <span class="color-pill pill-subnet">${escapeHtml(p.subnet_name || "-")}</span></span></div>
+              <div class="line-kv-row"><span class="line-kv-label">Private IPv4</span><span class="line-kv-val">${escapeHtml(p.ipv4_ip || "-")}</span></div>
+              <div class="line-kv-row"><span class="line-kv-label">IPv6 Supported</span><span class="line-kv-val">${p.is_v6_enabled ? "Yes" : "No"}</span></div>
+              <div class="line-kv-row"><span class="line-kv-label">Description</span><span class="line-kv-val">${escapeHtml(p.description || "-")}</span></div>
+              <div class="line-kv-row"><span class="line-kv-label">Compartment / Region</span><span class="line-kv-val">${escapeHtml(p.compartment_name || "-")} · ${escapeHtml(p.region || "-")}</span></div>
+              <div class="line-kv-row"><span class="line-kv-label">Created / Updated</span><span class="line-kv-val">${escapeHtml(formatUtc(p.time_created))} / ${escapeHtml(formatUtc(p.time_updated))}</span></div>
+            </div>
+          `;
+        } else if (curTab === "fqdns") {
+          tabHtml = fqdns.length ? `
+            <div class="table-wrap"><table>
+              <thead><tr><th>Private DNS FQDN</th><th>Private IPv4 Target</th><th>Resolution Scope</th><th>Service</th></tr></thead>
+              <tbody>${fqdns.map(f => `<tr><td>${escapeHtml(f)}</td><td><span class="color-pill pill-neutral">${escapeHtml(p.ipv4_ip || "-")}</span></td><td>Private VCN DNS</td><td>${escapeHtml(p.service_name || "-")}</td></tr>`).join("")}</tbody>
+            </table></div>
+          ` : `<div class="empty-state">No FQDNs reported for this PSA endpoint.</div>`;
+        } else if (curTab === "vnic") {
+          tabHtml = `
+            <div class="line-kv-list">
+              <div class="line-kv-row"><span class="line-kv-label">VNIC OCID</span><span class="line-kv-val">${formatOcidCopy(p.vnic_id || vnic.id)}</span></div>
+              <div class="line-kv-row"><span class="line-kv-label">VNIC Display Name</span><span class="line-kv-val">${escapeHtml(vnic.display_name || "-")}</span></div>
+              <div class="line-kv-row"><span class="line-kv-label">Private IPv4</span><span class="line-kv-val">${escapeHtml(vnic.private_ip || p.ipv4_ip || "-")}</span></div>
+              <div class="line-kv-row"><span class="line-kv-label">MAC Address</span><span class="line-kv-val">${escapeHtml(vnic.mac_address || "-")}</span></div>
+              <div class="line-kv-row"><span class="line-kv-label">Hostname Label</span><span class="line-kv-val">${escapeHtml(vnic.hostname_label || "-")}</span></div>
+              <div class="line-kv-row"><span class="line-kv-label">Source/Dest Check</span><span class="line-kv-val">${vnic.id ? (vnic.skip_source_dest_check ? "Skipped" : "Checked") : "-"}</span></div>
+              <div class="line-kv-row"><span class="line-kv-label">VNIC State</span><span class="line-kv-val">${escapeHtml(vnic.lifecycle_state || "-")}</span></div>
+            </div>
+          `;
+        } else if (curTab === "security") {
+          const nsgCards = nsgs.length ? nsgs.map(n => {
+            const subKey = `psa_nsg_${p.id}_${n.id}`;
+            const subOpen = expandedSubCards.has(subKey);
+            const rules = n.rules || [];
+            return `
+              <div class="sub-group-card ${subOpen ? "expanded" : ""}">
+                <button type="button" class="sub-group-header" onclick="toggleSubCard('${escapeAttr(subKey)}')">
+                  <div class="vcn-group-left">
+                    <span class="chevron-icon">▶</span>
+                    <span class="color-pill pill-nsg">${escapeHtml(n.display_name || "-")}</span>
+                    <span style="font-size:13.8px;color:var(--text-muted);">${rules.length} Rule(s)</span>
+                  </div>
+                  <div class="vcn-group-right">${formatOcidCopy(n.id)}</div>
+                </button>
+                <div class="sub-group-body">
+                  ${rules.length ? `<div class="table-wrap"><table>
+                    <thead><tr><th>Direction</th><th>Protocol</th><th>Source / Destination</th><th>Ports</th><th>Stateless</th><th>Description</th></tr></thead>
+                    <tbody>${rules.map(r => `<tr><td><span class="color-pill ${r.direction === "INGRESS" ? "pill-subnet" : "pill-gw"}">${escapeHtml(r.direction || "-")}</span></td><td>${escapeHtml(r.protocol_name || r.protocol || "-")}</td><td>${escapeHtml(r.source || r.destination || "-")}</td><td>${escapeHtml(r.destination_port_range || "All")}</td><td>${r.is_stateless ? "Yes" : "No"}</td><td>${escapeHtml(r.description || "-")}</td></tr>`).join("")}</tbody>
+                  </table></div>` : `<div style="padding:8px;color:var(--text-muted);">No NSG rules defined.</div>`}
+                </div>
+              </div>
+            `;
+          }).join("") : `<div style="color:var(--text-muted);font-size:14.4px;">No Network Security Groups attached to this PSA endpoint.</div>`;
+
+          const zprHtml = zprAttrs.length ? `
+            <div class="table-wrap" style="margin-top:8px;"><table>
+              <thead><tr><th>ZPR Namespace</th><th>Security Attribute</th><th>Value</th></tr></thead>
+              <tbody>${zprAttrs.map(z => `<tr><td>${escapeHtml(z.namespace)}</td><td>${escapeHtml(z.attribute)}</td><td><span class="color-pill pill-sec">${escapeHtml(z.value)}</span></td></tr>`).join("")}</tbody>
+            </table></div>
+          ` : `<div style="color:var(--text-muted);font-size:14.4px;margin-top:6px;">No Zero-Trust Packet Routing (ZPR) security attributes assigned.</div>`;
+
+          tabHtml = `<div style="display:flex;flex-direction:column;gap:8px;"><div style="font-size:14.9px;color:var(--text-primary);">Attached Network Security Groups (${nsgs.length})</div>${nsgCards}<div style="font-size:14.9px;color:var(--text-primary);margin-top:6px;">Zero-Trust Packet Routing (ZPR) Attributes (${zprAttrs.length})</div>${zprHtml}</div>`;
+        } else if (curTab === "tags") {
+          tabHtml = (freeTags.length || defTags.length) ? `
+            <div class="table-wrap"><table>
+              <thead><tr><th>Type</th><th>Key</th><th>Value</th></tr></thead>
+              <tbody>
+                ${freeTags.map(([k, v]) => `<tr><td>Freeform</td><td>${escapeHtml(k)}</td><td>${escapeHtml(String(v))}</td></tr>`).join("")}
+                ${defTags.map(([k, v]) => `<tr><td>Defined</td><td>${escapeHtml(k)}</td><td>${escapeHtml(String(v))}</td></tr>`).join("")}
+              </tbody>
+            </table></div>
+          ` : `<div class="empty-state">No tags configured on this PSA endpoint.</div>`;
+        }
+
+        return `
+          <div class="vcn-group-card ${isOpen ? "expanded" : ""}" data-vcn-key="${escapeAttr(psaKey)}">
+            <button type="button" class="vcn-group-header" onclick="toggleVcnGroup('${escapeAttr(psaKey)}')">
+              <div class="vcn-group-left">
+                <span class="chevron-icon">▶</span>
+                ${ociMonDotHtml(p.id, p.display_name, "Private Service Access")}
+                <span class="vcn-group-title">${escapeHtml(p.display_name || "-")}</span>
+                <span class="color-pill pill-sec">${escapeHtml(p.service_name || "-")}</span>
+                <span class="color-pill pill-neutral">${escapeHtml(p.ipv4_ip || "-")}</span>
+              </div>
+              <div class="vcn-group-right">
+                <span class="color-pill pill-vcn">VCN: ${escapeHtml(p.vcn_name || "-")}</span>
+                <span class="color-pill pill-subnet">Subnet: ${escapeHtml(p.subnet_name || "-")}</span>
+                <span class="color-pill pill-nsg">${nsgs.length} NSG</span>
+                <span class="color-pill pill-comp">${escapeHtml(p.compartment_name || "-")}</span>
+                <span class="color-pill pill-neutral">${escapeHtml(p.region || "-")}</span>
+                <span class="status-pill ${stCls}">${escapeHtml(st)}</span>
+              </div>
+            </button>
+            <div class="vcn-group-body">
+              <div class="inner-tabs">
+                <button type="button" class="inner-tab ${curTab === "details" ? "active" : ""}" onclick="setPsaInnerTab('${escapeAttr(psaKey)}','details')">Details</button>
+                <button type="button" class="inner-tab ${curTab === "fqdns" ? "active" : ""}" onclick="setPsaInnerTab('${escapeAttr(psaKey)}','fqdns')">FQDNs &amp; Private DNS (${fqdns.length})</button>
+                <button type="button" class="inner-tab ${curTab === "vnic" ? "active" : ""}" onclick="setPsaInnerTab('${escapeAttr(psaKey)}','vnic')">VNIC &amp; Networking</button>
+                <button type="button" class="inner-tab ${curTab === "security" ? "active" : ""}" onclick="setPsaInnerTab('${escapeAttr(psaKey)}','security')">NSGs &amp; ZPR (${nsgs.length + zprAttrs.length})</button>
+                <button type="button" class="inner-tab ${curTab === "tags" ? "active" : ""}" onclick="setPsaInnerTab('${escapeAttr(psaKey)}','tags')">Tags (${freeTags.length + defTags.length})</button>
+              </div>
+              <div class="inner-tab-panel oci-db-panel-anim">${tabHtml}</div>
+            </div>
+          </div>
+        `;
+      }).join("")}</div>`;
     }
 
     function vcnIconSvg() {
@@ -9061,6 +9846,8 @@
                 );
                 if (thisVcnAtt) {
                   extraParts.push(`Attachment: ${thisVcnAtt.display_name || v.display_name || "-"} (${thisVcnAtt.lifecycle_state || "ATTACHED"})`);
+                } else if (curTab === "metrics") {
+                  pHtml = renderOciMetricsTabHtml("fastconnect", vc.id, "oci_fastconnect");
                 } else {
                   extraParts.push(`${g.attachments.length} Attachment${g.attachments.length === 1 ? "" : "s"}`);
                 }
@@ -9223,6 +10010,7 @@
             <button type="button" class="vcn-group-header" onclick="toggleVcnGroup('${escapeAttr(groupKey)}')">
               <div class="vcn-group-left">
                 ${chevronSvg()}
+                ${ociMonDotHtml(v.id, v.display_name, "VCN")}
                 <span class="icon-badge icon-vcn">${vcnIconSvg()}</span>
                 <div>
                   <span class="vcn-group-title">${escapeHtml(v.display_name)}</span>
@@ -9411,7 +10199,7 @@
         const isOpen = isFilteredActive() || expandedVcnGroups.has(g.key);
         const rows = g.items.map(s => `
           <tr>
-            <td>${escapeHtml(s.display_name)}</td>
+            <td>${ociMonDotHtml(s.id, s.display_name, "Subnet")} ${escapeHtml(s.display_name)}</td>
             <td><span class="color-pill pill-subnet">${escapeHtml(s.cidr_block)}</span></td>
             <td>
               <span class="status-pill ${s.subnet_access === "Public" ? "status-enabled" : "status-disabled"}">
@@ -9508,6 +10296,7 @@
               <button type="button" class="sub-group-header" onclick="toggleSubCard('${escapeAttr(subKey)}')">
                 <div class="vcn-group-left">
                   ${chevronSvg()}
+                  ${ociMonDotHtml(rt.id, rt.display_name, "Route Table")}
                   <span class="icon-badge icon-rt">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/></svg>
                   </span>
@@ -9603,6 +10392,7 @@
               <button type="button" class="sub-group-header" onclick="toggleSubCard('${escapeAttr(subKey)}')">
                 <div class="vcn-group-left">
                   ${chevronSvg()}
+                  ${ociMonDotHtml(sl.id, sl.display_name, "Security List")}
                   <span class="icon-badge icon-sec">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
                   </span>
@@ -9711,6 +10501,7 @@
               <button type="button" class="sub-group-header" onclick="toggleSubCard('${escapeAttr(subKey)}')">
                 <div class="vcn-group-left">
                   ${chevronSvg()}
+                  ${ociMonDotHtml(n.id, n.display_name, "NSG")}
                   <span class="icon-badge icon-nsg">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
                   </span>
@@ -9835,7 +10626,7 @@
 
           return `
             <tr>
-              <td>${escapeHtml(gw.display_name)}</td>
+              <td>${ociMonDotHtml(gw.id, gw.display_name, "Gateway")} ${escapeHtml(gw.display_name)}</td>
               <td><span class="color-pill pill-gw">${escapeHtml(gw.gateway_type)}</span></td>
               <td>${escapeHtml(details)}</td>
               <td>${escapeHtml(gw.compartment_name)}</td>
@@ -10215,7 +11006,6 @@
                 <td><span class="color-pill pill-vcn">${escapeHtml(v.vcn_name || "-")}</span></td>
                 <td>
                   <span class="color-pill pill-subnet">${escapeHtml(v.subnet_name || "-")}</span>
-                  ${v.subnet_cidr ? `<span class="color-pill pill-neutral">${escapeHtml(v.subnet_cidr)} (${escapeHtml(v.subnet_access || "-")})</span>` : ""}
                 </td>
                 <td><span class="color-pill pill-neutral">${escapeHtml(v.private_ip || "-")}</span></td>
                 <td>${v.public_ip ? `<span class="color-pill pill-gw">${escapeHtml(v.public_ip)}</span>` : "-"}</td>
@@ -10590,22 +11380,16 @@
             </div>`;
         } else if (curITab === "monitoring") {
           const monPlugin = plugins.find(p => p.name === "Compute Instance Monitoring");
-          instPanelHtml = `
-            <div class="line-section inst-card-net">
-              <div class="line-section-head">
-                <span style="color:var(--vcn-accent);">OCI Monitoring Telemetry (oci_computeagent · 60s Live Poll)</span>
+          const headerChip = `
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px 12px;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-subtle);margin-bottom:8px;">
+              <span style="font-size:15.5px;color:var(--vcn-accent);">OCI Monitoring Telemetry (oci_computeagent)</span>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="status-pill ${monPlugin?.desired_state === "ENABLED" ? "status-enabled" : "status-disabled"}">Agent Plugin: ${escapeHtml(monPlugin?.desired_state || "-")}</span>
                 <span class="color-pill pill-vcn">Last Poll: ${inst.metrics_updated_at ? escapeHtml(formatUtc(inst.metrics_updated_at)) : "Pending"}</span>
               </div>
-              <div class="line-kv-list">
-                ${kvRow("Compute Instance Monitoring Plugin", `<span class="status-pill ${monPlugin?.desired_state === "ENABLED" ? "status-enabled" : "status-disabled"}">${escapeHtml(monPlugin?.desired_state || "-")}</span>`)}
-                ${kvRow("CPU Utilization", hasCpu ? `<span class="color-pill pill-vcn">${cpuPct}%</span>` : "-")}
-                ${kvRow("Memory Utilization", hasMem ? `<span class="color-pill pill-sec">${memPct}%</span>` : "-")}
-                ${kvRow("Load Average (1m)", mm.load_average !== null && mm.load_average !== undefined ? `${mm.load_average}` : "-")}
-                ${kvRow("Network Bytes In / Out", `${fmtBytes(mm.networks_bytes_in)} / ${fmtBytes(mm.networks_bytes_out)}`)}
-                ${kvRow("Disk Bytes Read / Written", `${fmtBytes(mm.disk_bytes_read)} / ${fmtBytes(mm.disk_bytes_written)}`)}
-                ${kvRow("Disk IOPS Read / Written", `${mm.disk_iops_read !== null && mm.disk_iops_read !== undefined ? mm.disk_iops_read : "-"} / ${mm.disk_iops_written !== null && mm.disk_iops_written !== undefined ? mm.disk_iops_written : "-"}`)}
-              </div>
-            </div>`;
+            </div>
+          `;
+          instPanelHtml = `${headerChip}${renderOciMetricsTabHtml("instances", inst.id, "oci_computeagent")}`;
         } else if (curITab === "work_requests") {
           instPanelHtml = `
             <div class="line-section inst-card-compute">
@@ -10675,6 +11459,7 @@
             <button type="button" class="vcn-group-header" onclick="toggleInstItem('${escapeAttr(itemKey)}')">
               <div class="vcn-group-left">
                 ${chevronSvg()}
+                ${ociMonDotHtml(inst.id, inst.display_name, "Instance")}
                 <span class="icon-badge icon-vcn">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="1"/><rect x="3" y="14" width="18" height="6" rx="1"/></svg>
                 </span>
@@ -11836,9 +12621,10 @@
       }
 
       if (compKey === "block_volumes" || compKey === "boot_volumes") {
+        const vType = compKey === "block_volumes" ? "Block Volume" : "Boot Volume";
         const rows = items.map(v => `
           <tr>
-            <td>${escapeHtml(v.display_name)}</td>
+            <td>${ociMonDotHtml(v.id, v.display_name, vType)} ${escapeHtml(v.display_name)}</td>
             <td><span class="color-pill pill-vcn">${v.size_in_gbs ?? "-"} GB</span></td>
             <td>${v.vpus_per_gb ?? "-"}${v.is_auto_tune_enabled ? " (Auto-Tune)" : ""}</td>
             <td><span class="color-pill ${v.attached_instance === "Unattached" ? "pill-neutral" : "pill-subnet"}">${escapeHtml(v.attached_instance)}</span></td>
@@ -11889,7 +12675,7 @@
       if (compKey === "volume_groups") {
         const rows = items.map(vg => `
           <tr>
-            <td>${escapeHtml(vg.display_name)}</td>
+            <td>${ociMonDotHtml(vg.id, vg.display_name, "Volume Group")} ${escapeHtml(vg.display_name)}</td>
             <td>${vg.size_in_gbs ?? "-"} GB</td>
             <td>${vg.volume_count ?? 0} (${(vg.member_names || []).map(escapeHtml).join(", ") || "-"})</td>
             <td>${escapeHtml(vg.availability_domain)}</td>
@@ -11918,7 +12704,7 @@
       if (compKey === "file_systems") {
         const rows = items.map(f => `
           <tr>
-            <td>${escapeHtml(f.display_name)}</td>
+            <td>${ociMonDotHtml(f.id, f.display_name, "File System")} ${escapeHtml(f.display_name)}</td>
             <td>${f.metered_gb ?? 0} GB</td>
             <td>${escapeHtml(f.availability_domain)}</td>
             <td>${f.is_clone_parent ? "Clone Parent" : "Standard"}</td>
@@ -11934,7 +12720,7 @@
       if (compKey === "mount_targets") {
         const rows = items.map(mt => `
           <tr>
-            <td>${escapeHtml(mt.display_name)}</td>
+            <td>${ociMonDotHtml(mt.id, mt.display_name, "Mount Target")} ${escapeHtml(mt.display_name)}</td>
             <td><span class="color-pill pill-subnet">${escapeHtml(mt.subnet_name)}</span></td>
             <td>${(mt.private_ips || []).map(ip => `<span class="color-pill pill-neutral">${escapeHtml(ip)}</span>`).join(" ") || "-"}</td>
             <td>${(mt.nsg_names || []).map(n => `<span class="color-pill pill-nsg">${escapeHtml(n)}</span>`).join(" ") || "-"}</td>
@@ -11987,6 +12773,7 @@
               <button type="button" class="vcn-group-header" onclick="toggleStorageItem('${escapeAttr(itemKey)}')">
                 <div class="vcn-group-left">
                   ${chevronSvg()}
+                  ${ociMonDotHtml(b.id, b.display_name, "Bucket")}
                   <span class="icon-badge icon-gw">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/></svg>
                   </span>
@@ -12216,7 +13003,7 @@
           return `
             <div class="vcn-group-card sec-item-card ${isOpen ? "expanded" : ""}" data-sec-item="${escapeAttr(key)}">
               <button type="button" class="vcn-group-header" onclick="toggleSecItem('${escapeAttr(key)}')">
-                <div class="vcn-group-left">${chevronSvg()}<span class="vcn-group-title">${escapeHtml(fw.display_name)}</span><span class="color-pill pill-rt">Policy: ${escapeHtml(pol.display_name || "-")}</span></div>
+                <div class="vcn-group-left">${chevronSvg()}${ociMonDotHtml(fw.id, fw.display_name, "Network Firewall")}<span class="vcn-group-title">${escapeHtml(fw.display_name)}</span><span class="color-pill pill-rt">Policy: ${escapeHtml(pol.display_name || "-")}</span></div>
                 <div class="vcn-group-right"><span class="color-pill pill-subnet">${escapeHtml(fw.subnet_name)}</span><span class="color-pill pill-neutral">${escapeHtml(fw.ipv4_address)}</span>${fw.compartment_name && fw.compartment_name !== "-" ? `<span class="color-pill pill-comp">${escapeHtml(fw.compartment_name)}</span>` : ""}${fw.region && fw.region !== "-" ? `<span class="color-pill pill-neutral">${escapeHtml(fw.region)}</span>` : ""}${statePillHtml(fw.lifecycle_state)}</div>
               </button>
               <div class="vcn-group-body">
@@ -12260,7 +13047,7 @@
           return `
             <div class="vcn-group-card sec-item-card ${isOpen ? "expanded" : ""}" data-sec-item="${escapeAttr(key)}">
               <button type="button" class="vcn-group-header" onclick="toggleSecItem('${escapeAttr(key)}')">
-                <div class="vcn-group-left">${chevronSvg()}<span class="vcn-group-title">${escapeHtml(w.display_name)}</span><span class="color-pill pill-subnet">ALB: ${escapeHtml(w.load_balancer_name)}</span></div>
+                <div class="vcn-group-left">${chevronSvg()}${ociMonDotHtml(w.id, w.display_name, "WAF Firewall")}<span class="vcn-group-title">${escapeHtml(w.display_name)}</span><span class="color-pill pill-subnet">ALB: ${escapeHtml(w.load_balancer_name)}</span></div>
                 <div class="vcn-group-right"><span class="color-pill pill-rt">Policy: ${escapeHtml(pol.display_name || "-")}</span>${w.compartment_name && w.compartment_name !== "-" ? `<span class="color-pill pill-comp">${escapeHtml(w.compartment_name)}</span>` : ""}${w.region && w.region !== "-" ? `<span class="color-pill pill-neutral">${escapeHtml(w.region)}</span>` : ""}${statePillHtml(w.lifecycle_state)}</div>
               </button>
               <div class="vcn-group-body">
@@ -12399,7 +13186,7 @@
               return `
                 <div class="vcn-group-card sec-item-card ${isOpen ? "expanded" : ""}" data-sec-item="${escapeAttr(key)}">
                   <button type="button" class="vcn-group-header" onclick="toggleSecItem('${escapeAttr(key)}')">
-                    <div class="vcn-group-left">${chevronSvg()}<span class="vcn-group-title">${escapeHtml(d.display_name)}</span><span class="color-pill pill-vcn">${escapeHtml(d.type || "-")}</span><span class="color-pill pill-rt">${escapeHtml(d.license_type || "-")}</span></div>
+                    <div class="vcn-group-left">${chevronSvg()}${ociMonDotHtml(d.id, d.display_name, "Identity Domain")}<span class="vcn-group-title">${escapeHtml(d.display_name)}</span><span class="color-pill pill-vcn">${escapeHtml(d.type || "-")}</span><span class="color-pill pill-rt">${escapeHtml(d.license_type || "-")}</span></div>
                     <div class="vcn-group-right"><span class="color-pill pill-subnet">${users.length} Users</span><span class="color-pill pill-nsg">${groups.length} Groups</span><span class="color-pill pill-gw">${intApps.length + ociSvcs.length} Apps</span>${d.compartment_name && d.compartment_name !== "-" ? `<span class="color-pill pill-comp">${escapeHtml(d.compartment_name)}</span>` : ""}${(d.home_region || d.region) && (d.home_region || d.region) !== "-" ? `<span class="color-pill pill-neutral">${escapeHtml(d.home_region || d.region)}</span>` : ""}${statePillHtml(d.lifecycle_state)}</div>
                   </button>
                   <div class="vcn-group-body">
@@ -12438,7 +13225,7 @@
               return `
                 <div class="vcn-group-card sec-item-card ${isOpen ? "expanded" : ""}" data-sec-item="${escapeAttr(key)}">
                   <button type="button" class="vcn-group-header" onclick="toggleSecItem('${escapeAttr(key)}')">
-                    <div class="vcn-group-left">${chevronSvg()}<span class="vcn-group-title">${escapeHtml(ns.display_name)}</span><span class="color-pill pill-subnet">${pubList.length} Public IP(s)</span><span class="color-pill pill-vcn">${virtList.length} VCN Source(s)</span></div>
+                    <div class="vcn-group-left">${chevronSvg()}${ociMonDotHtml(ns.id, ns.display_name, "Network Source")}<span class="vcn-group-title">${escapeHtml(ns.display_name)}</span><span class="color-pill pill-subnet">${pubList.length} Public IP(s)</span><span class="color-pill pill-vcn">${virtList.length} VCN Source(s)</span></div>
                     <div class="vcn-group-right"><span class="color-pill pill-rt">${svcs.length} Service(s)</span>${ns.compartment_name && ns.compartment_name !== "-" ? `<span class="color-pill pill-comp">${escapeHtml(ns.compartment_name)}</span>` : ""}${ns.region && ns.region !== "-" ? `<span class="color-pill pill-neutral">${escapeHtml(ns.region)}</span>` : ""}${statePillHtml(ns.lifecycle_state)}</div>
                   </button>
                   <div class="vcn-group-body">
@@ -12471,7 +13258,7 @@
               return `
                 <div class="vcn-group-card sec-item-card ${isOpen ? "expanded" : ""}" data-sec-item="${escapeAttr(key)}">
                   <button type="button" class="vcn-group-header" onclick="toggleSecItem('${escapeAttr(key)}')">
-                    <div class="vcn-group-left">${chevronSvg()}<span class="vcn-group-title">${escapeHtml(p.display_name)}</span><span class="color-pill pill-rt">${stmts.length} Statement(s)</span></div>
+                    <div class="vcn-group-left">${chevronSvg()}${ociMonDotHtml(p.id, p.display_name, "IAM Policy")}<span class="vcn-group-title">${escapeHtml(p.display_name)}</span><span class="color-pill pill-rt">${stmts.length} Statement(s)</span></div>
                     <div class="vcn-group-right">${p.compartment_name && p.compartment_name !== "-" ? `<span class="color-pill pill-comp">${escapeHtml(p.compartment_name)}</span>` : ""}${p.region && p.region !== "-" ? `<span class="color-pill pill-neutral">${escapeHtml(p.region)}</span>` : ""}${statePillHtml(p.lifecycle_state)}</div>
                   </button>
                   <div class="vcn-group-body">
@@ -12526,7 +13313,7 @@
               return `
                 <div class="vcn-group-card sec-item-card ${isOpen ? "expanded" : ""}" data-sec-item="${escapeAttr(key)}">
                   <button type="button" class="vcn-group-header" onclick="toggleSecItem('${escapeAttr(key)}')">
-                    <div class="vcn-group-left">${chevronSvg()}<span class="vcn-group-title">${escapeHtml(cName)}</span><span class="color-pill pill-comp">Parent: ${escapeHtml(c.parent_compartment_name || "Root")}</span></div>
+                    <div class="vcn-group-left">${chevronSvg()}${ociMonDotHtml(c.id, cName, "Compartment")}<span class="vcn-group-title">${escapeHtml(cName)}</span><span class="color-pill pill-comp">Parent: ${escapeHtml(c.parent_compartment_name || "Root")}</span></div>
                     <div class="vcn-group-right"><span class="color-pill pill-subnet">${c.child_compartments_count ?? childComps.length} Children</span><span class="color-pill pill-rt">${c.policies_count ?? compPols.length} Policies</span>${c.region && c.region !== "-" ? `<span class="color-pill pill-neutral">${escapeHtml(c.region)}</span>` : ""}${statePillHtml(c.lifecycle_state)}</div>
                   </button>
                   <div class="vcn-group-body">
@@ -12861,12 +13648,21 @@
         </div>
       `;
 
+      const _listenerProtoLabel = l => {
+        const rawP = String(l.protocol || "-").toUpperCase();
+        const hasSsl = !!((l.ssl_certificates && l.ssl_certificates.length) || l.ssl_certificate_name);
+        if (rawP === "HTTP" && hasSsl) return "HTTPS";
+        if (hasSsl && !rawP.includes("SSL") && !rawP.includes("TLS")) return `${rawP} (SSL)`;
+        return rawP;
+      };
       const listeners = lb.listeners || [];
       const listenerItemsHtml = listeners.length === 0
         ? `<div class="lb-listener-row" style="color:var(--text-muted);font-size:16.1px;">No listeners configured.</div>`
         : listeners.map((l, idx) => {
+            const effProto = _listenerProtoLabel(l);
+            const certPills = (l.ssl_certificates || []).map(renderOciCertPillHtml).filter(Boolean).join(" ");
             const extra = [
-              l.ssl_certificate_name ? `SSL: ${escapeHtml(l.ssl_certificate_name)}` : "",
+              (!certPills && l.ssl_certificate_name) ? `SSL: ${escapeHtml(l.ssl_certificate_name)}` : "",
               l.hostname_names?.length ? `Hosts: ${l.hostname_names.map(escapeHtml).join(", ")}` : "",
               l.path_route_set_name ? `PathRoute: ${escapeHtml(l.path_route_set_name)}` : "",
               l.routing_policy_name ? `Routing: ${escapeHtml(l.routing_policy_name)}` : "",
@@ -12877,7 +13673,8 @@
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   <span class="color-pill pill-subnet">LISTENER L${idx + 1}</span>
                   <span style="color:var(--text-primary);font-size:17.3px;">${escapeHtml(l.name)}</span>
-                  <span class="color-pill pill-vcn">${escapeHtml(l.protocol)} : ${l.port ?? "-"}</span>
+                  <span class="color-pill ${effProto.includes("HTTPS") || effProto.includes("SSL") ? "pill-sec" : "pill-vcn"}">${escapeHtml(effProto)} : ${l.port ?? "-"}</span>
+                  ${certPills}
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:16.1px;">
                   <span style="color:var(--text-muted);">Routes ➔</span>
@@ -12895,30 +13692,40 @@
         ? `<div class="empty-state" style="padding:14px;">No backend sets configured.</div>`
         : backendSets.map((bs, bsIdx) => {
             const hc = bs.health_checker || {};
-            const beCards = (bs.backends || []).length === 0
-              ? `<div style="padding:12px;color:var(--text-muted);font-size:16.1px;background:var(--bg-surface);border-top:1px solid var(--border-color);">No backends in this backend set.</div>`
-              : `<div class="lb-be-grid">` + bs.backends.map((be, beIdx) => {
-                  const st = (be.health_status || "UNKNOWN").toUpperCase();
-                  const beCls = st === "OK" ? "be-ok" : (st === "WARNING" ? "be-warn" : ((st === "CRITICAL" || st === "ERROR") ? "be-crit" : ""));
-                  const dotColor = st === "OK" ? "#16a34a" : (st === "WARNING" ? "#d97706" : ((st === "CRITICAL" || st === "ERROR") ? "#dc2626" : "#94a3b8"));
-                  const flags = [
-                    be.backup ? "Backup" : "",
-                    be.drain ? "Drain" : "",
-                    be.offline ? "Offline" : ""
-                  ].filter(Boolean).join(", ") || "Active";
-                  return `
-                    <div class="lb-be-card ${beCls}">
-                      <div class="lb-be-top">
-                        <span class="lb-be-ep"><span class="dot-indicator" style="background:${dotColor};"></span><span class="color-pill pill-neutral" style="font-size:14.9px;">BE${beIdx + 1}</span> ${escapeHtml(be.ip_address)}:${be.port ?? "-"}</span>
-                        ${lbHealthPillHtml(be.health_status)}
-                      </div>
-                      <div class="lb-be-meta">
-                        <span>Target: ${escapeHtml(be.name)}</span>
-                        <span>Weight: ${be.weight ?? 1} · <span class="color-pill ${flags === "Active" ? "pill-subnet" : "pill-neutral"}">${flags}</span></span>
-                      </div>
-                    </div>
-                  `;
-                }).join("") + `</div>`;
+            const beTable = (bs.backends || []).length === 0
+              ? `<div style="padding:12px;color:var(--text-muted);font-size:15px;background:var(--bg-surface);border-top:1px solid var(--border-color);">No backends in this backend set.</div>`
+              : `<div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>IP Address</th>
+                        <th>Port</th>
+                        <th>Weight</th>
+                        <th>Offline</th>
+                        <th>Backup</th>
+                        <th>Drain Status</th>
+                        <th>Health</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${bs.backends.map(be => {
+                        const st = (be.health_status || "UNKNOWN").toUpperCase();
+                        const dotColor = st === "OK" ? "#16a34a" : (st === "WARNING" ? "#d97706" : ((st === "CRITICAL" || st === "ERROR") ? "#dc2626" : "#94a3b8"));
+                        return `
+                          <tr>
+                            <td style="white-space:nowrap;"><span class="dot-indicator" style="background:${dotColor};margin-right:6px;"></span>${escapeHtml(be.ip_address || "-")}</td>
+                            <td>${be.port ?? "-"}</td>
+                            <td>${be.weight ?? 1}</td>
+                            <td>${be.offline ? "True" : "False"}</td>
+                            <td>${be.backup ? "True" : "False"}</td>
+                            <td>${be.drain ? "Draining" : "-"}</td>
+                            <td>${lbHealthPillHtml(be.health_status)}</td>
+                          </tr>
+                        `;
+                      }).join("")}
+                    </tbody>
+                  </table>
+                </div>`;
             return `
               <div class="lb-bs-pool-card">
                 <div class="line-section-head">
@@ -12930,11 +13737,12 @@
                   </div>
                   <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
                     ${bs.ssl_enabled ? `<span class="color-pill pill-sec">SSL</span>` : ""}
+                    ${(bs.ssl_certificates || []).map(renderOciCertPillHtml).filter(Boolean).join(" ")}
                     ${bs.session_persistence ? `<span class="color-pill pill-gw">Session Persistence</span>` : ""}
                     ${lbHealthPillHtml(bs.health_status)}
                   </div>
                 </div>
-                ${beCards}
+                ${beTable}
               </div>
             `;
           }).join("");
@@ -12944,12 +13752,161 @@
       const wafLabel = wafEnabled
         ? `Protected (${waf.firewall_name || "WAF"}${waf.policy_name ? ` · Policy: ${waf.policy_name}` : ""}${(waf.protections_configured || []).length ? ` · ${waf.protections_configured.join(", ")}` : ""})`
         : "Not Attached";
+      const curLbTab = (window.lbInnerTab || {})[key] || "details";
+      const routingCount = (lb.routing_policies || []).length + (lb.path_route_sets || []).length + (lb.rule_sets || []).length;
+      const certsCount = (lb.certificates || []).length;
+
+      let albPanelHtml = "";
+      if (curLbTab === "details") {
+        albPanelHtml = `
+          <div class="line-stack">
+            ${renderLbFlowBarHtml(lb, ipLabels.join(", "), vcnText, subText)}
+            <div class="lb-two-col">
+              <div class="line-section inst-card-net">
+                <div class="line-section-head"><span style="color:var(--vcn-accent);">Network &amp; Endpoints</span></div>
+                <div class="line-kv-list">
+                  ${kvRow("VIP IP Addresses", ipLabels.length ? ipLabels.map(escapeHtml).join(", ") : "-")}
+                  ${kvRow("VCN / Subnet", `${escapeHtml(vcnText)} / ${escapeHtml(subText)}`)}
+                  ${kvRow("NSGs Attached", (lb.nsg_names || []).length ? lb.nsg_names.map(n => `<span class="color-pill pill-nsg">${escapeHtml(n)}</span>`).join(" ") : "None")}
+                  ${kvRow("IP Mode", escapeHtml(lb.ip_mode || "-"))}
+                </div>
+              </div>
+              <div class="line-section inst-card-place">
+                <div class="line-section-head"><span style="color:var(--comp-accent);">Configuration, Governance &amp; WAF</span></div>
+                <div class="line-kv-list">
+                  ${kvRow("Shape &amp; Bandwidth", escapeHtml(shapeText))}
+                  ${kvRow("WAF Status", `<span class="status-pill ${wafEnabled ? "status-enabled" : "status-disabled"}">${wafEnabled ? "Protected" : "Not Attached"}</span>${wafEnabled ? ` <span style="margin-left:6px;">${escapeHtml(wafLabel)}</span>` : ""}`)}
+                  ${kvRow("Delete Protection / Req ID", `${lb.is_delete_protection_enabled ? "Enabled" : "Disabled"} / ${lb.is_request_id_enabled ? "Enabled" : "Disabled"}`)}
+                  ${kvRow("Compartment / Region", `${escapeHtml(lb.compartment_name)} / ${escapeHtml(lb.region)}`)}
+                  ${kvRow("Created", escapeHtml(formatUtc(lb.time_created)))}
+                </div>
+              </div>
+            </div>
+          </div>`;
+      } else if (curLbTab === "listeners") {
+        albPanelHtml = `
+          <div class="lb-listeners-box">
+            <div class="line-section-head">
+              <span style="color:var(--subnet-accent);">Listeners (Frontend Entry Points)</span>
+              <span class="color-pill pill-subnet">${listeners.length} Listener(s)</span>
+            </div>
+            <div>${listenerItemsHtml}</div>
+          </div>`;
+      } else if (curLbTab === "backends") {
+        albPanelHtml = `
+          <div class="lb-backends-box">
+            <div class="line-section-head">
+              <span style="color:var(--rt-accent);">Backend Sets &amp; Backend Targets</span>
+              <span class="color-pill pill-rt">${backendSets.length} Backend Set(s) · ${totalBackends} Target(s)</span>
+            </div>
+            <div style="padding:10px;display:flex;flex-direction:column;gap:10px;">${bsBlocks}</div>
+          </div>`;
+      } else if (curLbTab === "routing") {
+        albPanelHtml = `
+          <div class="lb-routing-box">
+            <div class="line-section-head">
+              <span style="color:var(--sec-accent);">Routing Policies, Path Routes &amp; Rule Sets</span>
+              <span class="color-pill pill-sec">${(lb.routing_policies || []).length} Policy · ${(lb.path_route_sets || []).length} Path Set · ${(lb.rule_sets || []).length} Rule Set</span>
+            </div>
+            <div style="padding:10px;display:flex;flex-direction:column;gap:10px;">
+              ${(lb.routing_policies || []).length ? lb.routing_policies.map(rp => `
+                <div class="lb-bs-pool-card">
+                  <div class="line-section-head" style="background:var(--bg-card-tint);">
+                    <span style="color:var(--sec-accent);">${escapeHtml(rp.name)}</span>
+                    <span class="color-pill pill-sec">${rp.rules_count ?? (rp.rules || []).length} Rule(s)</span>
+                  </div>
+                  <div class="table-wrap">
+                    <table>
+                      <thead><tr><th>Rule Name</th><th>Match Condition / Expression</th><th>Target Backend Set</th></tr></thead>
+                      <tbody>
+                        ${(rp.rules || []).length ? rp.rules.map(rule => `
+                          <tr>
+                            <td>${escapeHtml(rule.name || "-")}</td>
+                            <td style="word-break:break-word;">${escapeHtml(rule.condition || "Always / Default")}</td>
+                            <td><span class="color-pill pill-rt">${escapeHtml(((rule.actions || []).map(a => a.backend_set_name || a.name).filter(Boolean).join(", ")) || "-")}</span></td>
+                          </tr>
+                        `).join("") : `<tr><td colspan="3" style="color:var(--text-muted);">Routing policy attached with ${rp.rules_count || 0} rule(s).</td></tr>`}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              `).join("") : ""}
+              ${(lb.path_route_sets || []).length ? lb.path_route_sets.map(prs => `
+                <div class="lb-bs-pool-card">
+                  <div class="line-section-head" style="background:var(--bg-card-tint);">
+                    <span style="color:var(--vcn-accent);">Path Route Set: ${escapeHtml(prs.name)}</span>
+                    <span class="color-pill pill-vcn">${prs.routes_count ?? (prs.path_routes || []).length} Path Route(s)</span>
+                  </div>
+                  <div class="table-wrap">
+                    <table>
+                      <thead><tr><th>Match Type</th><th>URI Path Prefix</th><th>Target Backend Set</th></tr></thead>
+                      <tbody>
+                        ${(prs.path_routes || []).length ? prs.path_routes.map(pr => `
+                          <tr>
+                            <td><span class="color-pill pill-neutral">${escapeHtml(pr.match_type || "EXACT_MATCH")}</span></td>
+                            <td>${escapeHtml(pr.path || "/")}</td>
+                            <td><span class="color-pill pill-rt">${escapeHtml(pr.backend_set_name || "-")}</span></td>
+                          </tr>
+                        `).join("") : `<tr><td colspan="3" style="color:var(--text-muted);">Path route set attached (${prs.routes_count || 0} routes).</td></tr>`}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              `).join("") : ""}
+              ${(lb.rule_sets || []).length ? lb.rule_sets.map(rs => `
+                <div class="lb-bs-pool-card">
+                  <div class="line-section-head" style="background:var(--bg-card-tint);">
+                    <span style="color:var(--gw-accent);">Rule Set: ${escapeHtml(rs.name)}</span>
+                    <span class="color-pill pill-gw">${rs.items_count ?? (rs.items || []).length} Rule Item(s)</span>
+                  </div>
+                  <div class="table-wrap">
+                    <table>
+                      <thead><tr><th>Action</th><th>Details / Header / Redirect Target</th></tr></thead>
+                      <tbody>
+                        ${(rs.items || []).length ? rs.items.map(it => `
+                          <tr>
+                            <td><span class="color-pill pill-gw">${escapeHtml(it.action || "-")}</span></td>
+                            <td style="word-break:break-word;">${escapeHtml(it.details || [it.header, it.value, it.prefix, it.suffix, it.redirect_uri].filter(Boolean).join(" ") || "-")}</td>
+                          </tr>
+                        `).join("") : `<tr><td colspan="2" style="color:var(--text-muted);">Rule set attached (${rs.items_count || 0} items).</td></tr>`}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              `).join("") : ""}
+              ${!routingCount ? `
+                <div class="table-wrap">
+                  <table>
+                    <thead><tr><th>Routing Mode</th><th>Listener Entry Point</th><th>Default Target Backend Set</th></tr></thead>
+                    <tbody>
+                      ${listeners.length ? listeners.map(l => `
+                        <tr>
+                          <td><span class="color-pill pill-neutral">Default Listener Routing</span></td>
+                          <td><span class="color-pill pill-subnet">${escapeHtml(_listenerProtoLabel(l))}:${l.port || "-"}</span> ${escapeHtml(l.name)}</td>
+                          <td><span class="color-pill pill-rt">${escapeHtml(l.default_backend_set_name || "-")}</span></td>
+                        </tr>
+                      `).join("") : `<tr><td colspan="3" style="color:var(--text-muted);">No routing rules configured.</td></tr>`}
+                    </tbody>
+                  </table>
+                </div>
+              ` : ""}
+              ${lb.hostnames?.length ? `<div class="line-kv-list" style="border:1px solid var(--border-color);border-radius:7px;">${kvRow("Hostnames", lb.hostnames.map(h => `${escapeHtml(h.name)} (${escapeHtml(h.hostname)})`).join(", "))}</div>` : ""}
+            </div>
+          </div>`;
+      } else if (curLbTab === "certificates") {
+        albPanelHtml = certsCount
+          ? renderOciCertsTableHtml(lb.certificates)
+          : `<div class="empty-state" style="padding:16px;">No SSL/TLS certificates attached to this Application Load Balancer.</div>`;
+      } else if (curLbTab === "metrics") {
+        albPanelHtml = renderOciMetricsTabHtml("alb", lb.id, "oci_lbaas");
+      }
 
       return `
         <div class="vcn-group-card lb-flat-card lb-card-alb ${isOpen ? "expanded" : ""}" data-lb-item="${escapeAttr(key)}">
           <button type="button" class="vcn-group-header" onclick="toggleLbItem('${escapeAttr(key)}')">
             <div class="vcn-group-left">
               ${chevronSvg()}
+              ${ociMonDotHtml(lb.id, lb.display_name, "Application LB")}
               <span class="icon-badge icon-gw">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="12" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M12 7.5v9M12 12H5v4.5M12 12h7v4.5"/></svg>
               </span>
@@ -12969,153 +13926,15 @@
             </div>
           </button>
           <div class="vcn-group-body">
-            <div class="line-stack">
-              ${renderLbFlowBarHtml(lb, ipLabels.join(", "), vcnText, subText)}
-
-              <div class="lb-two-col">
-                <div class="line-section inst-card-net">
-                  <div class="line-section-head"><span style="color:var(--vcn-accent);">Network &amp; Endpoints</span></div>
-                  <div class="line-kv-list">
-                    ${kvRow("VIP IP Addresses", ipLabels.length ? ipLabels.map(escapeHtml).join(", ") : "-")}
-                    ${kvRow("VCN / Subnet", `${escapeHtml(vcnText)} / ${escapeHtml(subText)}`)}
-                    ${kvRow("NSGs Attached", (lb.nsg_names || []).length ? lb.nsg_names.map(n => `<span class="color-pill pill-nsg">${escapeHtml(n)}</span>`).join(" ") : "None")}
-                    ${kvRow("IP Mode", escapeHtml(lb.ip_mode || "-"))}
-                  </div>
-                </div>
-                <div class="line-section inst-card-place">
-                  <div class="line-section-head"><span style="color:var(--comp-accent);">Configuration, Governance &amp; WAF</span></div>
-                  <div class="line-kv-list">
-                    ${kvRow("Shape &amp; Bandwidth", escapeHtml(shapeText))}
-                    ${kvRow("WAF Status", `<span class="status-pill ${wafEnabled ? "status-enabled" : "status-disabled"}">${wafEnabled ? "Protected" : "Not Attached"}</span>${wafEnabled ? ` <span style="margin-left:6px;">${escapeHtml(wafLabel)}</span>` : ""}`)}
-                    ${kvRow("Delete Protection / Req ID", `${lb.is_delete_protection_enabled ? "Enabled" : "Disabled"} / ${lb.is_request_id_enabled ? "Enabled" : "Disabled"}`)}
-                    ${kvRow("Compartment / Region", `${escapeHtml(lb.compartment_name)} / ${escapeHtml(lb.region)}`)}
-                    ${kvRow("Created", escapeHtml(formatUtc(lb.time_created)))}
-                  </div>
-                </div>
-              </div>
-
-              <hr class="lb-section-divider" />
-
-              <div class="lb-listeners-box">
-                <div class="line-section-head">
-                  <span style="color:var(--subnet-accent);">Listeners (Frontend Entry Points)</span>
-                  <span class="color-pill pill-subnet">${listeners.length} Listener(s)</span>
-                </div>
-                <div>${listenerItemsHtml}</div>
-              </div>
-
-              <hr class="lb-section-divider" />
-
-              <div class="lb-routing-box">
-                <div class="line-section-head">
-                  <span style="color:var(--sec-accent);">Routing Policies, Path Routes &amp; Rule Sets</span>
-                  <span class="color-pill pill-sec">${(lb.routing_policies || []).length} Policy · ${(lb.path_route_sets || []).length} Path Set · ${(lb.rule_sets || []).length} Rule Set</span>
-                </div>
-                <div style="padding:12px;display:flex;flex-direction:column;gap:12px;">
-                  ${(lb.routing_policies || []).length ? lb.routing_policies.map(rp => `
-                    <div class="lb-bs-pool-card">
-                      <div class="line-section-head" style="background:var(--bg-card-tint);">
-                        <span style="color:var(--sec-accent);">${escapeHtml(rp.name)}</span>
-                        <span class="color-pill pill-sec">${rp.rules_count ?? (rp.rules || []).length} Rule(s)</span>
-                      </div>
-                      <div class="table-wrap">
-                        <table>
-                          <thead><tr><th>Rule Name</th><th>Match Condition / Expression</th><th>Target Backend Set</th></tr></thead>
-                          <tbody>
-                            ${(rp.rules || []).length ? rp.rules.map(rule => `
-                              <tr>
-                                <td>${escapeHtml(rule.name || "-")}</td>
-                                <td style="word-break:break-word;">${escapeHtml(rule.condition || "Always / Default")}</td>
-                                <td><span class="color-pill pill-rt">${escapeHtml(((rule.actions || []).map(a => a.backend_set_name || a.name).filter(Boolean).join(", ")) || "-")}</span></td>
-                              </tr>
-                            `).join("") : `<tr><td colspan="3" style="color:var(--text-muted);">Routing policy attached with ${rp.rules_count || 0} rule(s). Re-sync Load Balancers to refresh rule expressions.</td></tr>`}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  `).join("") : ""}
-
-                  ${(lb.path_route_sets || []).length ? lb.path_route_sets.map(prs => `
-                    <div class="lb-bs-pool-card">
-                      <div class="line-section-head" style="background:var(--bg-card-tint);">
-                        <span style="color:var(--vcn-accent);">Path Route Set: ${escapeHtml(prs.name)}</span>
-                        <span class="color-pill pill-vcn">${prs.routes_count ?? (prs.path_routes || []).length} Path Route(s)</span>
-                      </div>
-                      <div class="table-wrap">
-                        <table>
-                          <thead><tr><th>Match Type</th><th>URI Path Prefix</th><th>Target Backend Set</th></tr></thead>
-                          <tbody>
-                            ${(prs.path_routes || []).length ? prs.path_routes.map(pr => `
-                              <tr>
-                                <td><span class="color-pill pill-neutral">${escapeHtml(pr.match_type || "EXACT_MATCH")}</span></td>
-                                <td>${escapeHtml(pr.path || "/")}</td>
-                                <td><span class="color-pill pill-rt">${escapeHtml(pr.backend_set_name || "-")}</span></td>
-                              </tr>
-                            `).join("") : `<tr><td colspan="3" style="color:var(--text-muted);">Path route set attached (${prs.routes_count || 0} routes). Re-sync Load Balancers to refresh paths.</td></tr>`}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  `).join("") : ""}
-
-                  ${(lb.rule_sets || []).length ? lb.rule_sets.map(rs => `
-                    <div class="lb-bs-pool-card">
-                      <div class="line-section-head" style="background:var(--bg-card-tint);">
-                        <span style="color:var(--gw-accent);">Rule Set: ${escapeHtml(rs.name)}</span>
-                        <span class="color-pill pill-gw">${rs.items_count ?? (rs.items || []).length} Rule Item(s)</span>
-                      </div>
-                      <div class="table-wrap">
-                        <table>
-                          <thead><tr><th>Action</th><th>Details / Header / Redirect Target</th></tr></thead>
-                          <tbody>
-                            ${(rs.items || []).length ? rs.items.map(it => `
-                              <tr>
-                                <td><span class="color-pill pill-gw">${escapeHtml(it.action || "-")}</span></td>
-                                <td style="word-break:break-word;">${escapeHtml(it.details || [it.header, it.value, it.prefix, it.suffix, it.redirect_uri].filter(Boolean).join(" ") || "-")}</td>
-                              </tr>
-                            `).join("") : `<tr><td colspan="2" style="color:var(--text-muted);">Rule set attached (${rs.items_count || 0} items). Re-sync Load Balancers to refresh rules.</td></tr>`}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  `).join("") : ""}
-
-                  ${(!(lb.routing_policies || []).length && !(lb.path_route_sets || []).length && !(lb.rule_sets || []).length) ? `
-                    <div class="table-wrap">
-                      <table>
-                        <thead><tr><th>Routing Mode</th><th>Listener Entry Point</th><th>Default Target Backend Set</th></tr></thead>
-                        <tbody>
-                          ${listeners.length ? listeners.map(l => `
-                            <tr>
-                              <td><span class="color-pill pill-neutral">Default Listener Routing</span></td>
-                              <td><span class="color-pill pill-subnet">${escapeHtml(l.protocol || "HTTP")}:${l.port || "-"}</span> ${escapeHtml(l.name)}</td>
-                              <td><span class="color-pill pill-rt">${escapeHtml(l.default_backend_set_name || "-")}</span></td>
-                            </tr>
-                          `).join("") : `<tr><td colspan="3" style="color:var(--text-muted);">No routing policies, path route sets, or listener routes configured on this Application Load Balancer.</td></tr>`}
-                        </tbody>
-                      </table>
-                    </div>
-                  ` : ""}
-
-                  ${(lb.certificates?.length || lb.hostnames?.length) ? `
-                    <div class="line-kv-list" style="border:1px solid var(--border-color);border-radius:7px;">
-                      ${lb.certificates?.length ? kvRow("Certificates", lb.certificates.map(c => escapeHtml(c.name)).join(", ")) : ""}
-                      ${lb.hostnames?.length ? kvRow("Hostnames", lb.hostnames.map(h => `${escapeHtml(h.name)} (${escapeHtml(h.hostname)})`).join(", ")) : ""}
-                    </div>
-                  ` : ""}
-                </div>
-              </div>
-
-              <hr class="lb-section-divider" />
-
-              <div class="lb-backends-box">
-                <div class="line-section-head">
-                  <span style="color:var(--rt-accent);">Backend Sets &amp; Backend Targets</span>
-                  <span class="color-pill pill-rt">${backendSets.length} Backend Set(s) · ${totalBackends} Target(s)</span>
-                </div>
-                <div style="padding:10px;">${bsBlocks}</div>
-              </div>
+            <div class="inner-tabs" style="margin-bottom:10px;">
+              <button type="button" class="inner-tab ${curLbTab === "details" ? "active" : ""}" onclick="event.stopPropagation(); window.lbInnerTab=window.lbInnerTab||{}; window.lbInnerTab['${escapeAttr(key)}']='details'; renderLbBodyOnly(false);">Details</button>
+              <button type="button" class="inner-tab ${curLbTab === "listeners" ? "active" : ""}" onclick="event.stopPropagation(); window.lbInnerTab=window.lbInnerTab||{}; window.lbInnerTab['${escapeAttr(key)}']='listeners'; renderLbBodyOnly(false);">Listeners <span class="tab-count">${listeners.length}</span></button>
+              <button type="button" class="inner-tab ${curLbTab === "backends" ? "active" : ""}" onclick="event.stopPropagation(); window.lbInnerTab=window.lbInnerTab||{}; window.lbInnerTab['${escapeAttr(key)}']='backends'; renderLbBodyOnly(false);">Backend Sets &amp; Backends <span class="tab-count">${totalBackends}</span></button>
+              <button type="button" class="inner-tab ${curLbTab === "routing" ? "active" : ""}" onclick="event.stopPropagation(); window.lbInnerTab=window.lbInnerTab||{}; window.lbInnerTab['${escapeAttr(key)}']='routing'; renderLbBodyOnly(false);">Routing &amp; Policies <span class="tab-count">${routingCount}</span></button>
+              <button type="button" class="inner-tab ${curLbTab === "certificates" ? "active" : ""}" onclick="event.stopPropagation(); window.lbInnerTab=window.lbInnerTab||{}; window.lbInnerTab['${escapeAttr(key)}']='certificates'; renderLbBodyOnly(false);">Certificates <span class="tab-count">${certsCount}</span></button>
+              <button type="button" class="inner-tab ${curLbTab === "metrics" ? "active" : ""}" onclick="event.stopPropagation(); window.lbInnerTab=window.lbInnerTab||{}; window.lbInnerTab['${escapeAttr(key)}']='metrics'; renderLbBodyOnly(false);">Metrics</button>
             </div>
+            <div class="tab-panel-smooth">${albPanelHtml}</div>
           </div>
         </div>
       `;
@@ -13160,30 +13979,40 @@
         ? `<div class="empty-state" style="padding:14px;">No backend sets configured.</div>`
         : backendSets.map((bs, bsIdx) => {
             const hc = bs.health_checker || {};
-            const beCards = (bs.backends || []).length === 0
-              ? `<div style="padding:12px;color:var(--text-muted);font-size:16.1px;background:var(--bg-surface);border-top:1px solid var(--border-color);">No backends in this backend set.</div>`
-              : `<div class="lb-be-grid">` + bs.backends.map((be, beIdx) => {
-                  const st = (be.health_status || "UNKNOWN").toUpperCase();
-                  const beCls = st === "OK" ? "be-ok" : (st === "WARNING" ? "be-warn" : ((st === "CRITICAL" || st === "ERROR") ? "be-crit" : ""));
-                  const dotColor = st === "OK" ? "#16a34a" : (st === "WARNING" ? "#d97706" : ((st === "CRITICAL" || st === "ERROR") ? "#dc2626" : "#94a3b8"));
-                  const flags = [
-                    be.is_backup ? "Backup" : "",
-                    be.is_drain ? "Drain" : "",
-                    be.is_offline ? "Offline" : ""
-                  ].filter(Boolean).join(", ") || "Active";
-                  return `
-                    <div class="lb-be-card ${beCls}">
-                      <div class="lb-be-top">
-                        <span class="lb-be-ep"><span class="dot-indicator" style="background:${dotColor};"></span><span class="color-pill pill-neutral" style="font-size:14.9px;">BE${beIdx + 1}</span> ${escapeHtml(be.ip_address)}:${be.port ?? "-"}</span>
-                        ${lbHealthPillHtml(be.health_status)}
-                      </div>
-                      <div class="lb-be-meta">
-                        <span>Target: ${escapeHtml(be.target_name || be.name)}</span>
-                        <span>Weight: ${be.weight ?? 1} · <span class="color-pill ${flags === "Active" ? "pill-subnet" : "pill-neutral"}">${flags}</span></span>
-                      </div>
-                    </div>
-                  `;
-                }).join("") + `</div>`;
+            const beTable = (bs.backends || []).length === 0
+              ? `<div style="padding:12px;color:var(--text-muted);font-size:15px;background:var(--bg-surface);border-top:1px solid var(--border-color);">No backends in this backend set.</div>`
+              : `<div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>IP Address</th>
+                        <th>Port</th>
+                        <th>Weight</th>
+                        <th>Offline</th>
+                        <th>Backup</th>
+                        <th>Drain Status</th>
+                        <th>Health</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${bs.backends.map(be => {
+                        const st = (be.health_status || "UNKNOWN").toUpperCase();
+                        const dotColor = st === "OK" ? "#16a34a" : (st === "WARNING" ? "#d97706" : ((st === "CRITICAL" || st === "ERROR") ? "#dc2626" : "#94a3b8"));
+                        return `
+                          <tr>
+                            <td style="white-space:nowrap;"><span class="dot-indicator" style="background:${dotColor};margin-right:6px;"></span>${escapeHtml(be.ip_address || "-")}</td>
+                            <td>${be.port ?? "-"}</td>
+                            <td>${be.weight ?? 1}</td>
+                            <td>${be.is_offline ? "True" : "False"}</td>
+                            <td>${be.is_backup ? "True" : "False"}</td>
+                            <td>${be.is_drain ? "Draining" : "-"}</td>
+                            <td>${lbHealthPillHtml(be.health_status)}</td>
+                          </tr>
+                        `;
+                      }).join("")}
+                    </tbody>
+                  </table>
+                </div>`;
             return `
               <div class="lb-bs-pool-card">
                 <div class="line-section-head">
@@ -13199,16 +14028,66 @@
                     ${lbHealthPillHtml(bs.health_status)}
                   </div>
                 </div>
-                ${beCards}
+                ${beTable}
               </div>
             `;
           }).join("");
+
+      const curNlbTab = (window.lbInnerTab || {})[key] || "details";
+      let nlbPanelHtml = "";
+      if (curNlbTab === "details") {
+        nlbPanelHtml = `
+          <div class="line-stack">
+            ${renderLbFlowBarHtml(lb, ipLabels.join(", "), lb.vcn_name, lb.subnet_name)}
+            <div class="lb-two-col">
+              <div class="line-section">
+                <div class="line-section-head"><span style="color:var(--vcn-accent);">Network &amp; Endpoints</span></div>
+                <div class="line-kv-list">
+                  ${kvRow("VIP IP Addresses", ipLabels.length ? ipLabels.map(escapeHtml).join(", ") : "-")}
+                  ${kvRow("VCN / Subnet", `${escapeHtml(lb.vcn_name)} / ${escapeHtml(lb.subnet_name)}`)}
+                  ${kvRow("NSGs Attached", (lb.nsg_names || []).length ? lb.nsg_names.map(n => `<span class="color-pill pill-nsg">${escapeHtml(n)}</span>`).join(" ") : "None")}
+                  ${kvRow("IP Version", escapeHtml(lb.nlb_ip_version || "-"))}
+                </div>
+              </div>
+              <div class="line-section">
+                <div class="line-section-head"><span style="color:var(--comp-accent);">Configuration &amp; Governance</span></div>
+                <div class="line-kv-list">
+                  ${kvRow("Preserve Source / Destination", lb.is_preserve_source_destination ? "Yes" : "No")}
+                  ${kvRow("Symmetric Hash", lb.is_symmetric_hash_enabled ? "Yes" : "No")}
+                  ${kvRow("Compartment / Region", `${escapeHtml(lb.compartment_name)} / ${escapeHtml(lb.region)}`)}
+                  ${kvRow("Created", escapeHtml(formatUtc(lb.time_created)))}
+                </div>
+              </div>
+            </div>
+          </div>`;
+      } else if (curNlbTab === "listeners") {
+        nlbPanelHtml = `
+          <div class="lb-listeners-box">
+            <div class="line-section-head">
+              <span style="color:var(--subnet-accent);">Listeners (Frontend Entry Points)</span>
+              <span class="color-pill pill-subnet">${listeners.length} Listener(s)</span>
+            </div>
+            <div>${listenerItemsHtml}</div>
+          </div>`;
+      } else if (curNlbTab === "backends") {
+        nlbPanelHtml = `
+          <div class="lb-backends-box">
+            <div class="line-section-head">
+              <span style="color:var(--rt-accent);">Backend Sets &amp; Backend Targets</span>
+              <span class="color-pill pill-rt">${backendSets.length} Backend Set(s) · ${totalBackends} Target(s)</span>
+            </div>
+            <div style="padding:10px;display:flex;flex-direction:column;gap:10px;">${bsBlocks}</div>
+          </div>`;
+      } else if (curNlbTab === "metrics") {
+        nlbPanelHtml = renderOciMetricsTabHtml("nlb", lb.id, "oci_nlb");
+      }
 
       return `
         <div class="vcn-group-card lb-flat-card lb-card-nlb ${isOpen ? "expanded" : ""}" data-lb-item="${escapeAttr(key)}">
           <button type="button" class="vcn-group-header" onclick="toggleLbItem('${escapeAttr(key)}')">
             <div class="vcn-group-left">
               ${chevronSvg()}
+              ${ociMonDotHtml(lb.id, lb.display_name, "Network LB")}
               <span class="icon-badge icon-vcn">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="12" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M12 7.5v9M12 12H5v4.5M12 12h7v4.5"/></svg>
               </span>
@@ -13227,50 +14106,13 @@
             </div>
           </button>
           <div class="vcn-group-body">
-            <div class="line-stack">
-              ${renderLbFlowBarHtml(lb, ipLabels.join(", "), lb.vcn_name, lb.subnet_name)}
-
-              <div class="lb-two-col">
-                <div class="line-section">
-                  <div class="line-section-head"><span style="color:var(--vcn-accent);">Network &amp; Endpoints</span></div>
-                  <div class="line-kv-list">
-                    ${kvRow("VIP IP Addresses", ipLabels.length ? ipLabels.map(escapeHtml).join(", ") : "-")}
-                    ${kvRow("VCN / Subnet", `${escapeHtml(lb.vcn_name)} / ${escapeHtml(lb.subnet_name)}`)}
-                    ${kvRow("NSGs Attached", (lb.nsg_names || []).length ? lb.nsg_names.map(n => `<span class="color-pill pill-nsg">${escapeHtml(n)}</span>`).join(" ") : "None")}
-                    ${kvRow("IP Version", escapeHtml(lb.nlb_ip_version || "-"))}
-                  </div>
-                </div>
-                <div class="line-section">
-                  <div class="line-section-head"><span style="color:var(--comp-accent);">Configuration &amp; Governance</span></div>
-                  <div class="line-kv-list">
-                    ${kvRow("Preserve Source / Destination", lb.is_preserve_source_destination ? "Yes" : "No")}
-                    ${kvRow("Symmetric Hash", lb.is_symmetric_hash_enabled ? "Yes" : "No")}
-                    ${kvRow("Compartment / Region", `${escapeHtml(lb.compartment_name)} / ${escapeHtml(lb.region)}`)}
-                    ${kvRow("Created", escapeHtml(formatUtc(lb.time_created)))}
-                  </div>
-                </div>
-              </div>
-
-              <hr class="lb-section-divider" />
-
-              <div class="lb-listeners-box">
-                <div class="line-section-head">
-                  <span style="color:var(--subnet-accent);">Listeners (Frontend Entry Points)</span>
-                  <span class="color-pill pill-subnet">${listeners.length} Listener(s)</span>
-                </div>
-                <div>${listenerItemsHtml}</div>
-              </div>
-
-              <hr class="lb-section-divider" />
-
-              <div class="lb-backends-box">
-                <div class="line-section-head">
-                  <span style="color:var(--rt-accent);">Backend Sets &amp; Backend Targets</span>
-                  <span class="color-pill pill-rt">${backendSets.length} Backend Set(s) · ${totalBackends} Target(s)</span>
-                </div>
-                <div style="padding:10px;">${bsBlocks}</div>
-              </div>
+            <div class="inner-tabs" style="margin-bottom:10px;">
+              <button type="button" class="inner-tab ${curNlbTab === "details" ? "active" : ""}" onclick="event.stopPropagation(); window.lbInnerTab=window.lbInnerTab||{}; window.lbInnerTab['${escapeAttr(key)}']='details'; renderLbBodyOnly(false);">Details</button>
+              <button type="button" class="inner-tab ${curNlbTab === "listeners" ? "active" : ""}" onclick="event.stopPropagation(); window.lbInnerTab=window.lbInnerTab||{}; window.lbInnerTab['${escapeAttr(key)}']='listeners'; renderLbBodyOnly(false);">Listeners <span class="tab-count">${listeners.length}</span></button>
+              <button type="button" class="inner-tab ${curNlbTab === "backends" ? "active" : ""}" onclick="event.stopPropagation(); window.lbInnerTab=window.lbInnerTab||{}; window.lbInnerTab['${escapeAttr(key)}']='backends'; renderLbBodyOnly(false);">Backend Sets &amp; Backends <span class="tab-count">${totalBackends}</span></button>
+              <button type="button" class="inner-tab ${curNlbTab === "metrics" ? "active" : ""}" onclick="event.stopPropagation(); window.lbInnerTab=window.lbInnerTab||{}; window.lbInnerTab['${escapeAttr(key)}']='metrics'; renderLbBodyOnly(false);">Metrics</button>
             </div>
+            <div class="tab-panel-smooth">${nlbPanelHtml}</div>
           </div>
         </div>
       `;
@@ -13752,6 +14594,7 @@
           <button type="button" class="vcn-group-header drg-acc-head" onclick="toggleDrgItem('${escapeAttr(drg.id)}', this)">
             <div class="vcn-group-left">
               ${chevronSvg()}
+              ${ociMonDotHtml(drg.id, drg.display_name, "DRG")}
               <span class="icon-badge icon-gw"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 12h8M12 8v8"/></svg></span>
               <span class="vcn-group-title">${escapeHtml(drg.display_name)}</span>
               ${drg.tenancy_name ? `<span class="color-pill pill-neutral">${escapeHtml(drg.tenancy_name)}</span>` : ""}
@@ -13882,17 +14725,20 @@
               ? "-"
               : (p2.is_esp_established ? `<span class="status-pill status-enabled">UP</span>` : `<span class="status-pill status-error">DOWN</span>`);
 
-            const attRowsHtml = atts.length
-              ? atts.map(a => `
+            const tunAtts = atts.filter(a => a.network_id === tun.id);
+            const attRowsHtml = tunAtts.length
+              ? tunAtts.map(a => `
                   <tr>
                     <td><span class="color-pill pill-sec">${escapeHtml(a.display_name || "-")}</span></td>
                     <td><span class="color-pill pill-vcn">${escapeHtml(drg.display_name || "-")}</span> ${drg.lifecycle_state ? statePillHtml(drg.lifecycle_state) : ""}</td>
-                    <td>${escapeHtml(a.network_type || "VCN")}</td>
+                    <td>${escapeHtml(a.network_type || "IPSEC_TUNNEL")}</td>
                     <td><span class="color-pill pill-subnet">${escapeHtml(a.network_name || "-")}</span></td>
                     <td>${statePillHtml(a.lifecycle_state)}</td>
                   </tr>
                 `).join("")
-              : `<tr><td colspan="5">DRG <span class="color-pill pill-vcn">${escapeHtml(drg.display_name || "-")}</span> — No network attachments configured</td></tr>`;
+              : `<tr><td colspan="5">DRG <span class="color-pill pill-vcn">${escapeHtml(drg.display_name || "-")}</span> — No DRG attachment linked to this tunnel</td></tr>`;
+
+            const curTunTab = (window.ipsecTunnelInnerTab || {})[tKey] || "overview";
 
             const p1StateHtml = p1.is_ike_established === null || p1.is_ike_established === undefined
               ? `<span class="color-pill pill-neutral">Pending</span>`
@@ -13922,7 +14768,25 @@
               ${tOpen ? `
                 <tr>
                   <td colspan="10" style="padding:12px 14px;background:var(--bg-card-tint);border-left:4px solid ${String(tun.status || "").toUpperCase() === "UP" ? "#16a34a" : "#dc2626"};">
-                    <div class="line-stack">
+                    <div class="inner-tabs" style="margin-bottom:10px;">
+                      <button type="button" class="inner-tab ${curTunTab === "overview" ? "active" : ""}" onclick="event.stopPropagation(); window.ipsecTunnelInnerTab=window.ipsecTunnelInnerTab||{}; window.ipsecTunnelInnerTab['${escapeAttr(tKey)}']='overview'; renderCcBodyOnly(false);">Overview &amp; Parameters</button>
+                      <button type="button" class="inner-tab ${curTunTab === "routes" ? "active" : ""}" onclick="event.stopPropagation(); window.ipsecTunnelInnerTab=window.ipsecTunnelInnerTab||{}; window.ipsecTunnelInnerTab['${escapeAttr(tKey)}']='routes'; renderCcBodyOnly(false);">Routes (${routeRows.length})</button>
+                      <button type="button" class="inner-tab ${curTunTab === "metrics" ? "active" : ""}" onclick="event.stopPropagation(); window.ipsecTunnelInnerTab=window.ipsecTunnelInnerTab||{}; window.ipsecTunnelInnerTab['${escapeAttr(tKey)}']='metrics'; renderCcBodyOnly(false);">Metrics</button>
+                    </div>
+                    ${curTunTab === "metrics" ? renderOciMetricsTabHtml("ipsec_tunnel", tun.id, "oci_vpn") : (curTunTab === "routes" ? `
+                      <div class="line-section inst-card-place">
+                        <div class="line-section-head">
+                          <span style="color:var(--comp-accent);">Routes (Static &amp; BGP Learned / Advertised)</span>
+                          <span class="color-pill pill-comp">${routeRows.length} Route(s)</span>
+                        </div>
+                        <div class="table-wrap">
+                          <table>
+                            <thead><tr><th>Prefix / CIDR</th><th>Advertiser / Source</th><th>AS Path</th><th>Status / Best Path</th><th>Age / Mode</th></tr></thead>
+                            <tbody>${routeRows.length ? routeRows.join("") : `<tr><td colspan="5">No learned BGP or static routes reported on this tunnel.</td></tr>`}</tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ` : `<div class="line-stack">
                       <div class="line-section inst-card-vol">
                         <div class="line-section-head">
                           <span style="color:var(--sec-accent);">CPE, DRG &amp; Attachment Details</span>
@@ -14056,19 +14920,7 @@
                         </div>
                       ` : ""}
 
-                      <div class="line-section inst-card-place">
-                        <div class="line-section-head">
-                          <span style="color:var(--comp-accent);">Routes (Static &amp; BGP Learned / Advertised)</span>
-                          <span class="color-pill pill-comp">${routeRows.length} Route(s)</span>
-                        </div>
-                        <div class="table-wrap">
-                          <table>
-                            <thead><tr><th>Prefix / CIDR</th><th>Advertiser / Source</th><th>AS Path</th><th>Status / Best Path</th><th>Age / Mode</th></tr></thead>
-                            <tbody>${routeRows.length ? routeRows.join("") : `<tr><td colspan="5">No learned BGP or static routes reported on this tunnel.</td></tr>`}</tbody>
-                          </table>
-                        </div>
-                      </div>
-                    </div>
+                    </div>`)}
                   </td>
                 </tr>
               ` : ""}
@@ -14080,6 +14932,7 @@
           <button type="button" class="vcn-group-header" onclick="toggleIpsecItem('${escapeAttr(ipsc.id)}')">
             <div class="vcn-group-left">
               ${chevronSvg()}
+              ${ociMonDotHtml(ipsc.id, ipsc.display_name, "IPSec")}
               <span class="icon-badge icon-vcn">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
               </span>
@@ -14100,7 +14953,7 @@
               <table>
                 <thead>
                   <tr>
-                    <th>Tunnel (Click row to expand Peer, Attachments, Parameters &amp; Routes)</th>
+                    <th>Tunnel (Click row to expand Peer, Attachments, Parameters, Routes &amp; Metrics)</th>
                     <th>Status</th>
                     <th>Peer IP (Oracle)</th>
                     <th>CPE IP</th>
@@ -14299,6 +15152,8 @@
                   pHtml = maps.length === 0 ? `<div class="empty-state" style="padding:14px;">No Cross-Connect Mappings configured.</div>` : `<div class="table-wrap"><table><thead><tr><th>Cross-Connect / Group</th><th>VLAN</th><th>Customer BGP IP</th><th>Oracle BGP IP</th><th>Customer IPv6</th><th>Oracle IPv6</th></tr></thead><tbody>${maps.map(m => `<tr><td>${formatOcidCopy(m.cross_connect_or_group_id)}</td><td>${m.vlan ?? "-"}</td><td>${escapeHtml(m.customer_bgp_peering_ip)}</td><td>${escapeHtml(m.oracle_bgp_peering_ip)}</td><td>${escapeHtml(m.customer_bgp_peering_ipv6)}</td><td>${escapeHtml(m.oracle_bgp_peering_ipv6)}</td></tr>`).join("")}</tbody></table></div>`;
                 } else if (curTab === "prefixes") {
                   pHtml = `<div class="table-wrap"><table><thead><tr><th>Public Prefix CIDR</th><th>Verification State</th></tr></thead><tbody>${pfxs.length ? pfxs.map(p => `<tr><td>${escapeHtml(p.cidr_block)}</td><td>${statePillHtml(p.verification_state)}</td></tr>`).join("") : `<tr><td colspan="2">No public prefixes (Private Virtual Circuit). Routing Policy: ${(vc.routing_policy || []).map(escapeHtml).join(", ") || "Default"}</td></tr>`}</tbody></table></div>`;
+                } else if (curTab === "metrics") {
+                  pHtml = renderOciMetricsTabHtml("fastconnect", vc.id, "oci_fastconnect");
                 } else {
                   const ft = Object.entries(vc.freeform_tags || {});
                   const dt = Object.entries(vc.defined_tags || {});
@@ -14307,11 +15162,11 @@
                 return `
                   <div class="vcn-group-card fc-item-card ${isOpen ? "expanded" : ""}" data-fc-item="${escapeAttr(key)}">
                     <button type="button" class="vcn-group-header" onclick="toggleFcItem('${escapeAttr(key)}')">
-                      <div class="vcn-group-left">${chevronSvg()}<span class="vcn-group-title">${escapeHtml(vc.display_name)}</span><span class="color-pill pill-vcn">${escapeHtml(vc.type)}</span><span class="color-pill pill-gw">${escapeHtml(vc.bandwidth_shape_name)}</span></div>
+                      <div class="vcn-group-left">${chevronSvg()}${ociMonDotHtml(vc.id, vc.display_name, "FastConnect")}<span class="vcn-group-title">${escapeHtml(vc.display_name)}</span><span class="color-pill pill-vcn">${escapeHtml(vc.type)}</span><span class="color-pill pill-gw">${escapeHtml(vc.bandwidth_shape_name)}</span></div>
                       <div class="vcn-group-right"><span class="color-pill pill-rt">DRG: ${escapeHtml(vc.gateway_name)}</span><span class="color-pill pill-comp">${escapeHtml(vc.compartment_name)}</span>${statePillHtml(vc.bgp_session_state)}${statePillHtml(vc.lifecycle_state)}</div>
                     </button>
                     <div class="vcn-group-body">
-                      <div class="inner-tabs" style="margin-bottom:12px;">${fTabBtn("details", "Details")}${fTabBtn("mappings", "BGP & Mappings", maps.length)}${fTabBtn("prefixes", "Prefixes & Routing", pfxs.length)}${fTabBtn("tags", "Tags")}</div>
+                      <div class="inner-tabs" style="margin-bottom:12px;">${fTabBtn("details", "Details")}${fTabBtn("mappings", "BGP & Mappings", maps.length)}${fTabBtn("prefixes", "Prefixes & Routing", pfxs.length)}${fTabBtn("metrics", "Metrics")}${fTabBtn("tags", "Tags")}</div>
                       <div class="tab-panel-smooth">${pHtml}</div>
                     </div>
                   </div>`;
@@ -14325,7 +15180,7 @@
                 return `
                   <div class="vcn-group-card fc-item-card ${isOpen ? "expanded" : ""}" data-fc-item="${escapeAttr(key)}">
                     <button type="button" class="vcn-group-header" onclick="toggleFcItem('${escapeAttr(key)}')">
-                      <div class="vcn-group-left">${chevronSvg()}<span class="vcn-group-title">${escapeHtml(g.display_name)}</span><span class="color-pill pill-vcn">MACsec: ${escapeHtml(g.macsec_state)}</span></div>
+                      <div class="vcn-group-left">${chevronSvg()}${ociMonDotHtml(g.id, g.display_name, "Cross Connect Group")}<span class="vcn-group-title">${escapeHtml(g.display_name)}</span><span class="color-pill pill-vcn">MACsec: ${escapeHtml(g.macsec_state)}</span></div>
                       <div class="vcn-group-right"><span class="color-pill pill-comp">${escapeHtml(g.compartment_name)}</span><span class="color-pill pill-neutral">${escapeHtml(g.region)}</span>${statePillHtml(g.lifecycle_state)}</div>
                     </button>
                     <div class="vcn-group-body"><div class="table-wrap"><table><thead><tr><th>Name</th><th>OCID</th><th>Customer Ref</th><th>Physical Device</th><th>Logical Device</th><th>Min Links</th><th>QoS</th><th>Created</th><th>State</th></tr></thead><tbody><tr><td>${escapeHtml(g.display_name)}</td><td>${formatOcidCopy(g.id)}</td><td>${escapeHtml(g.customer_reference_name)}</td><td>${escapeHtml(g.oci_physical_device_name)}</td><td>${escapeHtml(g.oci_logical_device_name)}</td><td>${g.minimum_links ?? "-"}</td><td>${g.is_qos_enabled ? "Enabled" : "Disabled"}</td><td>${escapeHtml(formatUtc(g.time_created))}</td><td>${statePillHtml(g.lifecycle_state)}</td></tr></tbody></table></div></div>
@@ -14341,7 +15196,7 @@
                 return `
                   <div class="vcn-group-card fc-item-card ${isOpen ? "expanded" : ""}" data-fc-item="${escapeAttr(key)}">
                     <button type="button" class="vcn-group-header" onclick="toggleFcItem('${escapeAttr(key)}')">
-                      <div class="vcn-group-left">${chevronSvg()}<span class="vcn-group-title">${escapeHtml(cc.display_name)}</span><span class="color-pill pill-gw">${escapeHtml(cc.port_speed_shape_name)}</span></div>
+                      <div class="vcn-group-left">${chevronSvg()}${ociMonDotHtml(cc.id, cc.display_name, "Cross Connect")}<span class="vcn-group-title">${escapeHtml(cc.display_name)}</span><span class="color-pill pill-gw">${escapeHtml(cc.port_speed_shape_name)}</span></div>
                       <div class="vcn-group-right"><span class="color-pill pill-subnet">${escapeHtml(cc.location_name)}</span><span class="color-pill pill-comp">${escapeHtml(cc.compartment_name)}</span>${statePillHtml(st.interface_state || cc.lifecycle_state)}</div>
                     </button>
                     <div class="vcn-group-body"><div class="table-wrap"><table><thead><tr><th>Name</th><th>OCID</th><th>Group</th><th>Location</th><th>Port</th><th>Speed</th><th>Interface State</th><th>Light Level</th><th>Encryption</th><th>State</th></tr></thead><tbody><tr><td>${escapeHtml(cc.display_name)}</td><td>${formatOcidCopy(cc.id)}</td><td>${escapeHtml(cc.cross_connect_group_name)}</td><td>${escapeHtml(cc.location_name)}</td><td>${escapeHtml(cc.port_name)}</td><td>${escapeHtml(cc.port_speed_shape_name)}</td><td>${statePillHtml(st.interface_state)}</td><td>${escapeHtml(st.light_level_indicator || "-")} (${st.light_level_ind_bm ?? "-"} dBm)</td><td>${escapeHtml(st.encryption_status || "-")}</td><td>${statePillHtml(cc.lifecycle_state)}</td></tr></tbody></table></div></div>
@@ -14445,6 +15300,7 @@
               <button type="button" class="vcn-group-header" onclick="if(window._ccApiExp.has('${escapeAttr(api.id)}'))window._ccApiExp.delete('${escapeAttr(api.id)}');else window._ccApiExp.add('${escapeAttr(api.id)}');renderCcBodyOnly(false);">
                 <div class="vcn-group-left">
                   ${chevronSvg()}
+                  ${ociMonDotHtml(api.id, api.display_name, "API")}
                   <span style="color:var(--text-primary);font-weight:400;font-size:16.7px;">${escapeHtml(api.display_name)}</span>
                   <span class="color-pill pill-vcn">${escapeHtml(api.specification_type || "OpenAPI")}</span>
                 </div>
@@ -14492,6 +15348,7 @@
               <button type="button" class="vcn-group-header" onclick="if(window._ccGwExp.has('${escapeAttr(gw.id)}'))window._ccGwExp.delete('${escapeAttr(gw.id)}');else window._ccGwExp.add('${escapeAttr(gw.id)}');renderCcBodyOnly(false);">
                 <div class="vcn-group-left">
                   ${chevronSvg()}
+                  ${ociMonDotHtml(gw.id, gw.display_name, "API Gateway")}
                   <span style="color:var(--text-primary);font-weight:400;font-size:16.7px;">${escapeHtml(gw.display_name)}</span>
                   <span class="color-pill ${gw.endpoint_type === "PUBLIC" ? "pill-gw" : "pill-subnet"}">${escapeHtml(gw.endpoint_type)}</span>
                   <span class="color-pill pill-neutral">${escapeHtml((gw.ip_addresses || []).join(", ") || gw.hostname || "-")}</span>
@@ -14511,7 +15368,8 @@
                       <div class="line-kv-row"><span class="line-kv-label">Hostname</span><span class="line-kv-val"><code>${escapeHtml(gw.hostname || "-")}</code></span></div>
                       <div class="line-kv-row"><span class="line-kv-label">IP Address(es)</span><span class="line-kv-val"><code>${escapeHtml((gw.ip_addresses || []).join(", ") || "-")}</code></span></div>
                       <div class="line-kv-row"><span class="line-kv-label">Subnet / NSGs</span><span class="line-kv-val">${escapeHtml(gw.subnet_name || "-")} / ${escapeHtml((gw.nsg_names || []).join(", ") || "None")}</span></div>
-                      <div class="line-kv-row"><span class="line-kv-label">Certificate OCID</span><span class="line-kv-val"><code>${escapeHtml(gw.certificate_id || "Oracle Managed")}</code></span></div>
+                      <div class="line-kv-row"><span class="line-kv-label">Applied Certificate</span><span class="line-kv-val">${gw.certificate_info && (gw.certificate_info.name || gw.certificate_info.valid_to) ? renderOciCertPillHtml(gw.certificate_info) : `<code>${escapeHtml(gw.certificate_id || "Oracle Managed")}</code>`}</span></div>
+                      ${gw.certificate_info && (gw.certificate_info.valid_from || gw.certificate_info.valid_to) ? `<div class="line-kv-row"><span class="line-kv-label">Certificate Validity</span><span class="line-kv-val">${gw.certificate_info.valid_from ? escapeHtml(formatUtc(gw.certificate_info.valid_from)) : "-"} → ${gw.certificate_info.valid_to ? escapeHtml(formatUtc(gw.certificate_info.valid_to)) : "-"} (${gw.certificate_info.days_remaining ?? "-"}d left)</span></div>` : ""}
                     </div>
                   </div>
                   <div class="line-section inst-card-compute">

@@ -1364,14 +1364,14 @@ async def _poll_single_snmp_target_impl(
 
         # Host Reboot / Restart / Recovery Detection
         if prev.get("status") == "Down":
-            _record_event("RECOVERED", disp_host_name, f"Host '{disp_host_name}' ({host}) recovered and is back online")
+            _record_event("RECOVERED", disp_host_name, f"Host Status: Down -> Online; Host: {disp_host_name} ({host})")
 
         prev_ticks = _to_int(prev.get("uptime_ticks")) or 0
         host_restarted = False
         if prev_ticks > 0 and uptime_ticks < prev_ticks:
             host_restarted = True
-            last_reboot_reason = f"Uptime reset detected ({_format_uptime(prev_ticks)} -> {uptime_str}) at {now_iso}"
-            _record_event("RESTARTED", sys_name, last_reboot_reason)
+            last_reboot_reason = f"Uptime: {_format_uptime(prev_ticks)} -> {uptime_str}; Host Status: Rebooted at {now_iso}"
+            _record_event("RESTARTED", disp_host_name, last_reboot_reason)
 
         for svc_name in req_services:
             needle = svc_name.lower()
@@ -1387,18 +1387,20 @@ async def _poll_single_snmp_target_impl(
             if not matched:
                 s_state = "Stopped"
                 if old_state and old_state not in ("Stopped", ""):
-                    _record_event("STOPPED", svc_name, f"Service '{svc_name}' stopped (no active processes in SNMP process table)")
+                    _record_event("STOPPED", svc_name, f"Service Status: {old_state} -> Stopped; Active PIDs: {','.join(map(str, old_pids[:5])) or '-'} -> None")
             elif any(p["is_hung"] for p in matched):
                 s_state = "Hung"
                 if old_state != "Hung":
-                    _record_event("HUNG", svc_name, f"Service '{svc_name}' entered notRunnable/hung state (PIDs: {', '.join(map(str, pids[:5]))})")
+                    _record_event("HUNG", svc_name, f"Service Status: {old_state or 'Running'} -> Hung; Active PIDs: {','.join(map(str, pids[:5]))}")
             elif old_pids and pids and set(pids) != set(old_pids) and not (set(pids) & set(old_pids)):
                 s_state = "Restarted"
-                _record_event("RESTARTED", svc_name, f"Service '{svc_name}' restarted (PID {','.join(map(str, old_pids[:3]))} -> {','.join(map(str, pids[:3]))})")
+                _record_event("RESTARTED", svc_name, f"Service Status: {old_state or 'Running'} -> Restarted; Active PIDs: {','.join(map(str, old_pids[:3]))} -> {','.join(map(str, pids[:3]))}")
             else:
                 s_state = "Running"
-                if old_state in ("Stopped", "Hung"):
-                    _record_event("RECOVERED", svc_name, f"Service '{svc_name}' recovered cleanly (PID {','.join(map(str, pids[:3]))})")
+                if not old_state and prev_svc_states:
+                    _record_event("NEW_FOUND", svc_name, f"Service Discovery: Not Monitored -> Running; Active PIDs: - -> {','.join(map(str, pids[:5]))}")
+                elif old_state in ("Stopped", "Hung"):
+                    _record_event("STARTED", svc_name, f"Service Status: {old_state} -> Running; Active PIDs: {','.join(map(str, old_pids[:3])) or 'None'} -> {','.join(map(str, pids[:3]))}")
 
             cur_svc_states[svc_name] = s_state
             tot_mem_mb = round(sum(p["mem_mb"] for p in matched), 1)
@@ -1546,12 +1548,16 @@ async def _poll_single_snmp_target_impl(
 
         if cpu_pct >= cpu_warn:
             sev = "critical" if cpu_pct >= cpu_crit else "warning"
+            prev_cpu = prev.get("cpu_percent")
+            prev_cpu_s = f"{prev_cpu}%" if prev_cpu is not None else "Normal"
             active_alerts.append({"key": "high_cpu", "severity": sev, "event_type": "HIGH_CPU", "kind": "HIGH_CPU", "subject": "CPU Utilization", "title": f"High CPU ({cpu_pct}%)", "detail": f"Threshold {cpu_warn}%", "message": f"High CPU utilization ({cpu_pct}%)", "time_iso": now_iso})
-            _record_event("HIGH_CPU", sys_name, f"CPU utilization at {cpu_pct}%")
+            _record_event("HIGH_CPU", disp_host_name, f"CPU Utilization: {prev_cpu_s} -> {cpu_pct}% (Threshold: {cpu_warn}%)")
         if mem_pct >= mem_warn:
             sev = "critical" if mem_pct >= mem_crit else "warning"
+            prev_mem = prev.get("memory_percent")
+            prev_mem_s = f"{prev_mem}%" if prev_mem is not None else "Normal"
             active_alerts.append({"key": "high_mem", "severity": sev, "event_type": "HIGH_MEM", "kind": "HIGH_MEM", "subject": "Memory Utilization", "title": f"High Memory ({mem_pct}%)", "detail": f"Threshold {mem_warn}%", "message": f"High Memory utilization ({mem_pct}%)", "time_iso": now_iso})
-            _record_event("HIGH_MEM", sys_name, f"Memory utilization at {mem_pct}%")
+            _record_event("HIGH_MEM", disp_host_name, f"Memory Utilization: {prev_mem_s} -> {mem_pct}% (Threshold: {mem_warn}%)")
         for s in restarted_svcs:
             active_alerts.append({"key": f"svc_restarted_{s['name']}", "severity": "warning", "event_type": "RESTARTED", "kind": "RESTARTED", "subject": s["name"], "title": f"Service '{s['name']}' Restarted", "detail": f"PIDs: {', '.join(map(str, s.get('pids') or []))}", "message": f"Service '{s['name']}' restarted", "time_iso": now_iso})
         for s in stopped_svcs:
@@ -1649,7 +1655,7 @@ async def _poll_single_snmp_target_impl(
                 action="DOWN",
                 severity="critical",
                 summary=f"{err_disp_name} ({host}): Unreachable / Down",
-                details=str(exc),
+                details=f"Host Status: {prev.get('status') or 'Healthy'} -> Down / Unreachable; Reason: {exc}",
                 source="snmp_poll",
                 ts=now_ts,
                 environment=env_role,

@@ -38,8 +38,8 @@ let isOsSyncing = false;
 async function syncOracleServicesNow() {
   if (isOsSyncing) return;
   isOsSyncing = true;
-  renderOracleServicesControlsAndBody(false);
   try {
+    renderOracleServicesControlsAndBody(false);
     const reg = (osTenancyFilter !== "ALL" && osRegionFilter) ? osRegionFilter : "ALL";
     const qs = `?tenancy_id=${encodeURIComponent(osTenancyFilter)}&region=${encodeURIComponent(reg)}`;
     const jobs = [fetch(`${API_BASE}/oracle-services/oci/sync${qs}`, { method: "POST" }).then(r => r.ok ? r.json() : null)];
@@ -53,7 +53,7 @@ async function syncOracleServicesNow() {
   } catch (_) {
   } finally {
     isOsSyncing = false;
-    renderOracleServicesControlsAndBody(false);
+    try { renderOracleServicesControlsAndBody(false); } catch (_) {}
   }
 }
 let okeMonHoursByCluster = {};
@@ -557,6 +557,7 @@ function renderOkeClusterCard(c) {
       <button type="button" class="vcn-group-header" onclick="toggleOkeCluster('${escapeAttr(c.id)}')">
         <div class="vcn-group-left">
           ${chevronSvg()}
+          ${typeof ociMonDotHtml === "function" ? ociMonDotHtml(c.id, c.display_name || c.name, "OKE Cluster") : ""}
           <span class="vcn-group-title">${escapeHtml(c.display_name)}</span>
           <span class="color-pill pill-vcn">${escapeHtml(c.kubernetes_version)}</span>
           <span class="color-pill pill-rt">${escapeHtml(c.cluster_type)}</span>
@@ -752,7 +753,7 @@ function renderOracleServicesBodyOnly(animate = false) {
       return `
         <div class="vcn-group-card os-item-card ${isOpen ? "expanded" : ""}" data-os-item="${escapeAttr(key)}">
           <button type="button" class="vcn-group-header" onclick="toggleOsItem('${escapeAttr(key)}')">
-            <div class="vcn-group-left">${chevronSvg()}<span class="vcn-group-title">${escapeHtml(app.display_name)}</span><span class="color-pill pill-vcn">${fns.length} Function(s)</span></div>
+            <div class="vcn-group-left">${chevronSvg()}${typeof ociMonDotHtml === "function" ? ociMonDotHtml(app.id, app.display_name, "Functions App") : ""}<span class="vcn-group-title">${escapeHtml(app.display_name)}</span><span class="color-pill pill-vcn">${fns.length} Function(s)</span></div>
             <div class="vcn-group-right"><span class="color-pill pill-subnet">${escapeHtml(app.shape)}</span>${_osLocPills(app)}${statePillHtml(app.lifecycle_state)}</div>
           </button>
           <div class="vcn-group-body">
@@ -801,7 +802,7 @@ function renderOracleServicesBodyOnly(animate = false) {
       return `
         <div class="vcn-group-card os-item-card ${isOpen ? "expanded" : ""}" data-os-item="${escapeAttr(key)}">
           <button type="button" class="vcn-group-header" onclick="toggleOsItem('${escapeAttr(key)}')">
-            <div class="vcn-group-left">${chevronSvg()}<span class="vcn-group-title">${escapeHtml(ci.display_name)}</span><span class="color-pill pill-vcn">${escapeHtml(ci.shape)}</span></div>
+            <div class="vcn-group-left">${chevronSvg()}${typeof ociMonDotHtml === "function" ? ociMonDotHtml(ci.id, ci.display_name, "Container Instance") : ""}<span class="vcn-group-title">${escapeHtml(ci.display_name)}</span><span class="color-pill pill-vcn">${escapeHtml(ci.shape)}</span></div>
             <div class="vcn-group-right">${ci.cpu_percent !== null && ci.cpu_percent !== undefined ? `<span class="color-pill pill-subnet">CPU: ${ci.cpu_percent}%</span>` : ""}${ci.memory_percent !== null && ci.memory_percent !== undefined ? `<span class="color-pill pill-vcn">Mem: ${ci.memory_percent}%</span>` : ""}<span class="color-pill pill-subnet">${cts.length} Container(s)</span>${_osLocPills(ci)}${statePillHtml(ci.lifecycle_state)}</div>
           </button>
           <div class="vcn-group-body">
@@ -846,7 +847,7 @@ function renderOracleServicesBodyOnly(animate = false) {
       return `
         <div class="vcn-group-card os-item-card ${isOpen ? "expanded" : ""}" data-os-item="${escapeAttr(key)}">
           <button type="button" class="vcn-group-header" onclick="toggleOsItem('${escapeAttr(key)}')">
-            <div class="vcn-group-left">${chevronSvg()}<span class="vcn-group-title">${escapeHtml(ar.display_name)}</span><span class="color-pill pill-vcn">${escapeHtml(ar.repository_type)}</span></div>
+            <div class="vcn-group-left">${chevronSvg()}${typeof ociMonDotHtml === "function" ? ociMonDotHtml(ar.id, ar.display_name, "Artifact Registry") : ""}<span class="vcn-group-title">${escapeHtml(ar.display_name)}</span><span class="color-pill pill-vcn">${escapeHtml(ar.repository_type)}</span></div>
             <div class="vcn-group-right"><span class="color-pill pill-subnet">${arts.length} Artifact(s)</span>${_osLocPills(ar)}${statePillHtml(ar.lifecycle_state)}</div>
           </button>
           <div class="vcn-group-body">
@@ -892,7 +893,7 @@ function renderOracleServicesBodyOnly(animate = false) {
       return `
         <div class="vcn-group-card os-item-card ${isOpen ? "expanded" : ""}" data-os-item="${escapeAttr(key)}">
           <button type="button" class="vcn-group-header" onclick="toggleOsItem('${escapeAttr(key)}')">
-            <div class="vcn-group-left">${chevronSvg()}<span class="vcn-group-title">${escapeHtml(repo.display_name)}</span><span class="color-pill ${repo.is_public ? "pill-gw" : "pill-neutral"}">${repo.is_public ? "Public" : "Private"}</span></div>
+            <div class="vcn-group-left">${chevronSvg()}${typeof ociMonDotHtml === "function" ? ociMonDotHtml(repo.id || repo.display_name, repo.display_name, "Container Registry") : ""}<span class="vcn-group-title">${escapeHtml(repo.display_name)}</span><span class="color-pill ${repo.is_public ? "pill-gw" : "pill-neutral"}">${repo.is_public ? "Public" : "Private"}</span></div>
             <div class="vcn-group-right"><span class="color-pill pill-subnet">${repo.image_count} Image(s)</span><span class="color-pill pill-rt">${repo.billable_size_in_gbs} GB</span>${_osLocPills(repo)}${statePillHtml(repo.lifecycle_state)}</div>
           </button>
           <div class="vcn-group-body">
@@ -950,7 +951,7 @@ function renderOracleServicesBodyOnly(animate = false) {
           return `
             <div class="vcn-group-card os-item-card ${isOpen ? "expanded" : ""}" data-os-item="${escapeAttr(key)}">
               <button type="button" class="vcn-group-header" onclick="toggleOsItem('${escapeAttr(key)}')">
-                <div class="vcn-group-left">${chevronSvg()}<span class="vcn-group-title">${escapeHtml(st.display_name)}</span><span class="color-pill pill-rt">Pool: ${escapeHtml(st.stream_pool_name)}</span></div>
+                <div class="vcn-group-left">${chevronSvg()}${typeof ociMonDotHtml === "function" ? ociMonDotHtml(st.id, st.display_name, "Stream") : ""}<span class="vcn-group-title">${escapeHtml(st.display_name)}</span><span class="color-pill pill-rt">Pool: ${escapeHtml(st.stream_pool_name)}</span></div>
                 <div class="vcn-group-right"><span class="color-pill pill-subnet">${st.partitions} Partition(s)</span><span class="color-pill pill-neutral">Read: ${st.read_throughput_mbps ?? (st.partitions * 2)} MB/s · Write: ${st.write_throughput_mbps ?? (st.partitions * 1)} MB/s</span>${_osLocPills(st)}${statePillHtml(st.lifecycle_state)}</div>
               </button>
               <div class="vcn-group-body">
@@ -1001,7 +1002,7 @@ function renderOracleServicesBodyOnly(animate = false) {
           return `
             <div class="vcn-group-card os-item-card ${isOpen ? "expanded" : ""}" data-os-item="${escapeAttr(key)}">
               <button type="button" class="vcn-group-header" onclick="toggleOsItem('${escapeAttr(key)}')">
-                <div class="vcn-group-left">${chevronSvg()}<span class="vcn-group-title">${escapeHtml(sp.display_name)}</span><span class="color-pill ${sp.is_private ? "pill-neutral" : "pill-gw"}">${sp.is_private ? "Private" : "Public"}</span></div>
+                <div class="vcn-group-left">${chevronSvg()}${typeof ociMonDotHtml === "function" ? ociMonDotHtml(sp.id, sp.display_name, "Stream Pool") : ""}<span class="vcn-group-title">${escapeHtml(sp.display_name)}</span><span class="color-pill ${sp.is_private ? "pill-neutral" : "pill-gw"}">${sp.is_private ? "Private" : "Public"}</span></div>
                 <div class="vcn-group-right">${_osLocPills(sp)}${statePillHtml(sp.lifecycle_state)}</div>
               </button>
               <div class="vcn-group-body">
@@ -1033,7 +1034,7 @@ function renderOracleServicesBodyOnly(animate = false) {
           return `
             <div class="vcn-group-card os-item-card ${isOpen ? "expanded" : ""}" data-os-item="${escapeAttr(key)}">
               <button type="button" class="vcn-group-header" onclick="toggleOsItem('${escapeAttr(key)}')">
-                <div class="vcn-group-left">${chevronSvg()}<span class="vcn-group-title">${escapeHtml(kc.display_name)}</span></div>
+                <div class="vcn-group-left">${chevronSvg()}${typeof ociMonDotHtml === "function" ? ociMonDotHtml(kc.id, kc.display_name, "Kafka Connect") : ""}<span class="vcn-group-title">${escapeHtml(kc.display_name)}</span></div>
                 <div class="vcn-group-right">${_osLocPills(kc)}<span class="color-pill pill-neutral">${escapeHtml(formatUtc(kc.time_created))}</span>${statePillHtml(kc.lifecycle_state)}</div>
               </button>
               <div class="vcn-group-body">
@@ -1069,7 +1070,7 @@ function renderOracleServicesBodyOnly(animate = false) {
           return `
             <div class="vcn-group-card os-item-card ${isOpen ? "expanded" : ""}" data-os-item="${escapeAttr(key)}">
               <button type="button" class="vcn-group-header" onclick="toggleOsItem('${escapeAttr(key)}')">
-                <div class="vcn-group-left">${chevronSvg()}<span class="vcn-group-title">${escapeHtml(cn.display_name)}</span><span class="color-pill pill-vcn">${escapeHtml(cn.source_kind)} → ${escapeHtml(cn.target_kind)}</span></div>
+                <div class="vcn-group-left">${chevronSvg()}${typeof ociMonDotHtml === "function" ? ociMonDotHtml(cn.id, cn.display_name, "Connector") : ""}<span class="vcn-group-title">${escapeHtml(cn.display_name)}</span><span class="color-pill pill-vcn">${escapeHtml(cn.source_kind)} → ${escapeHtml(cn.target_kind)}</span></div>
                 <div class="vcn-group-right">${_osLocPills(cn)}<span class="color-pill pill-neutral">${escapeHtml(formatUtc(cn.time_created))}</span>${statePillHtml(cn.lifecycle_state)}</div>
               </button>
               <div class="vcn-group-body">
@@ -1153,7 +1154,7 @@ function renderOracleServicesBodyOnly(animate = false) {
       return `
         <div class="vcn-group-card os-item-card ${isOpen ? "expanded" : ""}" data-os-item="${escapeAttr(key)}">
           <button type="button" class="vcn-group-header" onclick="toggleOsItem('${escapeAttr(key)}')">
-            <div class="vcn-group-left">${chevronSvg()}<span class="vcn-group-title">${escapeHtml(qItem.display_name)}</span><span class="color-pill pill-rt">DLQ Max: ${qItem.dead_letter_queue_delivery_count ?? "-"}</span></div>
+            <div class="vcn-group-left">${chevronSvg()}${typeof ociMonDotHtml === "function" ? ociMonDotHtml(qItem.id, qItem.display_name, "Queue") : ""}<span class="vcn-group-title">${escapeHtml(qItem.display_name)}</span><span class="color-pill pill-rt">DLQ Max: ${qItem.dead_letter_queue_delivery_count ?? "-"}</span></div>
             <div class="vcn-group-right"><span class="color-pill pill-subnet">Visible: ${sq.visible_messages ?? qItem.visible_messages ?? 0}</span><span class="color-pill pill-nsg">Channels: ${chs.length}</span>${_osLocPills(qItem)}${statePillHtml(qItem.lifecycle_state)}</div>
           </button>
           <div class="vcn-group-body">

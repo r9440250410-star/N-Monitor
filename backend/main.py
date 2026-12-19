@@ -3,8 +3,13 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import shutil
+import sqlite3
 import sys
+import time
 import uuid
+
+_APP_START_TS = time.time()
 
 
 class _ResilientStream:
@@ -104,12 +109,22 @@ CONNECTIVITY_CACHE_FILE = os.path.join(BASE_DIR, "connectivity_cache.json")
 SECURITY_CACHE_FILE = os.path.join(BASE_DIR, "security_cache.json")
 OCI_DB_CACHE_FILE = os.path.join(BASE_DIR, "oci_db_cache.json")
 OKE_METRICS_HISTORY_FILE = os.path.join(BASE_DIR, "oke_metrics_history.json")
+OCI_METRICS_HISTORY_FILE = os.path.join(BASE_DIR, "oci_metrics_history.json")
 ORACLE_SERVICES_CACHE_FILE = os.path.join(BASE_DIR, "oracle_services_cache.json")
 FRONTEND_OCI_DB_JS = os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "oci_db.js"))
 FRONTEND_ORACLE_SERVICES_JS = os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "oracle_services.js"))
 FRONTEND_INDEX = os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "index.html"))
 
 sync_lock = asyncio.Lock()
+_domain_locks: Dict[str, asyncio.Lock] = {}
+
+
+def _get_domain_lock(domain: str) -> asyncio.Lock:
+    lk = _domain_locks.get(domain)
+    if lk is None:
+        lk = asyncio.Lock()
+        _domain_locks[domain] = lk
+    return lk
 
 
 def empty_network_cache() -> Dict[str, Any]:
@@ -128,6 +143,7 @@ def empty_network_cache() -> Dict[str, Any]:
         "security_lists": [],
         "nsgs": [],
         "gateways": [],
+        "private_service_accesses": [],
     }
 
 
@@ -284,6 +300,7 @@ def _compute_summary(cache: Dict[str, Any]) -> Dict[str, int]:
         "nsgs": len(nsgs),
         "nsg_rules": nsg_rules_count,
         "gateways": len(cache.get("gateways", [])),
+        "private_service_accesses": len(cache.get("private_service_accesses", [])),
     }
 
 
@@ -829,6 +846,7 @@ def _sync_all_tenancies_blocking() -> Dict[str, Any]:
                 cache["security_lists"].extend(res["security_lists"])
                 cache["nsgs"].extend(res["nsgs"])
                 cache["gateways"].extend(res["gateways"])
+                cache["private_service_accesses"].extend(res.get("private_service_accesses", []))
 
                 tenancy["auth_status"] = "Authenticated"
                 tenancy["auth_message"] = (
@@ -882,32 +900,32 @@ def _sync_all_tenancies_blocking() -> Dict[str, Any]:
 
 
 async def run_sync_locked() -> Dict[str, Any]:
-    async with sync_lock:
+    async with _get_domain_lock("network"):
         return await asyncio.to_thread(_sync_all_tenancies_blocking)
 
 
 async def run_compute_sync_locked() -> Dict[str, Any]:
-    async with sync_lock:
+    async with _get_domain_lock("compute"):
         return await asyncio.to_thread(_sync_compute_blocking)
 
 
 async def run_storage_sync_locked() -> Dict[str, Any]:
-    async with sync_lock:
+    async with _get_domain_lock("storage"):
         return await asyncio.to_thread(_sync_storage_blocking)
 
 
 async def run_lb_sync_locked() -> Dict[str, Any]:
-    async with sync_lock:
+    async with _get_domain_lock("lb"):
         return await asyncio.to_thread(_sync_lb_blocking)
 
 
 async def run_connectivity_sync_locked() -> Dict[str, Any]:
-    async with sync_lock:
+    async with _get_domain_lock("connectivity"):
         return await asyncio.to_thread(_sync_connectivity_blocking)
 
 
 async def run_oci_db_sync_locked() -> Dict[str, Any]:
-    async with sync_lock:
+    async with _get_domain_lock("databases"):
         return await asyncio.to_thread(_sync_oci_db_blocking)
 
 
@@ -1006,7 +1024,7 @@ async def periodic_instance_metrics_loop() -> None:
     await asyncio.sleep(3)
     while True:
         try:
-            if not sync_lock.locked():
+            if not _get_domain_lock("connectivity").locked():
                 await asyncio.to_thread(_refresh_instance_metrics_blocking)
         except Exception:
             pass
@@ -1031,6 +1049,7 @@ async def lifespan(_app: FastAPI):
     task = asyncio.create_task(periodic_oci_sync_loop())
     inst_metrics_task = asyncio.create_task(periodic_instance_metrics_loop())
     ipsec_status_task = asyncio.create_task(periodic_ipsec_status_loop())
+    backup_task = asyncio.create_task(periodic_backup_loop())
     await start_firewall_engine()
     await start_snmp_engine()
     start_costing_scheduler()
@@ -1042,7 +1061,7 @@ async def lifespan(_app: FastAPI):
         await stop_costing_scheduler()
         await stop_snmp_engine()
         await stop_firewall_engine()
-        for bg in (task, inst_metrics_task, ipsec_status_task):
+        for bg in (task, inst_metrics_task, ipsec_status_task, backup_task):
             bg.cancel()
             try:
                 await bg
@@ -1126,9 +1145,166 @@ def serve_logo():
     raise HTTPException(status_code=404, detail="Logo not found.")
 
 
+BACKUP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "backups")
+BACKUP_KEEP_LAST = 7
+
+
+def _list_backups_blocking() -> List[Dict[str, Any]]:
+    if not os.path.isdir(BACKUP_DIR):
+        return []
+    out: List[Dict[str, Any]] = []
+    for entry in sorted(os.listdir(BACKUP_DIR), reverse=True):
+        full = os.path.join(BACKUP_DIR, entry)
+        if not os.path.isdir(full) or not entry.startswith("backup_"):
+            continue
+        files = []
+        tot_bytes = 0
+        for root, _dirs, fnames in os.walk(full):
+            for fn in fnames:
+                fp = os.path.join(root, fn)
+                try:
+                    sz = os.path.getsize(fp)
+                except OSError:
+                    sz = 0
+                tot_bytes += sz
+                files.append(os.path.relpath(fp, full))
+        out.append({
+            "name": entry,
+            "path": full,
+            "created_at": datetime.fromtimestamp(os.path.getmtime(full), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "file_count": len(files),
+            "size_mb": round(tot_bytes / (1024 * 1024), 2),
+            "files": sorted(files),
+        })
+    return out
+
+
+def create_system_backup_blocking(keep_last: int = BACKUP_KEEP_LAST) -> Dict[str, Any]:
+    """Create a hot SQLite + configuration snapshot backup and rotate old snapshots."""
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    ts_str = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%SZ")
+    dest_dir = os.path.join(BACKUP_DIR, f"backup_{ts_str}")
+    os.makedirs(dest_dir, exist_ok=True)
+
+    backed_up: List[str] = []
+    for db_name in ("monitoring_events.db", "snmp_metrics.db"):
+        src_db = os.path.join(base_dir, db_name)
+        if os.path.exists(src_db):
+            dst_db = os.path.join(dest_dir, db_name)
+            src_conn = sqlite3.connect(src_db, timeout=15)
+            dst_conn = sqlite3.connect(dst_db)
+            try:
+                src_conn.backup(dst_conn)
+                backed_up.append(db_name)
+            finally:
+                dst_conn.close()
+                src_conn.close()
+
+    for rel_cfg in (
+        "tenancies.json",
+        "aws_accounts.json",
+        "notifications_config.json",
+        "users.json",
+        "snmp_targets.json",
+        os.path.join("firewall_engine", "firewalls.json"),
+    ):
+        src_cfg = os.path.join(base_dir, rel_cfg)
+        if os.path.exists(src_cfg):
+            dst_cfg = os.path.join(dest_dir, os.path.basename(rel_cfg))
+            shutil.copy2(src_cfg, dst_cfg)
+            backed_up.append(os.path.basename(rel_cfg))
+
+    all_bkps = sorted(
+        [d for d in os.listdir(BACKUP_DIR) if d.startswith("backup_") and os.path.isdir(os.path.join(BACKUP_DIR, d))],
+        reverse=True,
+    )
+    for stale in all_bkps[max(1, int(keep_last)):]:
+        shutil.rmtree(os.path.join(BACKUP_DIR, stale), ignore_errors=True)
+
+    tot_bytes = sum(
+        os.path.getsize(os.path.join(dest_dir, fn))
+        for fn in os.listdir(dest_dir)
+        if os.path.isfile(os.path.join(dest_dir, fn))
+    )
+    return {
+        "status": "ok",
+        "name": f"backup_{ts_str}",
+        "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "file_count": len(backed_up),
+        "files": backed_up,
+        "size_mb": round(tot_bytes / (1024 * 1024), 2),
+    }
+
+
+async def periodic_backup_loop() -> None:
+    """Run an automatic daily hot backup (and initial startup backup if >24h old)."""
+    while True:
+        try:
+            existing = await asyncio.to_thread(_list_backups_blocking)
+            needs_backup = True
+            if existing:
+                try:
+                    latest_dt = datetime.strptime(existing[0]["created_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                    if (datetime.now(timezone.utc) - latest_dt).total_seconds() < 86400:
+                        needs_backup = False
+                except Exception:
+                    pass
+            if needs_backup:
+                await asyncio.to_thread(create_system_backup_blocking)
+        except Exception as exc:
+            print(f"[Backup] Auto-backup error: {exc}", flush=True)
+        await asyncio.sleep(3600)
+
+
 @app.get("/api/health")
 def health_check():
-    return {"status": "ok", "sync_interval_minutes": SYNC_INTERVAL_MINUTES}
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    du = shutil.disk_usage(base_dir)
+    db_stats: Dict[str, Any] = {}
+    for db_name in ("monitoring_events.db", "snmp_metrics.db"):
+        p = os.path.join(base_dir, db_name)
+        if os.path.exists(p):
+            ok = False
+            try:
+                c = sqlite3.connect(p, timeout=5)
+                res = c.execute("PRAGMA quick_check").fetchone()
+                c.close()
+                ok = bool(res and res[0] == "ok")
+            except Exception:
+                ok = False
+            db_stats[db_name] = {
+                "size_mb": round(os.path.getsize(p) / (1024 * 1024), 2),
+                "integrity": "ok" if ok else "error",
+            }
+    backups = _list_backups_blocking()
+    tenancies = load_tenancies()
+    return {
+        "status": "ok",
+        "uptime_seconds": int(time.time() - _APP_START_TS),
+        "sync_interval_minutes": SYNC_INTERVAL_MINUTES,
+        "oci_tenancies_total": len(tenancies),
+        "oci_tenancies_enabled": sum(1 for t in tenancies if t.get("enabled", True)),
+        "disk": {
+            "total_gb": round(du.total / (1024 ** 3), 2),
+            "used_gb": round(du.used / (1024 ** 3), 2),
+            "free_gb": round(du.free / (1024 ** 3), 2),
+            "used_pct": round((du.used / du.total) * 100, 1) if du.total else 0.0,
+        },
+        "databases": db_stats,
+        "backups_retained": len(backups),
+        "last_backup": backups[0] if backups else None,
+    }
+
+
+@app.post("/api/system/backup")
+async def trigger_system_backup():
+    return await asyncio.to_thread(create_system_backup_blocking)
+
+
+@app.get("/api/system/backups")
+async def list_system_backups():
+    return {"backups": await asyncio.to_thread(_list_backups_blocking)}
 
 
 @app.get("/api/tenancies/oci")
@@ -1362,7 +1538,7 @@ def _sync_single_oci_tenancy_blocking(item_id: str) -> Dict[str, Any]:
     errors: List[str] = []
     domains_cfg = [
         ("network", sync_tenancy_networking, load_network_cache, save_network_cache,
-         ["vcns", "subnets", "route_tables", "security_lists", "nsgs", "gateways"]),
+         ["vcns", "subnets", "route_tables", "security_lists", "nsgs", "gateways", "private_service_accesses"]),
         ("compute", sync_tenancy_compute, load_compute_cache, save_compute_cache,
          ["instances", "maintenance_events", "dedicated_hosts", "instance_configs",
           "instance_pools", "autoscaling_configs", "capacity_reservations", "custom_images", "reserved_public_ips"]),
@@ -1506,14 +1682,14 @@ def _run_scoped_oci_sync(
 @app.post("/api/network/sync")
 async def trigger_oci_network_sync(tenancy_id: Optional[str] = None, region: Optional[str] = None):
     if (tenancy_id and tenancy_id != "ALL") or (region and region != "ALL"):
-        async with sync_lock:
+        async with _get_domain_lock("network"):
             cache = await asyncio.to_thread(
                 _run_scoped_oci_sync,
                 sync_tenancy_networking,
                 empty_network_cache,
                 load_network_cache,
                 save_network_cache,
-                ["vcns", "subnets", "route_tables", "security_lists", "nsgs", "gateways"],
+                ["vcns", "subnets", "route_tables", "security_lists", "nsgs", "gateways", "private_service_accesses"],
                 tenancy_id,
                 region,
             )
@@ -1534,7 +1710,7 @@ def get_oci_instances():
 @app.post("/api/instances/sync")
 async def trigger_oci_instances_sync(tenancy_id: Optional[str] = None, region: Optional[str] = None):
     if (tenancy_id and tenancy_id != "ALL") or (region and region != "ALL"):
-        async with sync_lock:
+        async with _get_domain_lock("compute"):
             cache = await asyncio.to_thread(
                 _run_scoped_oci_sync,
                 sync_tenancy_compute,
@@ -1562,7 +1738,7 @@ def get_oci_storage():
 @app.post("/api/storage/sync")
 async def trigger_oci_storage_sync(tenancy_id: Optional[str] = None, region: Optional[str] = None):
     if (tenancy_id and tenancy_id != "ALL") or (region and region != "ALL"):
-        async with sync_lock:
+        async with _get_domain_lock("storage"):
             cache = await asyncio.to_thread(
                 _run_scoped_oci_sync,
                 sync_tenancy_storage,
@@ -1590,7 +1766,7 @@ def get_oci_load_balancers():
 @app.post("/api/load-balancers/sync")
 async def trigger_oci_lb_sync(tenancy_id: Optional[str] = None, region: Optional[str] = None):
     if (tenancy_id and tenancy_id != "ALL") or (region and region != "ALL"):
-        async with sync_lock:
+        async with _get_domain_lock("lb"):
             cache = await asyncio.to_thread(
                 _run_scoped_oci_sync,
                 sync_tenancy_load_balancers,
@@ -1746,10 +1922,268 @@ def get_oci_oke_metrics_history(cluster_id: str, hours: float = 24):
     }
 
 
+_OCI_METRIC_SPECS = {
+    "instances": {
+        "namespace": "oci_computeagent",
+        "dim_key": "resourceId",
+        "metrics": [
+            ("cpu_percent", "CpuUtilization", "mean"),
+            ("memory_percent", "MemoryUtilization", "mean"),
+            ("load_average", "LoadAverage", "mean"),
+            ("net_bytes_in", "NetworksBytesIn", "mean"),
+            ("net_bytes_out", "NetworksBytesOut", "mean"),
+            ("disk_bytes_read", "DiskBytesRead", "mean"),
+            ("disk_bytes_written", "DiskBytesWritten", "mean"),
+            ("disk_iops_read", "DiskIopsRead", "mean"),
+            ("disk_iops_written", "DiskIopsWritten", "mean"),
+        ],
+    },
+    "alb": {
+        "namespace": "oci_lbaas",
+        "dim_key": "resourceId",
+        "use_grouping": True,
+        "metrics": [
+            ("http_requests", "HttpRequests", "sum", 'lbComponent = "Loadbalancer"'),
+            ("http_responses", "HttpResponses", "sum", 'lbComponent = "Loadbalancer"'),
+            ("active_connections", "ActiveConnections", "sum", 'lbComponent = "Loadbalancer"'),
+            ("bytes_received", "BytesReceived", "sum", 'lbComponent = "Loadbalancer"'),
+            ("bytes_sent", "BytesSent", "sum", 'lbComponent = "Loadbalancer"'),
+            ("unhealthy_backends", "UnHealthyBackendServers", "mean", ""),
+            ("peak_bandwidth", "PeakBandwidth", "max", 'lbComponent = "Loadbalancer"'),
+            ("http_4xx", "HttpResponses4xx", "sum", 'lbComponent = "Loadbalancer"'),
+            ("http_5xx", "HttpResponses5xx", "sum", 'lbComponent = "Loadbalancer"'),
+        ],
+    },
+    "nlb": {
+        "namespace": "oci_nlb",
+        "dim_key": "resourceId",
+        "metrics": [
+            ("processed_bytes", "ProcessedBytes", "sum"),
+            ("processed_packets", "ProcessedPackets", "sum"),
+            ("active_connections", "ActiveConnections", "mean"),
+            ("new_connections", "NewConnections", "sum"),
+            ("ingress_dropped_sl", "IngressPacketsDroppedBySL", "sum"),
+            ("egress_dropped_sl", "EgressPacketsDroppedBySL", "sum"),
+        ],
+    },
+    "ipsec": {
+        "namespace": "oci_vpn",
+        "dim_key": "parentResourceId",
+        "use_grouping": True,
+        "metrics": [
+            ("tunnel_state", "TunnelState", "mean"),
+            ("bytes_received", "BytesReceived", "sum"),
+            ("bytes_sent", "BytesSent", "sum"),
+            ("packets_received", "PacketsReceived", "sum"),
+            ("packets_sent", "PacketsSent", "sum"),
+            ("packets_error", "PacketsError", "sum"),
+            ("packets_discarded", "PacketsDiscarded", "sum"),
+        ],
+    },
+    "ipsec_tunnel": {
+        "namespace": "oci_vpn",
+        "dim_key": "publicIp",
+        "use_grouping": True,
+        "metrics": [
+            ("tunnel_state", "TunnelState", "mean"),
+            ("bytes_received", "BytesReceived", "sum"),
+            ("bytes_sent", "BytesSent", "sum"),
+            ("packets_received", "PacketsReceived", "sum"),
+            ("packets_sent", "PacketsSent", "sum"),
+            ("packets_error", "PacketsError", "sum"),
+            ("packets_discarded", "PacketsDiscarded", "sum"),
+        ],
+    },
+    "fastconnect": {
+        "namespace": "oci_fastconnect",
+        "dim_key": "resourceId",
+        "metrics": [
+            ("bytes_in", "BytesIn", "sum"),
+            ("bytes_out", "BytesOut", "sum"),
+            ("packets_in", "PacketsIn", "sum"),
+            ("packets_out", "PacketsOut", "sum"),
+            ("connection_state", "ConnectionState", "mean"),
+            ("drop_packets", "PacketsDropped", "sum"),
+        ],
+    },
+}
+
+
+def _load_oci_metrics_history() -> Dict[str, Any]:
+    if not os.path.exists(OCI_METRICS_HISTORY_FILE):
+        return {}
+    try:
+        with open(OCI_METRICS_HISTORY_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+            return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_oci_metrics_history(hist: Dict[str, Any]) -> None:
+    _atomic_write_json(OCI_METRICS_HISTORY_FILE, hist)
+
+
+def _find_oci_resource_for_metrics(domain: str, resource_id: str) -> Optional[dict]:
+    if domain == "instances":
+        return next((x for x in (load_compute_cache().get("instances") or []) if x.get("id") == resource_id), None)
+    if domain == "alb":
+        lb_c = load_lb_cache()
+        return next((x for x in (lb_c.get("application_lbs") or lb_c.get("load_balancers") or []) if x.get("id") == resource_id), None)
+    if domain == "nlb":
+        lb_c = load_lb_cache()
+        return next((x for x in (lb_c.get("network_lbs") or lb_c.get("network_load_balancers") or []) if x.get("id") == resource_id), None)
+    if domain == "ipsec":
+        return next((x for x in (load_connectivity_cache().get("ipsec_connections") or []) if x.get("id") == resource_id), None)
+    if domain == "ipsec_tunnel":
+        for ipsc in (load_connectivity_cache().get("ipsec_connections") or []):
+            for tun in (ipsc.get("tunnels") or []):
+                if tun.get("id") == resource_id:
+                    return {
+                        "id": tun.get("id"),
+                        "dim_val": tun.get("vpn_ip") or "",
+                        "tenancy_id": ipsc.get("tenancy_id"),
+                        "region": ipsc.get("region"),
+                        "compartment_id": ipsc.get("compartment_id"),
+                    }
+        return None
+    if domain == "fastconnect":
+        return next((x for x in (load_connectivity_cache().get("virtual_circuits") or []) if x.get("id") == resource_id), None)
+    return None
+
+
+def _refresh_oci_metrics_history(domain: str, resource_id: str, force_backfill: bool = False) -> Dict[str, Any]:
+    import oci
+    from oci_collector import build_oci_config
+
+    spec = _OCI_METRIC_SPECS.get(domain)
+    if not spec:
+        return {}
+    hist = _load_oci_metrics_history()
+    hkey = f"{domain}::{resource_id}"
+    existing = hist.get(hkey)
+    if existing and not force_backfill:
+        updated_s = str(existing.get("updated_at") or "")
+        if updated_s:
+            try:
+                upd_dt = datetime.strptime(updated_s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                if (datetime.now(timezone.utc) - upd_dt).total_seconds() < 300:
+                    return existing
+            except Exception:
+                pass
+
+    res_obj = _find_oci_resource_for_metrics(domain, resource_id)
+    if not res_obj:
+        return existing or {}
+
+    tenancies = load_tenancies()
+    tenancy = next((t for t in tenancies if t.get("id") == res_obj.get("tenancy_id")), None)
+    if not tenancy and tenancies:
+        tenancy = next((t for t in tenancies if t.get("enabled", True)), None)
+    if not tenancy:
+        return existing or {}
+
+    reg = res_obj.get("region") or tenancy.get("region")
+    comp_id = res_obj.get("compartment_id") or tenancy.get("tenancy_ocid")
+    reg_cfg = build_oci_config(tenancy, region_override=reg)
+    mon = oci.monitoring.MonitoringClient(reg_cfg)
+    end_t = datetime.now(timezone.utc)
+    windows = [(720, "1h"), (24, "5m")] if not existing else [(6, "5m")]
+    ns = spec["namespace"]
+    d_key = spec["dim_key"]
+    d_val = res_obj.get("dim_val") if res_obj.get("dim_val") is not None else resource_id
+    if not d_val:
+        return existing or {}
+    use_grouping = bool(spec.get("use_grouping"))
+
+    def _q(m_name: str, stat: str, extra_filter: str = "") -> List[dict]:
+        merged_pts: Dict[str, Optional[float]] = {}
+        dim_expr = f'{d_key} = "{d_val}"' + (f', {extra_filter}' if extra_filter else '')
+        agg_fn = f'grouping().{stat}()' if use_grouping else f'{stat}()'
+        for lookback_h, res_str in windows:
+            start_t = end_t - timedelta(hours=lookback_h)
+            try:
+                q = f'{m_name}[{res_str}]{{{dim_expr}}}.{agg_fn}'
+                det = oci.monitoring.models.SummarizeMetricsDataDetails(
+                    namespace=ns, query=q, start_time=start_t, end_time=end_t, resolution=res_str
+                )
+                data = mon.summarize_metrics_data(compartment_id=comp_id, summarize_metrics_data_details=det).data or []
+                for s_item in data:
+                    pts = getattr(s_item, "aggregated_datapoints", None) or []
+                    for p in pts:
+                        ts_s = p.timestamp.strftime("%Y-%m-%dT%H:%M:%SZ") if getattr(p, "timestamp", None) else ""
+                        if ts_s and getattr(p, "value", None) is not None:
+                            merged_pts[ts_s] = round(float(p.value), 2)
+            except Exception:
+                pass
+        return [{"ts": ts_s, "val": val} for ts_s, val in sorted(merged_pts.items())]
+
+    from concurrent.futures import ThreadPoolExecutor
+    new_series: Dict[str, List[dict]] = {}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futs = {}
+        for m_item in spec["metrics"]:
+            out_key, m_name, stat = m_item[0], m_item[1], m_item[2]
+            extra_f = m_item[3] if len(m_item) > 3 else ""
+            futs[pool.submit(_q, m_name, stat, extra_f)] = out_key
+        for fut, out_key in futs.items():
+            try:
+                new_series[out_key] = fut.result()
+            except Exception:
+                new_series[out_key] = []
+
+    cutoff = (end_t - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    merged: Dict[str, List[dict]] = {}
+    old_series = (existing or {}).get("series") or {}
+    for k, pts in new_series.items():
+        by_ts: Dict[str, Optional[float]] = {}
+        for p in (old_series.get(k) or []):
+            if p.get("ts") and p["ts"] >= cutoff:
+                by_ts[p["ts"]] = p.get("val")
+        for p in pts:
+            if p.get("ts") and p["ts"] >= cutoff:
+                by_ts[p["ts"]] = p.get("val")
+        merged[k] = [{"ts": ts_s, "val": val} for ts_s, val in sorted(by_ts.items())]
+
+    entry = {
+        "domain": domain,
+        "resource_id": resource_id,
+        "resource_name": res_obj.get("display_name") or res_obj.get("name") or resource_id,
+        "updated_at": end_t.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "series": merged,
+    }
+    hist = _load_oci_metrics_history()
+    hist[hkey] = entry
+    _save_oci_metrics_history(hist)
+    return entry
+
+
+@app.get("/api/oci/metrics")
+async def get_oci_metrics_history(domain: str, resource_id: str, hours: int = 720):
+    if domain not in _OCI_METRIC_SPECS:
+        raise HTTPException(status_code=400, detail=f"Unsupported metrics domain: {domain}")
+    hrs = max(1, min(720, int(hours or 720)))
+    entry = await asyncio.to_thread(_refresh_oci_metrics_history, domain, resource_id, False)
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=hrs)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    series = (entry or {}).get("series") or {}
+    filtered = {
+        k: [p for p in pts if (p.get("ts") or "") >= cutoff]
+        for k, pts in series.items()
+    }
+    return {
+        "domain": domain,
+        "resource_id": resource_id,
+        "hours": hrs,
+        "source": "local_db_30d",
+        "updated_at": (entry or {}).get("updated_at"),
+        "series": filtered,
+    }
+
+
 @app.post("/api/connectivity/sync")
 async def trigger_oci_connectivity_sync(tenancy_id: Optional[str] = None, region: Optional[str] = None):
     if (tenancy_id and tenancy_id != "ALL") or (region and region != "ALL"):
-        async with sync_lock:
+        async with _get_domain_lock("connectivity"):
             cache = await asyncio.to_thread(
                 _run_scoped_oci_sync,
                 sync_tenancy_connectivity,
@@ -1877,7 +2311,7 @@ def _sync_security_blocking() -> Dict[str, Any]:
 
 
 async def run_security_sync_locked() -> Dict[str, Any]:
-    async with sync_lock:
+    async with _get_domain_lock("security"):
         return await asyncio.to_thread(_sync_security_blocking)
 
 
@@ -1890,7 +2324,7 @@ def get_oci_security():
 @app.post("/api/security/sync")
 async def trigger_oci_security_sync(tenancy_id: Optional[str] = None, region: Optional[str] = None):
     if (tenancy_id and tenancy_id != "ALL") or (region and region != "ALL"):
-        async with sync_lock:
+        async with _get_domain_lock("security"):
             cache = await asyncio.to_thread(
                 _run_scoped_oci_sync,
                 sync_tenancy_security,
@@ -1909,7 +2343,7 @@ async def trigger_oci_security_sync(tenancy_id: Optional[str] = None, region: Op
 @app.post("/api/databases/oci/sync")
 async def trigger_oci_databases_sync(tenancy_id: Optional[str] = None, region: Optional[str] = None):
     if (tenancy_id and tenancy_id != "ALL") or (region and region != "ALL"):
-        async with sync_lock:
+        async with _get_domain_lock("databases"):
             cache = await asyncio.to_thread(
                 _run_scoped_oci_sync,
                 sync_tenancy_databases,
@@ -2025,7 +2459,7 @@ def _sync_oracle_services_blocking() -> Dict[str, Any]:
 
 
 async def run_oracle_services_sync_locked() -> Dict[str, Any]:
-    async with sync_lock:
+    async with _get_domain_lock("oracle_services"):
         return await asyncio.to_thread(_sync_oracle_services_blocking)
 
 
@@ -2045,7 +2479,7 @@ def get_oracle_services_oci():
 @app.post("/api/oracle-services/oci/sync")
 async def trigger_oracle_services_sync(tenancy_id: Optional[str] = None, region: Optional[str] = None):
     if (tenancy_id and tenancy_id != "ALL") or (region and region != "ALL"):
-        async with sync_lock:
+        async with _get_domain_lock("oracle_services"):
             cache = await asyncio.to_thread(
                 _run_scoped_oci_sync,
                 sync_tenancy_oracle_services,
@@ -2159,15 +2593,3 @@ def _sync_security_blocking() -> Dict[str, Any]:
 async def run_security_sync_locked() -> Dict[str, Any]:
     async with sync_lock:
         return await asyncio.to_thread(_sync_security_blocking)
-
-
-@app.get("/api/security/oci")
-def get_oci_security():
-    cache = load_security_cache()
-    return {"summary": _compute_security_summary(cache), **cache}
-
-
-@app.post("/api/security/sync")
-async def trigger_oci_security_sync():
-    cache = await run_security_sync_locked()
-    return {"summary": _compute_security_summary(cache), **cache}

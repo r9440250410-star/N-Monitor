@@ -33,6 +33,24 @@ let notifSenderValidated = false;
 let notifSubBusy = false;
 let notifErr = "";
 let notifOk = "";
+let notifExpandedLogRows = new Set();
+
+function toggleNotifAuditRow(idx) {
+  const key = String(idx);
+  if (notifExpandedLogRows.has(key)) notifExpandedLogRows.delete(key);
+  else notifExpandedLogRows.add(key);
+  if (typeof renderPage === "function") renderPage(false);
+}
+
+function expandAllNotifAuditRows() {
+  notifExpandedLogRows = new Set((notifLogs || []).map((_, i) => String(i)));
+  if (typeof renderPage === "function") renderPage(false);
+}
+
+function collapseAllNotifAuditRows() {
+  notifExpandedLogRows.clear();
+  if (typeof renderPage === "function") renderPage(false);
+}
 
 const NOTIF_CLOUD_CATALOG = [
   {
@@ -51,7 +69,8 @@ const NOTIF_CLOUD_CATALOG = [
           { key: "oci_route_table", label: "Route Tables & Rules", desc: "Route table or route destination/target added, modified, or removed" },
           { key: "oci_security_list", label: "Security Lists", desc: "Ingress/Egress rules added, modified, or removed" },
           { key: "oci_nsg", label: "Network Security Groups (NSG)", desc: "NSG rules or attached VNICs added, modified, or removed" },
-          { key: "oci_gateway", label: "Gateways", desc: "IGW, NAT, Service Gateway, DRG, Local Peering changes" }
+          { key: "oci_gateway", label: "Gateways", desc: "IGW, NAT, Service Gateway, DRG, Local Peering changes" },
+          { key: "oci_psa", label: "Private Service Access (PSA)", desc: "PSA endpoint created, Private IP/FQDN/NSG/ZPR changed, or deleted" }
         ]
       },
       {
@@ -64,7 +83,8 @@ const NOTIF_CLOUD_CATALOG = [
           { key: "oci_instance_mem", label: "Instance High Memory", desc: "OCI Monitoring Memory Utilization >= Memory Threshold %" },
           { key: "oci_dedicated_host", label: "Dedicated VM Hosts", desc: "Dedicated host created, modified, or deleted" },
           { key: "oci_instance_pool", label: "Instance Pools & Autoscaling", desc: "Pool size, config, or autoscaling policy changes" },
-          { key: "oci_custom_image", label: "Custom Images", desc: "Custom image created, modified, or deleted" }
+          { key: "oci_custom_image", label: "Custom Images", desc: "Custom image created, modified, or deleted" },
+          { key: "oci_reserved_public_ip", label: "Reserved Public IPv4 Addresses", desc: "Reserved public IP created, assigned/unassigned, or released" }
         ]
       },
       {
@@ -76,7 +96,43 @@ const NOTIF_CLOUD_CATALOG = [
           { key: "oci_boot_volume", label: "Boot Volumes, Backups & Replicas", desc: "Boot volume, backup, or cross-region replica changes" },
           { key: "oci_volume_group", label: "Volume Groups & Backup Policies", desc: "Volume group membership or backup policy changes" },
           { key: "oci_file_storage", label: "File Systems & Mount Targets", desc: "FSS file system, mount target, or snapshot policy changes" },
-          { key: "oci_object_storage", label: "Object Storage & Private Endpoints", desc: "Bucket or private endpoint created, modified, or deleted" }
+          { key: "oci_object_storage", label: "Object Storage & Private Endpoints", desc: "Bucket created/deleted, Objects added/removed/size changed, Public access, Versioning, Lifecycle/Retention rules, or Private Endpoint changed" }
+        ]
+      },
+      {
+        key: "oci_databases",
+        label: "Databases (OCI)",
+        pill: "pill-nsg",
+        items: [
+          { key: "oci_db_instances", label: "OCI Databases (Autonomous, Base, MySQL, PostgreSQL, Exadata, NoSQL)", desc: "Lifecycle state drop, High CPU/Memory/Storage >= Threshold, HA/Data Guard, Storage GB, Shape, Version, or Endpoint/Port changed" },
+          { key: "oci_db_backups", label: "Database Backups", desc: "Automated or manual database backup completed, failed, or deleted" }
+        ]
+      },
+      {
+        key: "oci_services",
+        label: "Oracle Service's",
+        pill: "pill-vcn",
+        items: [
+          { key: "oci_oke", label: "Kubernetes Clusters (OKE) & Node Pools", desc: "Cluster state/K8s version changed, Node pool size changed, or Worker node Ready count dropped" },
+          { key: "oci_functions", label: "Functions Applications", desc: "Function app created/deleted, Functions count, Subnets, or NSGs changed" },
+          { key: "oci_container_instances", label: "Container Instances", desc: "Container instance stopped/failed, Containers count, Shape, or Private IP changed" },
+          { key: "oci_ocir", label: "Container Registry (OCIR)", desc: "Images pushed/deleted, Public visibility toggled, or Immutability changed" },
+          { key: "oci_artifact_registry", label: "Artifact Registry", desc: "Artifacts published/deleted, Versions changed, or Immutability changed" },
+          { key: "oci_streaming", label: "Streaming (Streams, Pools, Kafka Connect & Connectors)", desc: "Stream Put/Get failures, Partitions/Retention changed, Private endpoint IP, or Kafka Connect/Connector failed" },
+          { key: "oci_queue", label: "Queue Service", desc: "Dead-Letter Queue (DLQ) messages spike, Channels/Consumer Groups changed, or Visibility/Retention changed" }
+        ]
+      },
+      {
+        key: "oci_security",
+        label: "Security & Identity",
+        pill: "pill-gw",
+        items: [
+          { key: "oci_network_firewall", label: "OCI Network Firewalls", desc: "Firewall state, Attached Security Policy, Rule count, Subnet, or IPv4 changed" },
+          { key: "oci_waf", label: "WAF Firewalls", desc: "WAF state, Attached Policy, or Protected Load Balancers count changed" },
+          { key: "oci_identity_domain", label: "Identity Domains", desc: "Users, Groups, Admin Role assignments, Dynamic Groups, or Integrated Apps count changed" },
+          { key: "oci_network_source", label: "Network Sources", desc: "Allowed Public CIDRs or VCN Sources added, modified, or removed" },
+          { key: "oci_iam_policy", label: "IAM Policies", desc: "IAM Policy statements added, modified, or removed (Before → After diff)" },
+          { key: "oci_compartment", label: "Compartments", desc: "Compartment created, renamed, parent changed, policy count changed, or deleted" }
         ]
       },
       {
@@ -84,8 +140,8 @@ const NOTIF_CLOUD_CATALOG = [
         label: "Load Balancing",
         pill: "pill-subnet",
         items: [
-          { key: "oci_alb", label: "Application Load Balancers (ALB)", desc: "ALB created, listener/backend changed, or deleted" },
-          { key: "oci_nlb", label: "Network Load Balancers (NLB)", desc: "NLB created, listener/backend changed, or deleted" }
+          { key: "oci_alb", label: "Application Load Balancers (ALB)", desc: "ALB created, listener/backend/IPs/shape changed, or deleted" },
+          { key: "oci_nlb", label: "Network Load Balancers (NLB)", desc: "NLB created, listener/backend/IPs changed, or deleted" }
         ]
       },
       {
@@ -94,8 +150,9 @@ const NOTIF_CLOUD_CATALOG = [
         pill: "pill-nsg",
         items: [
           { key: "oci_ipsec", label: "IPsec VPN Connections & Tunnels", desc: "IPsec connection created/deleted or Tunnel status UP/DOWN change" },
-          { key: "oci_cpe", label: "CPE Devices", desc: "Customer-Premises Equipment added, modified, or removed" },
-          { key: "oci_drg", label: "Dynamic Routing Gateways (DRG)", desc: "DRG created, modified, or deleted" }
+          { key: "oci_fastconnect", label: "FastConnect (Virtual Circuits & Cross-Connects)", desc: "Virtual circuit state, BGP session DOWN/UP, Bandwidth, or BGP IP changed" },
+          { key: "oci_cpe", label: "CPE Devices", desc: "Customer-Premises Equipment added, IP/Vendor shape modified, or removed" },
+          { key: "oci_drg", label: "Dynamic Routing Gateways (DRG)", desc: "DRG created, attachments/route tables/distributions changed, or deleted" }
         ]
       }
     ]
@@ -449,7 +506,7 @@ async function validateNotifSenderStep() {
     }
     notifSenderValidated = true;
     if (okEl) {
-      okEl.innerHTML = `<strong>Gmail Authenticated</strong> — ${escapeHtml(d.message || d.email)}`;
+      okEl.innerHTML = `<span>Gmail Authenticated</span> — ${escapeHtml(d.message || d.email)}`;
       okEl.style.display = "block";
     }
     if (saveBtn) saveBtn.style.display = "inline-flex";
@@ -834,8 +891,8 @@ function _renderNotifScopeSelectorHtml(cloud) {
     return `
       <tr>
         <td style="width:42px;text-align:center;"><input type="checkbox" ${checked ? "checked" : ""} onchange="toggleNotifScopeAccount('${slot}', '${escapeAttr(a.id)}', this.checked)" /></td>
-        <td><strong>${escapeHtml(a.label)}</strong></td>
-        <td style="font-family:monospace;font-size:12px;">${escapeHtml(a.id)}</td>
+        <td><span>${escapeHtml(a.label)}</span></td>
+        <td style="font-family:Calibri,Arial,sans-serif;font-weight:400;font-size:12px;">${escapeHtml(a.id)}</td>
         <td>${escapeHtml(a.region || "-")}</td>
       </tr>
     `;
@@ -887,7 +944,7 @@ function renderNotifSubModalBody() {
           ${logosHtml}
           <div class="coming-soon-box" style="margin:6px 0;">
             <h3>${escapeHtml(label)} Notifications — Coming Soon</h3>
-            <p>${escapeHtml(label)} collectors and alerts are not active yet. Please select <strong>Oracle Cloud</strong>, <strong>AWS</strong>, <strong>Firewalls</strong>, or <strong>SNMP Hosts</strong> above.</p>
+            <p>${escapeHtml(label)} collectors and alerts are not active yet. Please select <span>Oracle Cloud</span>, <span>AWS</span>, <span>Firewalls</span>, or <span>SNMP Hosts</span> above.</p>
           </div>
         </div>
         <div class="modal-footer">
@@ -935,7 +992,7 @@ function renderNotifSubModalBody() {
           <div style="padding-left:34px;">
             <span style="display:inline-flex;align-items:center;gap:9px;">
               <span style="width:6px;height:6px;border-radius:50%;background:var(--text-muted);opacity:0.65;flex-shrink:0;"></span>
-              <span style="font-weight:500;font-size:13.5px;color:var(--text-primary);">${escapeHtml(it.label)}</span>
+              <span style="font-weight:400;font-size:13.5px;color:var(--text-primary);">${escapeHtml(it.label)}</span>
             </span>
           </div>
           <div>
@@ -954,14 +1011,14 @@ function renderNotifSubModalBody() {
             <input type="checkbox" ${gChecked ? "checked" : ""} onchange="toggleNotifGroupMaster('${cloud.cloudKey}', '${g.key}', this.checked)" />
           </div>
           <div>
-            <span style="display:inline-flex;align-items:center;gap:8px;font-weight:700;font-size:13.5px;">
+            <span style="display:inline-flex;align-items:center;gap:8px;font-weight:400;font-size:13.5px;">
               <span class="notif-tbl-chevron">${chevronSvg()}</span>
-              <span class="color-pill ${g.pill}" style="font-weight:700;">${escapeHtml(g.label)}</span>
-              <span style="font-size:11px;text-transform:uppercase;letter-spacing:0.4px;color:var(--text-muted);font-weight:600;">Service</span>
+              <span class="color-pill ${g.pill}" style="font-weight:400;">${escapeHtml(g.label)}</span>
+              <span style="font-size:11px;text-transform:uppercase;letter-spacing:0.4px;color:var(--text-muted);font-weight:400;">Service</span>
             </span>
           </div>
           <div>
-            <span class="color-pill pill-neutral" style="font-weight:700;">${gTotal} Total</span>
+            <span class="color-pill pill-neutral" style="font-weight:400;">${gTotal} Total</span>
           </div>
           <div class="notif-trigger-hint" data-notif-hint data-cnt="${g.items.length}">${g.items.length} resource type(s) under this service (click row to ${isOpen ? "collapse" : "expand"})</div>
           <div>
@@ -1009,7 +1066,7 @@ function renderNotifSubModalBody() {
       <div class="fw-panel-card" style="padding:12px 16px;margin-bottom:0;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <span class="color-pill" style="background:rgba(234,67,53,0.12);color:#ea4335;">Gmail Sender</span>
-          <strong>${escapeHtml(notifConfig.email)}</strong>
+          <span>${escapeHtml(notifConfig.email)}</span>
           <span class="field-hint">(${escapeHtml(notifConfig.sender_name || "N-Monitor Alerts")})</span>
           <span class="status-pill status-enabled">Authenticated</span>
         </div>
@@ -1037,7 +1094,7 @@ function renderNotifSubModalBody() {
       <div class="line-section ${cloud.cardClass}" style="padding:14px;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--border-color);flex-wrap:wrap;">
           <div>
-            <div style="font-size:15.5px;font-weight:600;color:${cloud.accent};">${escapeHtml(cloud.title)} — Configured Services &amp; Resources</div>
+            <div style="font-size:15.5px;font-weight:400;color:${cloud.accent};">${escapeHtml(cloud.title)} — Configured Services &amp; Resources</div>
             <div style="font-size:12px;color:var(--text-muted);">Only ${escapeHtml(cloud.title)} alerts selected below will be sent to this receiver (${activeLeaf} of ${totalLeaf} triggers enabled)</div>
           </div>
           <label class="checkbox-inline" style="padding:4px 10px;border:1px solid var(--border-color);border-radius:6px;background:var(--bg-card-tint);">
@@ -1308,8 +1365,8 @@ function renderNotificationsSettingsTab(settingsTabsHtml, stageClass) {
   const subsRowsHtml = rcptGroups.length === 0
     ? `<div style="text-align:center;color:var(--text-muted);padding:20px;">
         ${isAuthed
-          ? "No notification recipient emails configured yet. Click <strong>+ Add Notification Email</strong> to choose which alerts to send to an email address."
-          : "Authenticate Gmail Sender above first, then click <strong>+ Add Notification Email</strong> to configure per-email alert rules."}
+          ? "No notification recipient emails configured yet. Click <span>+ Add Notification Email</span> to choose which alerts to send to an email address."
+          : "Authenticate Gmail Sender above first, then click <span>+ Add Notification Email</span> to configure per-email alert rules."}
       </div>`
     : rcptGroups.map(grp => {
         const isOpen = notifExpandedRecipients.has(grp.key);
@@ -1364,7 +1421,7 @@ function renderNotificationsSettingsTab(settingsTabsHtml, stageClass) {
                 <span style="width:7px;height:7px;border-radius:50%;display:inline-block;background:${s.enabled ? "#16a34a" : "#94a3b8"};"></span>
               </div>
               <div>
-                <span class="color-pill ${cloudCls}" style="font-weight:700;">${escapeHtml(shortTag)}</span>
+                <span class="color-pill ${cloudCls}" style="font-weight:400;">${escapeHtml(shortTag)}</span>
               </div>
               <div>
                 <div style="display:flex;gap:5px;flex-wrap:wrap;">${_buildSubAlertPills(s.rules, s.scope)}</div>
@@ -1401,7 +1458,7 @@ function renderNotificationsSettingsTab(settingsTabsHtml, stageClass) {
               </div>
               <div>
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                  <strong>${escapeHtml(grp.email)}</strong>
+                  <span>${escapeHtml(grp.email)}</span>
                   <span class="color-pill pill-neutral" style="font-size:11px;">${totalCount} Rule${totalCount === 1 ? "" : "s"}</span>
                 </div>
                 <div style="font-size:11.5px;color:var(--text-muted);" data-rcpt-hint data-cnt="${totalCount}">${totalCount} rule(s) configured — click to ${isOpen ? "collapse" : "expand"} details</div>
@@ -1426,7 +1483,8 @@ function renderNotificationsSettingsTab(settingsTabsHtml, stageClass) {
 
   const logRowsHtml = notifLogs.length === 0
     ? `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:16px;">No notification emails dispatched yet.</td></tr>`
-    : notifLogs.map(l => {
+    : notifLogs.map((l, idx) => {
+        const isOpen = notifExpandedLogRows.has(String(idx));
         const cloudLabel = String(l.cloud || (Array.isArray(l.clouds) ? l.clouds.join(", ") : "") || "").trim() || "-";
         const acctLabel = String(l.account_name || (Array.isArray(l.account_names) ? l.account_names.join(", ") : "") || "").trim() || "-";
         const cloudU = cloudLabel.toUpperCase();
@@ -1434,35 +1492,65 @@ function renderNotificationsSettingsTab(settingsTabsHtml, stageClass) {
           ? "pill-sec"
           : (cloudU.includes("OCI") ? "pill-nsg" : (cloudU.includes("FIREWALL") ? "pill-sec" : (cloudU.includes("SNMP") ? "pill-subnet" : "pill-neutral")));
         const actBadge = String(l.action_badge || "").toUpperCase();
-        const actPill = ["CREATED", "ADDED", "ONBOARDED", "RECREATED", "RECOVERED"].includes(actBadge)
+        const actPill = ["CREATED", "ADDED", "ONBOARDED", "RECREATED", "RECOVERED", "STARTED", "NEW_FOUND", "NEW FOUND"].includes(actBadge)
           ? "status-enabled"
-          : (["DELETED", "REMOVED", "TERMINATED", "DOWN", "ERROR", "THREAT_HIT", "SECURITY_FLAG", "IF_DOWN", "HA_SPLIT", "CRITICAL"].includes(actBadge) ? "status-error" : "status-warning");
+          : (["DELETED", "REMOVED", "TERMINATED", "DOWN", "UNREACHABLE", "UNAVAILABLE", "STOPPED", "ERROR", "THREAT_HIT", "SECURITY_FLAG", "IF_DOWN", "HA_SPLIT", "CRITICAL", "NODE_UNHEALTHY", "BGP_DOWN", "HIGH_STORAGE", "HIGH_CPU", "HIGH_MEM"].includes(actBadge) ? "status-error" : "status-warning");
         const gDetails = Array.isArray(l.grouped_details) ? l.grouped_details.filter(Boolean) : [];
         const chgSummary = String(l.change_summary || "").trim() || "-";
         const chgParts = chgSummary.split(/\s*;\s*/).filter(Boolean);
+        const shortPreview = chgParts[0] ? (chgParts[0].length > 68 ? `${chgParts[0].slice(0, 65)}...` : chgParts[0]) + (chgParts.length > 1 ? ` (+${chgParts.length - 1} more)` : "") : "-";
         const chgHtml = chgParts.length > 1
           ? chgParts.map(p => `<div class="notif-change-item">• ${escapeHtml(p)}</div>`).join("")
           : `<div class="notif-change-item">${escapeHtml(chgSummary)}</div>`;
         const bundledPillsHtml = gDetails.length > 0
-          ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:5px;">${gDetails.map(d => `<span class="color-pill pill-neutral" style="font-size:11px;padding:1px 7px;">${escapeHtml(d)}</span>`).join("")}</div>`
+          ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;">${gDetails.map(d => `<span class="color-pill pill-neutral" style="font-size:11px;padding:1px 7px;">${escapeHtml(d)}</span>`).join("")}</div>`
           : "";
         const rcpts = Array.isArray(l.recipients) ? l.recipients.filter(Boolean).join(", ") : "";
         const isSent = String(l.status || "").toLowerCase() === "sent";
         const statusText = isSent
           ? (rcpts ? `Delivered to ${rcpts}` : (String(l.message || "").replace(/^Notification sent to\s+/i, "Delivered to ") || "Delivered"))
           : (rcpts ? `Failed to ${rcpts}${l.message ? ` (${l.message})` : ""}` : `Failed${l.message ? ` (${l.message})` : ""}`);
+        const detailRow = isOpen ? `
+          <tr style="background:var(--bg-subtle);">
+            <td colspan="6" style="padding:10px 14px;border-top:1px solid var(--border-color);font-weight:400;">
+              <div style="display:flex;flex-direction:column;gap:6px;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  ${actBadge ? `<span class="status-pill ${actPill}">${escapeHtml(actBadge)}</span>` : ""}
+                  <span style="font-size:13px;color:var(--text-primary);">${escapeHtml(l.subject || "-")}</span>
+                  ${l.rule_name ? `<span class="color-pill pill-vcn" style="font-size:11.5px;">Rule: ${escapeHtml(l.rule_name)}</span>` : ""}
+                  ${l.events_count ? `<span class="color-pill pill-neutral" style="font-size:11.5px;">${l.events_count} Event(s)</span>` : ""}
+                </div>
+                <div style="padding:8px 10px;border-radius:6px;background:var(--bg-surface);border:1px solid var(--border-color);font-size:13px;color:var(--text-primary);">
+                  ${chgHtml}${bundledPillsHtml}
+                </div>
+                <div style="font-size:12.5px;color:var(--text-muted);display:flex;gap:14px;flex-wrap:wrap;">
+                  <span>Recipient: ${escapeHtml(rcpts || "-")}</span>
+                  <span>Status: ${escapeHtml(statusText)}</span>
+                </div>
+              </div>
+            </td>
+          </tr>
+        ` : "";
         return `
-        <tr>
-          <td style="white-space:nowrap;">${escapeHtml(formatUtc(l.timestamp))}</td>
+        <tr style="cursor:pointer;" onclick="toggleNotifAuditRow(${idx})">
+          <td style="white-space:nowrap;">
+            <span style="display:inline-flex;align-items:center;gap:6px;">
+              <span style="font-size:11px;color:var(--text-muted);transition:transform 0.2s;display:inline-block;${isOpen ? "transform:rotate(90deg);" : ""}">▶</span>
+              <span>${escapeHtml(formatUtc(l.timestamp))}</span>
+            </span>
+          </td>
           <td><span class="color-pill notif-cloud-pill ${cloudPill}">${escapeHtml(cloudLabel)}</span></td>
           <td><span class="notif-acct-name">${escapeHtml(acctLabel)}</span></td>
-          <td class="notif-change-cell">
-            ${actBadge ? `<div><span class="status-pill ${actPill} notif-change-badge">${escapeHtml(actBadge)}</span></div>` : ""}
-            <div class="notif-change-list">${chgHtml}${bundledPillsHtml}</div>
+          <td style="max-width:340px;">
+            <div style="display:flex;align-items:center;gap:6px;">
+              ${actBadge ? `<span class="status-pill ${actPill} notif-change-badge" style="flex-shrink:0;">${escapeHtml(actBadge)}</span>` : ""}
+              <span style="font-size:13px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(shortPreview)}</span>
+            </div>
           </td>
-          <td style="font-weight:600;color:var(--text-primary);">${escapeHtml(l.subject || "-")}</td>
-          <td><span class="status-pill ${isSent ? "status-enabled" : "status-error"}" style="font-weight:700;font-size:13px;" title="${escapeAttr(l.message || "")}">${escapeHtml(statusText)}</span></td>
+          <td style="font-weight:400;color:var(--text-primary);max-width:260px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(l.subject || "-")}</td>
+          <td><span class="status-pill ${isSent ? "status-enabled" : "status-error"}" style="font-weight:400;font-size:12.5px;" title="${escapeAttr(l.message || "")}">${escapeHtml(isSent ? "Sent" : "Failed")}</span></td>
         </tr>
+        ${detailRow}
       `;
       }).join("");
 
@@ -1550,13 +1638,15 @@ function renderNotificationsSettingsTab(settingsTabsHtml, stageClass) {
         <div class="line-section-head">
           <span style="color:var(--subnet-accent);">Notification Delivery Audit Log (${notifLogs.length})</span>
           <div style="display:flex;align-items:center;gap:8px;">
+            <button type="button" class="btn-secondary" style="padding:3px 10px;font-size:12.5px;" onclick="expandAllNotifAuditRows()" ${notifLogs.length === 0 ? "disabled" : ""}>Expand All</button>
+            <button type="button" class="btn-secondary" style="padding:3px 10px;font-size:12.5px;" onclick="collapseAllNotifAuditRows()" ${notifLogs.length === 0 ? "disabled" : ""}>Collapse All</button>
             <button type="button" id="notifAuditRefreshBtn" class="btn-secondary" style="padding:3px 10px;font-size:12.5px;display:inline-flex;align-items:center;gap:5px;" onclick="refreshNotifAuditLog()">Refresh</button>
             <button type="button" class="btn-danger" style="padding:3px 10px;font-size:12.5px;" onclick="clearNotifAuditLog()" ${notifLogs.length === 0 ? "disabled" : ""}>Clear History</button>
           </div>
         </div>
         <div class="table-wrap">
           <table class="notif-audit-table">
-            <thead><tr><th>Time</th><th>Cloud / Source</th><th>Cloud Account / Tenancy</th><th>Triggered Change</th><th>Subject</th><th>Status</th></tr></thead>
+            <thead><tr><th>Time</th><th>Cloud / Source</th><th>Cloud Account / Tenancy</th><th>Event Action &amp; Before → After</th><th>Subject</th><th>Status</th></tr></thead>
             <tbody>${logRowsHtml}</tbody>
           </table>
         </div>

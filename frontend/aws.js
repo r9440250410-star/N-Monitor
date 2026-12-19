@@ -1157,7 +1157,7 @@ function renderAwsDashDetailHtml(item) {
             <span class="color-pill pill-gw">Gateways: ${vGws.length}</span>
             <span class="color-pill pill-vcn">Endpoints: ${vEps.length}</span>
           </div>
-          ${vSubs.length ? `<div style="font-size:12.5px;color:var(--text-primary);"><span style="color:var(--text-muted);">Subnets:</span> ${vSubs.map(s => `${escapeHtml(s.display_name)} (${escapeHtml(s.cidr_block)} · ${escapeHtml(s.subnet_access)})`).join(", ")}</div>` : ""}
+          ${vSubs.length ? `<div style="font-size:12.5px;color:var(--text-primary);"><span style="color:var(--text-muted);">Subnets:</span> ${vSubs.map(s => escapeHtml(s.display_name)).join(", ")}</div>` : ""}
           ${vGws.length ? `<div style="font-size:12.5px;color:var(--text-primary);"><span style="color:var(--text-muted);">Gateways:</span> ${vGws.map(g => `${escapeHtml(g.display_name)} [${escapeHtml(g.gateway_type)}]`).join(", ")}</div>` : ""}
         </div>
       ` : "";
@@ -1807,7 +1807,7 @@ function renderAwsNetworkingControlsAndBody(animateBody) {
       });
       const subnetOpts = [
         { value: "ALL", label: "All Subnets", color: "#0f766e" },
-        ...scopedSubnets.map(s => ({ value: s.subnet_id, label: `${s.display_name} (${s.cidr_block})`, color: "#0f766e" }))
+        ...scopedSubnets.map(s => ({ value: s.subnet_id, label: s.display_name || s.subnet_id, color: "#0f766e" }))
       ];
       toolbarEl.innerHTML = `
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -4773,7 +4773,7 @@ function renderAwsDatabasesModule(container, stageClass) {
         ], "#ff9900")}
         ${buildAwsDbDropdown("awsDbSub", "subnet", awsDbSubnetFilter, [
           { value: "ALL", label: "All Subnets", color: "#0f766e" },
-          ...(awsVpcData.subnets || []).filter(s => (awsDbAccountFilter === "ALL" || _awsMatchesAccount(s, awsDbAccountFilter)) && (awsDbRegionFilter === "ALL" || s.region === awsDbRegionFilter) && (awsDbVpcFilter === "ALL" || s.vpc_id === awsDbVpcFilter)).map(s => ({ value: s.subnet_id, label: (s.display_name && s.display_name !== s.subnet_id) ? `${s.display_name} (${s.cidr_block || s.subnet_id})` : `${s.subnet_id}${s.cidr_block ? ` (${s.cidr_block})` : ""}`, color: "#0f766e" }))
+          ...(awsVpcData.subnets || []).filter(s => (awsDbAccountFilter === "ALL" || _awsMatchesAccount(s, awsDbAccountFilter)) && (awsDbRegionFilter === "ALL" || s.region === awsDbRegionFilter) && (awsDbVpcFilter === "ALL" || s.vpc_id === awsDbVpcFilter)).map(s => ({ value: s.subnet_id, label: (s.display_name && s.display_name !== s.subnet_id) ? s.display_name : s.subnet_id, color: "#0f766e" }))
         ], "#0f766e")}
         ${buildAwsDbDropdown("awsDbEng", "engine", awsDbEngineFilter, engOptions, "#8b5cf6")}
         <input type="text" class="filter-input" style="min-width:260px;" placeholder="Search DB identifier, snapshot, engine, VPC, cluster..." value="${escapeAttr(awsDbSearchFilter)}" oninput="awsDbSearchFilter=this.value;renderPage(false);" />

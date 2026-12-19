@@ -79,8 +79,8 @@ async function fetchOciDbData(reRender = true) {
 async function syncOciDatabasesNow() {
   if (ociDbSyncing) return;
   ociDbSyncing = true;
-  renderPage(false);
   try {
+    renderPage(false);
     const tObj = (typeof ociTenancies !== "undefined" ? ociTenancies : []).find(t => t.tenancy_name === ociDbTenancyFilter);
     const tid = (ociDbTenancyFilter !== "ALL" && tObj) ? tObj.id : "ALL";
     const reg = (tid !== "ALL" && ociDbRegionFilter) ? ociDbRegionFilter : "ALL";
@@ -218,7 +218,7 @@ function _renderOciDbTabContent(d, tabId) {
           ${kv("Primary Endpoint / IP", `<span class="color-pill pill-neutral">${escapeHtml(d.endpoint || "-")}</span>`)}
           ${kv("Hostname Label", escapeHtml(d.hostname_label || "-"))}
           ${kv("Port", escapeHtml(String(d.port || "-")))}
-          ${kv("VCN / Subnet", `<span class="color-pill pill-vcn">${escapeHtml(d.vcn_name || "-")}</span> <span class="color-pill pill-subnet">${escapeHtml(d.subnet_name || "-")}</span> ${d.subnet_cidr ? `<span class="color-pill pill-neutral">${escapeHtml(d.subnet_cidr)}</span>` : ""}`)}
+          ${kv("VCN / Subnet", `<span class="color-pill pill-vcn">${escapeHtml(d.vcn_name || "-")}</span> <span class="color-pill pill-subnet">${escapeHtml(d.subnet_name || "-")}</span>`)}
           ${Object.entries(conns).map(([k, v]) => kv(k, `<code style="word-break:break-all;">${escapeHtml(String(v))}</code>`)).join("")}
         </div>
       </div>
@@ -509,6 +509,7 @@ function renderOciDatabasesModule(container, stageClass) {
             <button type="button" class="vcn-group-header" onclick="toggleOciDbExpand('${escapeAttr(key)}','${safeDomId}')">
               <div class="vcn-group-left">
                 ${chevronSvg()}
+                ${typeof ociMonDotHtml === "function" ? ociMonDotHtml(d.id, d.display_name, "Database") : ""}
                 <span class="icon-badge icon-vcn">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
                 </span>

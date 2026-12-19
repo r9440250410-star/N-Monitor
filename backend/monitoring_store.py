@@ -17,13 +17,92 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Body, Query
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MONITORING_DB = os.path.join(BASE_DIR, "monitoring_events.db")
+OCI_RES_MON_FILE = os.path.join(BASE_DIR, "oci_resource_monitoring.json")
 RETENTION_30D_SECONDS = 30 * 86400
+_oci_res_mon_lock = threading.Lock()
 
 monitoring_router = APIRouter()
+
+
+def load_oci_disabled_resources() -> Dict[str, Dict[str, Any]]:
+    with _oci_res_mon_lock:
+        if not os.path.exists(OCI_RES_MON_FILE):
+            return {}
+        try:
+            with open(OCI_RES_MON_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f) or {}
+            disabled = data.get("disabled")
+            return disabled if isinstance(disabled, dict) else {}
+        except Exception:
+            return {}
+
+
+def is_oci_resource_monitored(resource_id: str, meta: Optional[Dict[str, Any]] = None) -> bool:
+    disabled = load_oci_disabled_resources()
+    if not disabled:
+        return True
+    candidates = []
+    rid = str(resource_id or "").strip()
+    if rid:
+        candidates.append(rid)
+        if "::" in rid:
+            candidates.append(rid.split("::", 1)[0])
+    if isinstance(meta, dict):
+        raw_id = str(meta.get("raw_resource_id") or "").strip()
+        if raw_id:
+            candidates.append(raw_id)
+    return not any(c in disabled for c in candidates if c)
+
+
+def set_oci_resource_monitored(
+    resource_id: str, enabled: bool, name: str = "", resource_type: str = ""
+) -> Dict[str, Any]:
+    rid = str(resource_id or "").strip()
+    if not rid:
+        return {"ok": False, "detail": "Missing resource_id"}
+    with _oci_res_mon_lock:
+        data: Dict[str, Any] = {}
+        if os.path.exists(OCI_RES_MON_FILE):
+            try:
+                with open(OCI_RES_MON_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f) or {}
+            except Exception:
+                data = {}
+        disabled = data.get("disabled")
+        if not isinstance(disabled, dict):
+            disabled = {}
+        if enabled:
+            disabled.pop(rid, None)
+        else:
+            disabled[rid] = {
+                "name": str(name or ""),
+                "resource_type": str(resource_type or ""),
+                "updated_at": _utc_iso(),
+            }
+        data["disabled"] = disabled
+        tmp_path = f"{OCI_RES_MON_FILE}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp_path, OCI_RES_MON_FILE)
+        return {"ok": True, "resource_id": rid, "enabled": bool(enabled), "disabled": disabled}
+
+
+@monitoring_router.get("/api/oci/resource-monitoring")
+def get_oci_resource_monitoring() -> Dict[str, Any]:
+    return {"disabled": load_oci_disabled_resources()}
+
+
+@monitoring_router.post("/api/oci/resource-monitoring/toggle")
+def toggle_oci_resource_monitoring(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+    rid = str((payload or {}).get("resource_id") or "").strip()
+    enabled = bool((payload or {}).get("enabled", True))
+    name = str((payload or {}).get("name") or "")
+    rtype = str((payload or {}).get("resource_type") or "")
+    return set_oci_resource_monitored(rid, enabled, name=name, resource_type=rtype)
 
 
 def _utc_iso(ts: Optional[int] = None) -> str:
@@ -153,6 +232,8 @@ def record_monitoring_event(
 ) -> None:
     """Persist a real monitoring event with Prod (15m) / Non-Prod (60m) alert deduplication."""
     try:
+        if str(category or "").startswith("OCI") and not is_oci_resource_monitored(resource_id, meta):
+            return
         _init_monitoring_db()
         now_ts = int(ts if ts is not None else time.time())
         now_iso = _utc_iso(now_ts)
@@ -326,6 +407,15 @@ def _extract_snapshot(item: Dict[str, Any], resource_type: str) -> Dict[str, Any
         snap["memory_in_gbs"] = item.get("memory_in_gbs")
         snap["private_ip"] = str(item.get("private_ip") or "")
         snap["public_ip"] = str(item.get("public_ip") or "")
+        vols = item.get("volumes") or []
+        vnics = item.get("vnics") or []
+        snap["volumes_count"] = len(vols)
+        snap["volumes_items"] = sorted(
+            f"{v.get('display_name') or v.get('id') or '-'} [{v.get('kind') or 'Volume'}, {v.get('size_in_gbs') or 0} GB]"
+            for v in vols if isinstance(v, dict)
+        )
+        snap["vnics_count"] = len(vnics)
+        snap["vnics_items"] = sorted(_fmt_vnic(v) for v in vnics if isinstance(v, dict))
     elif resource_type in ("Block Volume", "Boot Volume"):
         snap["size_in_gbs"] = item.get("size_in_gbs")
         snap["vpus_per_gb"] = item.get("vpus_per_gb")
@@ -346,21 +436,167 @@ def _extract_snapshot(item: Dict[str, Any], resource_type: str) -> Dict[str, Any
         snap["attachments_count"] = len(item.get("attachments") or [])
         snap["route_tables_count"] = len(item.get("route_tables") or [])
         snap["route_distributions_count"] = len(item.get("route_distributions") or [])
+    elif resource_type == "Bucket":
+        objs = item.get("objects") or []
+        snap["objects_count"] = item.get("approximate_count") if item.get("approximate_count") is not None else len(objs)
+        snap["approximate_size"] = item.get("approximate_size")
+        snap["public_access_type"] = str(item.get("public_access_type") or "")
+        snap["versioning"] = str(item.get("versioning") or "")
+        snap["is_read_only"] = bool(item.get("is_read_only", False))
+        snap["lifecycle_rules_count"] = len(item.get("lifecycle_rules") or [])
+        snap["retention_rules_count"] = len(item.get("retention_rules") or [])
+        snap["replication_enabled"] = bool(item.get("replication_enabled", False))
+        snap["objects_items"] = sorted(
+            f"{o.get('name') or '-'} ({o.get('size_bytes') if o.get('size_bytes') is not None else (o.get('size') or 0)} B)"
+            for o in objs if isinstance(o, dict)
+        )
+    elif resource_type == "Private Service Access":
+        snap["service_name"] = str(item.get("service_name") or "")
+        snap["ipv4_ip"] = str(item.get("ipv4_ip") or "")
+        snap["vcn_name"] = str(item.get("vcn_name") or "")
+        snap["subnet_name"] = str(item.get("subnet_name") or "")
+        snap["fqdns"] = ",".join(sorted(str(x) for x in (item.get("fqdns") or [])))
+        snap["nsg_names"] = ",".join(sorted(str(x) for x in (item.get("nsg_names") or [])))
+        snap["zpr_count"] = len(item.get("security_attributes") or [])
+    elif resource_type == "Reserved Public IP":
+        snap["ip_address"] = str(item.get("ip_address") or "")
+        snap["assigned_private_ip"] = str(item.get("assigned_private_ip") or "")
+        snap["assigned_entity_type"] = str(item.get("assigned_entity_type") or "")
+        snap["scope"] = str(item.get("scope") or "")
+    elif resource_type == "File System":
+        snap["metered_bytes"] = item.get("metered_bytes")
+        snap["exports_count"] = len(item.get("exports") or [])
+    elif resource_type == "Mount Target":
+        snap["private_ip"] = str(item.get("private_ip") or "")
+        snap["subnet_name"] = str(item.get("subnet_name") or "")
+        snap["nsg_names"] = ",".join(sorted(str(x) for x in (item.get("nsg_names") or [])))
+    elif resource_type == "Volume Group":
+        snap["volumes_count"] = len(item.get("volume_ids") or item.get("volumes") or [])
+    elif resource_type == "Backup Policy":
+        snap["schedules_count"] = len(item.get("schedules") or [])
+    elif resource_type == "Private Endpoint":
+        snap["private_ip"] = str(item.get("private_endpoint_ip") or item.get("private_ip") or "")
+        snap["fqdn"] = str(item.get("fqdn") or "")
+        snap["subnet_name"] = str(item.get("subnet_name") or "")
+    elif resource_type == "Database":
+        snap["engine"] = str(item.get("engine") or "")
+        snap["engine_version"] = str(item.get("engine_version") or "")
+        snap["role"] = str(item.get("role") or "")
+        snap["shape_name"] = str(item.get("shape_name") or "")
+        snap["compute_count"] = item.get("compute_count")
+        snap["storage_gb"] = item.get("storage_gb")
+        snap["is_ha"] = bool(item.get("is_ha", False))
+        snap["data_guard_enabled"] = bool(item.get("data_guard_enabled", False))
+        snap["delete_protected"] = bool(item.get("delete_protected", False))
+        snap["endpoint"] = str(item.get("endpoint") or "")
+        snap["port"] = item.get("port")
+        snap["vcn_name"] = str(item.get("vcn_name") or "")
+        snap["subnet_name"] = str(item.get("subnet_name") or "")
+        snap["nsg_names"] = ",".join(sorted(str(x) for x in (item.get("nsg_names") or [])))
+    elif resource_type == "DB Backup":
+        snap["db_name"] = str(item.get("db_name") or "")
+        snap["backup_type"] = str(item.get("backup_type") or item.get("type") or "")
+        snap["size_in_gbs"] = item.get("size_in_gbs")
+    elif resource_type == "OKE Cluster":
+        snap["kubernetes_version"] = str(item.get("kubernetes_version") or "")
+        snap["vcn_name"] = str(item.get("vcn_name") or "")
+        snap["node_pools_count"] = len(item.get("node_pools") or [])
+        nodes = item.get("nodes") or []
+        snap["nodes_total"] = item.get("nodes_total") if item.get("nodes_total") is not None else len(nodes)
+        snap["nodes_ready"] = item.get("nodes_ready") if item.get("nodes_ready") is not None else sum(1 for n in nodes if isinstance(n, dict) and str(n.get("kubernetes_status") or n.get("status") or "").lower() in ("ready", "active"))
+        snap["api_endpoint"] = str(item.get("api_endpoint") or "")
+    elif resource_type == "Functions App":
+        snap["functions_count"] = item.get("functions_count") if item.get("functions_count") is not None else len(item.get("functions") or [])
+        snap["subnet_name"] = ",".join(sorted(str(x) for x in (item.get("subnet_names") or [])))
+        snap["nsg_names"] = ",".join(sorted(str(x) for x in (item.get("nsg_names") or [])))
+    elif resource_type == "Container Instance":
+        snap["shape"] = str(item.get("shape") or "")
+        snap["ocpus"] = item.get("ocpus")
+        snap["memory_in_gbs"] = item.get("memory_in_gbs")
+        snap["containers_count"] = item.get("containers_count") if item.get("containers_count") is not None else len(item.get("containers") or [])
+        snap["private_ip"] = str(item.get("private_ip") or "")
+    elif resource_type == "Container Registry":
+        snap["is_public"] = bool(item.get("is_public", False))
+        snap["is_immutable"] = bool(item.get("is_immutable", False))
+        snap["images_count"] = item.get("images_count") if item.get("images_count") is not None else len(item.get("images") or [])
+    elif resource_type == "Artifact Registry":
+        snap["repository_type"] = str(item.get("repository_type") or "")
+        snap["is_immutable"] = bool(item.get("is_immutable", False))
+        arts = item.get("artifacts") or []
+        snap["artifacts_count"] = item.get("artifacts_count") if item.get("artifacts_count") is not None else len(arts)
+        snap["artifact_items"] = sorted(
+            f"{a.get('path') or a.get('display_name') or '-'}:{a.get('version') or '-'}"
+            for a in arts if isinstance(a, dict)
+        )
+    elif resource_type == "Stream":
+        snap["partitions"] = item.get("partitions")
+        snap["retention_in_hours"] = item.get("retention_in_hours")
+        snap["stream_pool_name"] = str(item.get("stream_pool_name") or "")
+    elif resource_type == "Stream Pool":
+        snap["is_private"] = bool(item.get("is_private", False))
+        snap["private_ip"] = str(item.get("private_ip") or "")
+        snap["kafka_num_partitions"] = item.get("kafka_num_partitions")
+        snap["kafka_log_retention_hours"] = item.get("kafka_log_retention_hours")
+    elif resource_type in ("Kafka Connect", "Connector"):
+        snap["lifecycle_details"] = str(item.get("lifecycle_details") or "")
+    elif resource_type == "Queue":
+        snap["channels_count"] = item.get("channels_count") if item.get("channels_count") is not None else len(item.get("channels") or [])
+        snap["consumer_groups_count"] = item.get("consumer_groups_count") if item.get("consumer_groups_count") is not None else len(item.get("consumer_groups") or [])
+        snap["retention_in_seconds"] = item.get("retention_in_seconds")
+        snap["visibility_in_seconds"] = item.get("visibility_in_seconds")
+        snap["dlq_delivery_count"] = item.get("dead_letter_queue_delivery_count")
+    elif resource_type == "Network Firewall":
+        snap["policy_name"] = str(item.get("policy_name") or item.get("network_firewall_policy_id") or "")
+        snap["subnet_name"] = str(item.get("subnet_name") or "")
+        snap["ipv4_ip"] = str(item.get("ipv4_address") or "")
+        snap["rules_count"] = len(item.get("security_rules") or [])
+    elif resource_type == "WAF Firewall":
+        snap["policy_name"] = str(item.get("policy_name") or item.get("web_app_firewall_policy_id") or "")
+        snap["attached_lbs_count"] = len(item.get("load_balancers") or [])
+    elif resource_type == "Identity Domain":
+        snap["license_type"] = str(item.get("license_type") or "")
+        snap["users_count"] = len(item.get("users") or [])
+        snap["groups_count"] = len(item.get("groups") or [])
+        snap["dynamic_groups_count"] = len(item.get("dynamic_groups") or [])
+        snap["integrated_apps_count"] = len(item.get("integrated_apps") or item.get("apps") or [])
+        admins = item.get("administrators") or []
+        snap["admin_assigned_count"] = sum(len(a.get("members") or []) for a in admins if isinstance(a, dict)) if isinstance(admins, list) else 0
+    elif resource_type == "Network Source":
+        snap["public_cidrs"] = ",".join(sorted(str(x) for x in (item.get("public_source_list") or [])))
+        snap["vcn_sources_count"] = len(item.get("virtual_source_list") or [])
+    elif resource_type == "IAM Policy":
+        stmts = item.get("statements") or []
+        snap["statements_count"] = item.get("statements_count") if item.get("statements_count") is not None else len(stmts)
+        snap["statement_items"] = sorted(str(s) for s in stmts)
+    elif resource_type == "Compartment":
+        snap["parent_compartment_name"] = str(item.get("parent_compartment_name") or "")
+        snap["policies_count"] = item.get("policies_count")
+    elif resource_type == "FastConnect":
+        snap["bandwidth_shape_name"] = str(item.get("bandwidth_shape_name") or "")
+        snap["bgp_session_state"] = str(item.get("bgp_session_state") or "")
+        snap["customer_bgp_ip"] = str(item.get("customer_bgp_ip") or "")
+        snap["oracle_bgp_ip"] = str(item.get("oracle_bgp_ip") or "")
+        snap["provider_name"] = str(item.get("provider_name") or "")
     return snap
 
 
 _ITEM_LABELS = {
-    "rules_items": "Rule",
-    "vnics_items": "VNIC",
-    "ingress_items": "Ingress Rule",
-    "egress_items": "Egress Rule",
-    "route_items": "Route",
+    "rules_items": ("Added Rule", "Removed Rule"),
+    "vnics_items": ("Attached VNIC", "Detached VNIC"),
+    "volumes_items": ("Attached Volume", "Detached Volume"),
+    "ingress_items": ("Added Ingress Rule", "Removed Ingress Rule"),
+    "egress_items": ("Added Egress Rule", "Removed Egress Rule"),
+    "route_items": ("Added Route", "Removed Route"),
+    "objects_items": ("Added Object", "Removed Object"),
+    "artifact_items": ("Published Artifact", "Removed Artifact"),
+    "statement_items": ("Added Policy Statement", "Removed Policy Statement"),
 }
 
 
 def _describe_diff(old_snap: Dict[str, Any], new_snap: Dict[str, Any]) -> Tuple[str, str]:
     """Return (action, human_readable_details) for two snapshots."""
-    changes: List[str] = []
+    item_changes: List[str] = []
+    field_changes: List[str] = []
     old_state = str(old_snap.get("state") or "")
     new_state = str(new_snap.get("state") or "")
     action = "MODIFIED"
@@ -369,22 +605,26 @@ def _describe_diff(old_snap: Dict[str, Any], new_snap: Dict[str, Any]) -> Tuple[
     for key in sorted(set(old_snap.keys()) | set(new_snap.keys())):
         if key in ("rules_hash", "tenancy_id", "tenancy_name", "account_id"):
             continue
+        if key not in old_snap:
+            continue  # Ignore newly added snapshot schema keys on first upgrade pass
         ov = old_snap.get(key)
         nv = new_snap.get(key)
         if key in _ITEM_LABELS and (isinstance(ov, list) or isinstance(nv, list)):
-            if key not in old_snap:
-                continue  # Ignore newly added snapshot schema keys on first upgrade pass
             old_set = set(ov or [])
             new_set = set(nv or [])
-            lbl = _ITEM_LABELS[key]
+            lbl_pair = _ITEM_LABELS[key]
+            add_lbl, rem_lbl = lbl_pair if isinstance(lbl_pair, tuple) else (f"Added {lbl_pair}", f"Removed {lbl_pair}")
             for added in sorted(new_set - old_set)[:5]:
-                changes.append(f"+ Added {lbl}: {added}")
+                item_changes.append(f"+ {add_lbl}: {added}")
             for removed in sorted(old_set - new_set)[:5]:
-                changes.append(f"- Removed {lbl}: {removed}")
+                item_changes.append(f"- {rem_lbl}: {removed}")
             continue
         if ov != nv:
-            changes.append(f"{key}: {ov} -> {nv}")
-    return action, "; ".join(changes) if changes else "Configuration updated"
+            field_changes.append(f"{key}: {ov} -> {nv}")
+    changes = item_changes + field_changes
+    if not changes:
+        return "", ""
+    return action, "; ".join(changes)
 
 
 _OCI_DOMAIN_MAP: Dict[str, Tuple[str, List[Tuple[str, str]]]] = {
@@ -397,6 +637,7 @@ _OCI_DOMAIN_MAP: Dict[str, Tuple[str, List[Tuple[str, str]]]] = {
             ("security_lists", "Security List"),
             ("nsgs", "NSG"),
             ("gateways", "Gateway"),
+            ("private_service_accesses", "Private Service Access"),
         ],
     ),
     "compute": (
@@ -407,6 +648,7 @@ _OCI_DOMAIN_MAP: Dict[str, Tuple[str, List[Tuple[str, str]]]] = {
             ("instance_pools", "Instance Pool"),
             ("autoscaling_configs", "Autoscaling Config"),
             ("custom_images", "Custom Image"),
+            ("reserved_public_ips", "Reserved Public IP"),
         ],
     ),
     "storage": (
@@ -441,8 +683,45 @@ _OCI_DOMAIN_MAP: Dict[str, Tuple[str, List[Tuple[str, str]]]] = {
         "OCI Connectivity",
         [
             ("ipsec_connections", "IPSec"),
+            ("virtual_circuits", "FastConnect"),
+            ("cross_connect_groups", "Cross Connect Group"),
+            ("cross_connects", "Cross Connect"),
             ("cpes", "CPE"),
             ("drgs", "DRG"),
+            ("api_gateways", "API Gateway"),
+            ("kubernetes_clusters", "OKE Cluster"),
+        ],
+    ),
+    "databases": (
+        "OCI Databases",
+        [
+            ("databases", "Database"),
+            ("backups", "DB Backup"),
+        ],
+    ),
+    "oracle_services": (
+        "OCI Oracle Services",
+        [
+            ("functions_apps", "Functions App"),
+            ("container_instances", "Container Instance"),
+            ("ocir_repos", "Container Registry"),
+            ("artifact_repos", "Artifact Registry"),
+            ("streams", "Stream"),
+            ("stream_pools", "Stream Pool"),
+            ("kafka_connect_configs", "Kafka Connect"),
+            ("connectors", "Connector"),
+            ("queues", "Queue"),
+        ],
+    ),
+    "security": (
+        "OCI Security",
+        [
+            ("network_firewalls", "Network Firewall"),
+            ("waf_firewalls", "WAF Firewall"),
+            ("identity_domains", "Identity Domain"),
+            ("network_sources", "Network Source"),
+            ("iam_policies", "IAM Policy"),
+            ("compartments", "Compartment"),
         ],
     ),
 }
@@ -658,6 +937,25 @@ def _aws_account_label_map() -> Dict[str, str]:
     return out
 
 
+def _format_snap_details(snap: Dict[str, Any]) -> str:
+    """Format all meaningful snapshot configuration fields as '; '-separated key=value pairs."""
+    skip = {"rules_hash", "tenancy_id", "tenancy_name", "account_id", "name", "region", "compartment"}
+    parts: List[str] = []
+    for k, v in snap.items():
+        if k in skip or v in ("", None, [], {}):
+            continue
+        if isinstance(v, list):
+            preview = " | ".join(str(x) for x in v[:4])
+            if len(v) > 4:
+                preview += f" (+{len(v) - 4} more)"
+            parts.append(f"{k}={preview}")
+        else:
+            parts.append(f"{k}={v}")
+    if not parts and snap.get("state"):
+        parts.append(f"state={snap.get('state')}")
+    return "; ".join(parts) if parts else "-"
+
+
 def _record_domain_cache_diff(
     category: str,
     collections: List[Tuple[str, str]],
@@ -751,7 +1049,7 @@ def _record_domain_cache_diff(
                             recreated = (rtype, rname) in deleted_names
                             action = "RECREATED" if recreated else "CREATED"
                             summary = f"{rtype} '{rname}' {action.lower()}"
-                            details = ", ".join(f"{k}={v}" for k, v in snap.items() if k not in ("rules_hash", "tenancy_id") and v not in ("", None))
+                            details = _format_snap_details(snap)
                             events_to_insert.append((
                                 now_ts, now_iso, category, rtype, rid, rname,
                                 action, "info", summary, details, source_tag,
@@ -762,18 +1060,19 @@ def _record_domain_cache_diff(
                             summary = f"{rtype} '{rname}' recreated"
                             events_to_insert.append((
                                 now_ts, now_iso, category, rtype, rid, rname,
-                                "RECREATED", "info", summary, f"state={snap.get('state')}", source_tag,
+                                "RECREATED", "info", summary, _format_snap_details(snap), source_tag,
                             ))
                             event_meta_list.append(ev_meta)
                         elif prev["fp"] != fp:
                             action, details = _describe_diff(prev["snap"], snap)
-                            sev = "warning" if action == "TERMINATED" else "info"
-                            summary = f"{rtype} '{rname}' {action.lower()}"
-                            events_to_insert.append((
-                                now_ts, now_iso, category, rtype, rid, rname,
-                                action, sev, summary, details, source_tag,
-                            ))
-                            event_meta_list.append(ev_meta)
+                            if action and details:
+                                sev = "warning" if action == "TERMINATED" else "info"
+                                summary = f"{rtype} '{rname}' {action.lower()}"
+                                events_to_insert.append((
+                                    now_ts, now_iso, category, rtype, rid, rname,
+                                    action, sev, summary, details, source_tag,
+                                ))
+                                event_meta_list.append(ev_meta)
 
                     conn.execute(
                         """
@@ -850,7 +1149,7 @@ def _record_domain_cache_diff(
                             now_ts, now_iso, category, rtype, rid, rname,
                             "DELETED", "warning",
                             f"{rtype} '{rname}' deleted or removed",
-                            f"Previous state: {psnap.get('state', '-')}",
+                            _format_snap_details(psnap),
                             source_tag,
                         ))
                         event_meta_list.append({
@@ -1480,6 +1779,226 @@ def purge_cloud_baseline(
         conn.close()
 
 
+def _check_oci_operational_health(domain: str, cache: Dict[str, Any]) -> None:
+    """Emit operational threshold/health alerts for OCI Databases, OKE, Streaming, Queues, and FastConnect."""
+    try:
+        from notifications_engine import get_effective_thresholds
+        cpu_thresh, mem_thresh = get_effective_thresholds()
+    except Exception:
+        cpu_thresh, mem_thresh = 85.0, 85.0
+
+    def _meta(item: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "raw_resource_id": str(item.get("id") or ""),
+            "account_id": str(item.get("tenancy_id") or ""),
+            "account_name": str(item.get("tenancy_name") or ""),
+            "region": str(item.get("region") or ""),
+            "scope": str(item.get("compartment_name") or ""),
+        }
+
+    if domain == "lb":
+        for lb_key, rtype in (("application_lbs", "Application LB"), ("network_lbs", "Network LB")):
+            for lb in (cache.get(lb_key) or []):
+                if not isinstance(lb, dict):
+                    continue
+                lid = str(lb.get("id") or "")
+                lname = str(lb.get("display_name") or lid)
+                for cert in (lb.get("certificates") or []):
+                    if not isinstance(cert, dict):
+                        continue
+                    rem = cert.get("days_remaining")
+                    if rem is None:
+                        continue
+                    rem_i = int(rem)
+                    cname = str(cert.get("name") or "Certificate")
+                    vto = str(cert.get("valid_to") or "-")
+                    subj = str(cert.get("subject") or "-")
+                    if rem_i <= 0:
+                        record_monitoring_event(
+                            category="OCI Load Balancer", resource_type="LB Certificate",
+                            resource_id=f"{lid}::cert::{cname}", resource_name=f"{lname} / {cname}",
+                            action="CERT_EXPIRED", severity="critical",
+                            summary=f"{rtype} '{lname}' Certificate '{cname}' EXPIRED",
+                            details=f"Valid To: {vto} ({rem_i}d remaining) | Subject: {subj}",
+                            source="oci_sync", meta=_meta(lb),
+                        )
+                    elif rem_i <= 30:
+                        record_monitoring_event(
+                            category="OCI Load Balancer", resource_type="LB Certificate",
+                            resource_id=f"{lid}::cert::{cname}", resource_name=f"{lname} / {cname}",
+                            action="CERT_EXPIRING", severity="critical" if rem_i <= 7 else "warning",
+                            summary=f"{rtype} '{lname}' Certificate '{cname}' expiring in {rem_i}d",
+                            details=f"Expires At: {vto} ({rem_i}d remaining) | Subject: {subj}",
+                            source="oci_sync", meta=_meta(lb),
+                        )
+                unhealthy_targets = []
+                for bs in (lb.get("backend_sets") or []):
+                    bs_name = str(bs.get("name") or "-")
+                    for be in (bs.get("backends") or []):
+                        st = str(be.get("health_status") or "").upper()
+                        if st in ("CRITICAL", "WARNING"):
+                            tgt = be.get("name") or f"{be.get('ip_address', '-')}:{be.get('port', '-')}"
+                            unhealthy_targets.append(f"{bs_name} ({tgt}: {st})")
+                if unhealthy_targets:
+                    record_monitoring_event(
+                        category="OCI Load Balancer", resource_type=rtype,
+                        resource_id=f"{lid}::backends", resource_name=lname,
+                        action="UNHEALTHY_BACKEND", severity="critical",
+                        summary=f"{rtype} '{lname}' has {len(unhealthy_targets)} unhealthy backend(s)",
+                        details="; ".join(unhealthy_targets[:5]),
+                        source="oci_sync", meta=_meta(lb),
+                    )
+    elif domain == "databases":
+        for db in (cache.get("databases") or []):
+            if not isinstance(db, dict):
+                continue
+            did = str(db.get("id") or "")
+            dname = str(db.get("display_name") or db.get("db_name") or did)
+            cpu = db.get("cpu_percent")
+            mem = db.get("memory_percent")
+            stg = db.get("storage_percent")
+            if cpu is not None and float(cpu) >= cpu_thresh:
+                record_monitoring_event(
+                    category="OCI Databases", resource_type="Database", resource_id=did, resource_name=dname,
+                    action="HIGH_CPU", severity="critical",
+                    summary=f"DB '{dname}' High CPU ({cpu}%)",
+                    details=f"CPU Utilization: Below {cpu_thresh}% -> {cpu}% (Threshold: {cpu_thresh}%)",
+                    source="oci_monitoring", meta=_meta(db),
+                )
+            if mem is not None and float(mem) >= mem_thresh:
+                record_monitoring_event(
+                    category="OCI Databases", resource_type="Database", resource_id=did, resource_name=dname,
+                    action="HIGH_MEM", severity="critical",
+                    summary=f"DB '{dname}' High Memory ({mem}%)",
+                    details=f"Memory Utilization: Below {mem_thresh}% -> {mem}% (Threshold: {mem_thresh}%)",
+                    source="oci_monitoring", meta=_meta(db),
+                )
+            if stg is not None and float(stg) >= 90.0:
+                record_monitoring_event(
+                    category="OCI Databases", resource_type="Database", resource_id=did, resource_name=dname,
+                    action="HIGH_STORAGE", severity="critical",
+                    summary=f"DB '{dname}' High Storage ({stg}%)",
+                    details=f"Storage Utilization: Below 90% -> {stg}% (Threshold: 90%)",
+                    source="oci_monitoring", meta=_meta(db),
+                )
+    elif domain == "connectivity":
+        for oke in (cache.get("kubernetes_clusters") or []):
+            if not isinstance(oke, dict):
+                continue
+            kid = str(oke.get("id") or "")
+            kname = str(oke.get("name") or oke.get("display_name") or kid)
+            nodes = oke.get("nodes") or []
+            ntot = oke.get("nodes_total") if oke.get("nodes_total") is not None else len(nodes)
+            nready = oke.get("nodes_ready") if oke.get("nodes_ready") is not None else sum(1 for n in nodes if isinstance(n, dict) and str(n.get("kubernetes_status") or n.get("status") or "").lower() in ("ready", "active"))
+            if ntot and int(nready) < int(ntot):
+                record_monitoring_event(
+                    category="OCI Connectivity", resource_type="OKE Cluster", resource_id=kid, resource_name=kname,
+                    action="NODE_UNHEALTHY", severity="critical",
+                    summary=f"OKE '{kname}' Unhealthy Worker Nodes ({nready}/{ntot} Ready)",
+                    details=f"Ready Worker Nodes: {ntot}/{ntot} -> {nready}/{ntot}",
+                    source="oci_sync", meta=_meta(oke),
+                )
+        for vc in (cache.get("virtual_circuits") or []):
+            if not isinstance(vc, dict):
+                continue
+            vid = str(vc.get("id") or "")
+            vname = str(vc.get("display_name") or vid)
+            lc = str(vc.get("lifecycle_state") or "").upper()
+            prov = str(vc.get("provider_state") or "").upper()
+            bgp = str(vc.get("bgp_session_state") or "").upper()
+            if lc == "PROVISIONED" and prov != "INACTIVE" and bgp and bgp != "UP":
+                record_monitoring_event(
+                    category="OCI Connectivity", resource_type="FastConnect", resource_id=vid, resource_name=vname,
+                    action="BGP_DOWN", severity="critical",
+                    summary=f"FastConnect '{vname}' BGP Session {bgp}",
+                    details=f"BGP Session State: {bgp} (Lifecycle: {lc}, Provider: {prov or '-'})",
+                    source="oci_sync", meta=_meta(vc),
+                )
+        for ipsc in (cache.get("ipsec_connections") or []):
+            if not isinstance(ipsc, dict):
+                continue
+            iid = str(ipsc.get("id") or "")
+            iname = str(ipsc.get("display_name") or iid)
+            if str(ipsc.get("lifecycle_state") or "").upper() != "AVAILABLE":
+                continue
+            for tun in (ipsc.get("tunnels") or []):
+                if not isinstance(tun, dict):
+                    continue
+                tlc = str(tun.get("lifecycle_state") or "").upper()
+                tst = str(tun.get("status") or "").upper()
+                if tlc == "AVAILABLE" and tst == "DOWN":
+                    tid = str(tun.get("id") or "")
+                    tname = str(tun.get("display_name") or tid)
+                    record_monitoring_event(
+                        category="OCI Connectivity", resource_type="IPSec",
+                        resource_id=tid or iid, resource_name=f"{iname} / {tname}",
+                        action="TUNNEL_DOWN", severity="critical",
+                        summary=f"IPSec '{iname}' Tunnel '{tname}' is DOWN",
+                        details=f"Tunnel Status: {tst} | Peer IP: {tun.get('vpn_ip') or '-'} | CPE IP: {tun.get('cpe_ip') or '-'}",
+                        source="oci_sync", meta=_meta(ipsc),
+                    )
+        for gw in (cache.get("api_gateways") or []):
+            if not isinstance(gw, dict):
+                continue
+            gid = str(gw.get("id") or "")
+            gname = str(gw.get("display_name") or gid)
+            cinfo = gw.get("certificate_info") or {}
+            rem = cinfo.get("days_remaining")
+            if rem is not None:
+                rem_i = int(rem)
+                cname = str(cinfo.get("name") or "API GW Cert")
+                vto = str(cinfo.get("valid_to") or "-")
+                subj = str(cinfo.get("subject") or "-")
+                if rem_i <= 0:
+                    record_monitoring_event(
+                        category="OCI Connectivity", resource_type="API Gateway Certificate",
+                        resource_id=f"{gid}::cert", resource_name=f"{gname} / {cname}",
+                        action="CERT_EXPIRED", severity="critical",
+                        summary=f"API Gateway '{gname}' Certificate '{cname}' EXPIRED",
+                        details=f"Valid To: {vto} ({rem_i}d remaining) | Subject: {subj}",
+                        source="oci_sync", meta=_meta(gw),
+                    )
+                elif rem_i <= 30:
+                    record_monitoring_event(
+                        category="OCI Connectivity", resource_type="API Gateway Certificate",
+                        resource_id=f"{gid}::cert", resource_name=f"{gname} / {cname}",
+                        action="CERT_EXPIRING", severity="critical" if rem_i <= 7 else "warning",
+                        summary=f"API Gateway '{gname}' Certificate '{cname}' expiring in {rem_i}d",
+                        details=f"Expires At: {vto} ({rem_i}d remaining) | Subject: {subj}",
+                        source="oci_sync", meta=_meta(gw),
+                    )
+    elif domain == "oracle_services":
+        for st in (cache.get("streams") or []):
+            if not isinstance(st, dict):
+                continue
+            pf = float(st.get("put_failures") or 0)
+            gf = float(st.get("get_failures") or 0)
+            if pf > 0 or gf > 0:
+                sid = str(st.get("id") or "")
+                sname = str(st.get("display_name") or sid)
+                record_monitoring_event(
+                    category="OCI Oracle Services", resource_type="Stream", resource_id=sid, resource_name=sname,
+                    action="STREAM_ERRORS", severity="warning",
+                    summary=f"Stream '{sname}' Put/Get Failures Detected",
+                    details=f"Put Failures: 0 -> {int(pf)}; Get Failures: 0 -> {int(gf)}",
+                    source="oci_monitoring", meta=_meta(st),
+                )
+        for q in (cache.get("queues") or []):
+            if not isinstance(q, dict):
+                continue
+            dlq = float(q.get("dlq_messages") or 0)
+            if dlq > 0:
+                qid = str(q.get("id") or "")
+                qname = str(q.get("display_name") or qid)
+                record_monitoring_event(
+                    category="OCI Oracle Services", resource_type="Queue", resource_id=qid, resource_name=qname,
+                    action="DLQ_MESSAGES", severity="warning",
+                    summary=f"Queue '{qname}' Dead-Letter Queue has {int(dlq)} message(s)",
+                    details=f"DLQ Messages: 0 -> {int(dlq)}",
+                    source="oci_monitoring", meta=_meta(q),
+                )
+
+
 def record_oci_cache_diff(domain: str, cache: Dict[str, Any]) -> None:
     """Compare incoming OCI cache against resource_baseline and log any changes."""
     spec = _OCI_DOMAIN_MAP.get(domain)
@@ -1487,6 +2006,7 @@ def record_oci_cache_diff(domain: str, cache: Dict[str, Any]) -> None:
         return
     category, collections = spec
     _record_domain_cache_diff(category, collections, cache, _extract_snapshot, "oci_sync")
+    _check_oci_operational_health(domain, cache)
 
 
 def record_aws_cache_diff(domain: str, cache: Dict[str, Any]) -> None:
