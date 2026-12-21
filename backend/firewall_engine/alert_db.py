@@ -4,19 +4,29 @@ import json
 import sqlite3
 from typing import Dict, List, Any, Optional, Set, Tuple
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "threat_intel.db")
+from tenant_context import TenantPath
+
+_FW_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = TenantPath("threat_intel.db", subdir="firewall_engine", default_dir=_FW_DIR)
+
+_INIT_ALERT_PATHS: Set[str] = set()
+
 
 def get_db():
-    conn = sqlite3.connect(DB_PATH, timeout=10.0)
+    p = os.fspath(DB_PATH)
+    if p not in _INIT_ALERT_PATHS:
+        _INIT_ALERT_PATHS.add(p)
+        init_alert_db()
+    conn = sqlite3.connect(p, timeout=10.0)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.row_factory = sqlite3.Row
     return conn
 
-def init_alert_db():
+
+def _ensure_alert_tables(conn):
     """Initializes persistent tables for dispatched alerts, processed events, security flags, and cutoffs."""
-    with get_db() as conn:
-        conn.execute("""
+    conn.execute("""
             CREATE TABLE IF NOT EXISTS dispatched_alerts (
                 alert_key TEXT PRIMARY KEY,
                 alert_type TEXT,
@@ -30,6 +40,12 @@ def init_alert_db():
                 updated_at INTEGER
             )
         """)
+
+
+def init_alert_db():
+    """Initializes persistent tables for dispatched alerts, processed events, security flags, and cutoffs."""
+    with get_db() as conn:
+        _ensure_alert_tables(conn)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_dispatched_alerts_fw ON dispatched_alerts(fw_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_dispatched_alerts_type ON dispatched_alerts(alert_type)")
 

@@ -72,7 +72,12 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 fw_router = APIRouter(tags=["Firewall Monitor"])
 
-FIREWALLS_FILE = os.path.join(os.path.dirname(__file__), "firewalls.json")
+from secrets_crypto import decrypt_dict_fields, encrypt_dict_fields
+from tenant_context import TenantPath, get_current_account_id, reset_current_account_id, set_current_account_id
+from user_auth import list_active_account_ids, resolve_session_account
+
+_FW_DIR = os.path.dirname(os.path.abspath(__file__))
+FIREWALLS_FILE = TenantPath("firewalls.json", subdir="firewall_engine", default_dir=_FW_DIR)
 
 class FirewallConfig(BaseModel):
     id: Optional[str] = None
@@ -97,20 +102,26 @@ def load_firewalls() -> List[Dict[str, Any]]:
     if os.path.exists(FIREWALLS_FILE):
         try:
             with open(FIREWALLS_FILE, "r") as f:
-                return json.load(f)
+                data = json.load(f)
+                return decrypt_dict_fields(data, ("password", "api_token")) if isinstance(data, list) else []
         except Exception:
             pass
     return []
 
 def save_firewalls(fws: List[Dict[str, Any]]):
     try:
-        with open(FIREWALLS_FILE, "w") as f:
-            json.dump(fws, f, indent=2)
+        enc_fws = encrypt_dict_fields(fws, ("password", "api_token"))
+        tmp = f"{FIREWALLS_FILE}.tmp"
+        with open(tmp, "w") as f:
+            json.dump(enc_fws, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, FIREWALLS_FILE)
     except Exception as e:
         print(f"[Storage] Error saving firewalls: {e}")
 
 # Vendor Management Configuration (Enable / Disable per vendor)
-VENDOR_CONFIG_FILE = os.path.join(os.path.dirname(__file__), "vendor_config.json")
+VENDOR_CONFIG_FILE = TenantPath("vendor_config.json", subdir="firewall_engine", default_dir=_FW_DIR)
 
 def load_vendor_config() -> Dict[str, bool]:
     if os.path.exists(VENDOR_CONFIG_FILE):
@@ -133,10 +144,10 @@ def save_vendor_config(cfg: Dict[str, bool]):
         print(f"[VendorConfig] Error saving vendor config: {e}")
 
 # Backup Storage & Configuration
-BACKUPS_DIR = os.path.join(os.path.dirname(__file__), "backups")
-os.makedirs(BACKUPS_DIR, exist_ok=True)
-BACKUP_INDEX_FILE = os.path.join(BACKUPS_DIR, "index.json")
-BACKUP_CONFIG_FILE = os.path.join(os.path.dirname(__file__), "backup_config.json")
+BACKUPS_DIR = TenantPath("backups", subdir="firewall_engine", default_dir=_FW_DIR)
+os.makedirs(os.path.join(_FW_DIR, "backups"), exist_ok=True)
+BACKUP_INDEX_FILE = TenantPath("index.json", subdir="firewall_engine/backups", default_dir=os.path.join(_FW_DIR, "backups"))
+BACKUP_CONFIG_FILE = TenantPath("backup_config.json", subdir="firewall_engine", default_dir=_FW_DIR)
 
 class BackupScheduleConfig(BaseModel):
     enabled: bool = True
@@ -210,6 +221,7 @@ def perform_firewall_backup(fw: Dict[str, Any], scope: str = "global", backup_ty
     timestamp_str = now.strftime("%Y%m%d_%H%M%S")
     safe_name = sanitize_filename(fw_name)
     filename = f"{safe_name}_{timestamp_str}_full.conf"
+    os.makedirs(BACKUPS_DIR, exist_ok=True)
     filepath = os.path.join(BACKUPS_DIR, filename)
     backup_id = f"bk-{uuid.uuid4().hex[:8]}"
 
@@ -408,7 +420,7 @@ def parse_fortios_syslog(raw_msg: str) -> Optional[Dict[str, Any]]:
         "raw": raw_msg
     }
 
-TELEMETRY_CACHE_FILE = os.path.join(os.path.dirname(__file__), "telemetry_cache.json")
+TELEMETRY_CACHE_FILE = TenantPath("telemetry_cache.json", subdir="firewall_engine", default_dir=_FW_DIR)
 
 def sanitize_connection_error(raw_err: str, host: str = "Firewall", port: int = 443) -> tuple[str, str]:
     if not raw_err:
@@ -527,8 +539,8 @@ def compute_fleet_summary(results: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 class FirewallFleetMonitor:
     def __init__(self):
-        self.firewall_configs: List[Dict[str, Any]] = load_firewalls()
-        self.live_data: Dict[str, Dict[str, Any]] = load_cached_telemetry()
+        self._configs_by_tenant: Dict[str, List[Dict[str, Any]]] = {}
+        self._live_by_tenant: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self.syslog_logs: List[Dict[str, Any]] = []
         self.syslog_active: bool = False
         self.syslog_port: int = 514
@@ -547,6 +559,28 @@ class FirewallFleetMonitor:
                 self.processed_threat_event_ids[fid] = load_processed_event_ids(fid, "threat_packet")
                 self.processed_security_event_ids[fid] = load_processed_event_ids(fid, "admin_security")
                 self.admin_security_flags[fid] = get_active_security_flags(fid)
+
+    @property
+    def firewall_configs(self) -> List[Dict[str, Any]]:
+        acct = get_current_account_id()
+        if acct not in self._configs_by_tenant:
+            self._configs_by_tenant[acct] = load_firewalls()
+        return self._configs_by_tenant[acct]
+
+    @firewall_configs.setter
+    def firewall_configs(self, val: List[Dict[str, Any]]) -> None:
+        self._configs_by_tenant[get_current_account_id()] = val
+
+    @property
+    def live_data(self) -> Dict[str, Dict[str, Any]]:
+        acct = get_current_account_id()
+        if acct not in self._live_by_tenant:
+            self._live_by_tenant[acct] = load_cached_telemetry()
+        return self._live_by_tenant[acct]
+
+    @live_data.setter
+    def live_data(self, val: Dict[str, Dict[str, Any]]) -> None:
+        self._live_by_tenant[get_current_account_id()] = val
 
     def record_interface_down(self, fw_id: str, fw_name: str, if_name: str, if_type: str, ip: str, is_admin_down: bool, status: str):
         now_ts = int(time.time())
@@ -2009,18 +2043,20 @@ class FleetSyslogProtocol(asyncio.DatagramProtocol):
 
 class ConnectionManager:
     def __init__(self):
-        self.active_connections: List[WebSocket] = []
+        self.active_connections: Dict[WebSocket, str] = {}
 
-    async def connect(self, websocket: WebSocket):
+    async def connect(self, websocket: WebSocket, account_id: str = "default"):
         await websocket.accept()
-        self.active_connections.append(websocket)
+        self.active_connections[websocket] = account_id or "default"
 
     def disconnect(self, websocket: WebSocket):
-        if websocket in self.active_connections:
-            self.active_connections.remove(websocket)
+        self.active_connections.pop(websocket, None)
 
-    async def broadcast(self, message: str):
-        for connection in list(self.active_connections):
+    async def broadcast(self, message: str, account_id: Optional[str] = None):
+        target_acct = account_id or get_current_account_id()
+        for connection, conn_acct in list(self.active_connections.items()):
+            if conn_acct != target_acct:
+                continue
             try:
                 await connection.send_text(message)
             except Exception:
@@ -2177,37 +2213,57 @@ async def checklist_scheduler_loop():
             print(f"[ChecklistScheduler] Scheduler exception: {e}")
         await asyncio.sleep(30.0)
 
+async def _poll_one_tenant_fw(acct_id: str, sem: asyncio.Semaphore):
+    async with sem:
+        ctx_tok = set_current_account_id(acct_id)
+        try:
+            fws = load_firewalls()
+            fleet.firewall_configs = fws
+            if fws or any(c == acct_id for c in ws_manager.active_connections.values()):
+                payload = await asyncio.to_thread(fleet.poll_all_firewalls)
+                await ws_manager.broadcast(json.dumps(payload), account_id=acct_id)
+        finally:
+            reset_current_account_id(ctx_tok)
+
+
 async def background_polling_loop():
-    """Runs high-scale fleet polling cycle every 5 seconds offloaded from event loop."""
+    """Runs high-scale fleet polling cycle every 5 seconds offloaded from event loop, in parallel per Account ID."""
     print("[Poller] High-scale background polling service active (5-second automatic cycle).")
+    from tenant_context import get_dynamic_sync_concurrency
     while True:
         try:
-            fleet.firewall_configs = load_firewalls()
-            payload = await asyncio.to_thread(fleet.poll_all_firewalls)
-            await ws_manager.broadcast(json.dumps(payload))
-            print(f"[Poller] Broadcasted telemetry cycle for {len(payload.get('firewalls', []))} firewalls at {datetime.now().strftime('%H:%M:%S')}")
+            acct_ids = list_active_account_ids()
+            sem = asyncio.Semaphore(get_dynamic_sync_concurrency(len(acct_ids)))
+            await asyncio.gather(*[_poll_one_tenant_fw(a, sem) for a in acct_ids], return_exceptions=True)
         except Exception as e:
             print(f"[Poller] Loop error: {e}")
         await asyncio.sleep(5.0)
 
 @fw_router.websocket("/ws/telemetry")
 async def websocket_endpoint(websocket: WebSocket):
-    await ws_manager.connect(websocket)
+    tok = websocket.query_params.get("token") or ""
+    resolved = resolve_session_account(tok)
+    acct_id = resolved[0] if resolved else "default"
+    await ws_manager.connect(websocket, acct_id)
     try:
-        if fleet.live_data:
-            results = list(fleet.live_data.values())
-            results.sort(key=lambda x: (
-                0 if x.get("has_threat_hit") else (1 if x.get("status") == "Critical" else (2 if x.get("status") == "Warning" else (3 if x.get("status") == "Healthy" else 4))),
-                x.get("name", "")
-            ))
-            initial = {
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "summary": compute_fleet_summary(results),
-                "firewalls": results,
-                "syslog_active": fleet.syslog_active
-            }
-        else:
-            initial = await asyncio.to_thread(fleet.poll_all_firewalls)
+        ctx_tok = set_current_account_id(acct_id)
+        try:
+            if fleet.live_data:
+                results = list(fleet.live_data.values())
+                results.sort(key=lambda x: (
+                    0 if x.get("has_threat_hit") else (1 if x.get("status") == "Critical" else (2 if x.get("status") == "Warning" else (3 if x.get("status") == "Healthy" else 4))),
+                    x.get("name", "")
+                ))
+                initial = {
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "summary": compute_fleet_summary(results),
+                    "firewalls": results,
+                    "syslog_active": fleet.syslog_active
+                }
+            else:
+                initial = await asyncio.to_thread(fleet.poll_all_firewalls)
+        finally:
+            reset_current_account_id(ctx_tok)
         await websocket.send_text(json.dumps(initial))
         while True:
             msg = await websocket.receive_text()
@@ -2267,6 +2323,15 @@ async def add_firewall(fw: FirewallConfig):
     raw_hosts = [h.strip() for h in re.split(r"[,;\s\n\r]+", (fw.host or "").strip()) if h.strip()]
     if not raw_hosts:
         raise HTTPException(status_code=400, detail="At least one Host / Management IP is required.")
+
+    from user_auth import get_tenant_quotas
+    quotas = get_tenant_quotas()
+    max_fw = int(quotas.get("max_firewalls", 50))
+    if len(fws) + len(raw_hosts) > max_fw:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Firewall quota exceeded ({len(fws)}/{max_fw} configured). Contact administrator to increase quota.",
+        )
 
     vendor = (fw.vendor or "fortinet").lower()
     added_entries = []

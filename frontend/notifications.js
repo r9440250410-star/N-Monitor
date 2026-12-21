@@ -1619,7 +1619,7 @@ function renderNotificationsSettingsTab(settingsTabsHtml, stageClass) {
           </button>
         </div>
         <div class="notif-tbl-wrap" style="overflow-x:auto;">
-          <div style="min-width:1010px;">
+          <div style="min-width:1080px;">
             <div class="notif-rcpt-cols notif-tbl-head">
               <div></div>
               <div>Configured Sender</div>

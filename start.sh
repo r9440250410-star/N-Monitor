@@ -25,9 +25,16 @@ if [ ! -f "$CERT_FILE" ] || [ ! -f "$KEY_FILE" ]; then
   chmod 600 "$KEY_FILE"
 fi
 
+CPUS="$(nproc 2>/dev/null || echo 2)"
+DEFAULT_WORKERS=$(( CPUS > 1 ? (CPUS < 6 ? CPUS : 6) : 2 ))
+API_WORKERS="${NMON_API_WORKERS:-$DEFAULT_WORKERS}"
+
+export NMON_ROLE="${NMON_ROLE:-api}"
+
 cd "$APP_DIR/backend"
 exec "$VENV_DIR/bin/python" -m uvicorn main:app \
   --host "$HOST" \
   --port "$PORT" \
+  --workers "$API_WORKERS" \
   --ssl-keyfile "$KEY_FILE" \
   --ssl-certfile "$CERT_FILE"

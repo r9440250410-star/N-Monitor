@@ -34,15 +34,18 @@ from aws_db_collector import sync_aws_account_databases
 from aws_lb_collector import sync_aws_account_lb
 from aws_storage_collector import sync_aws_account_storage
 from monitoring_store import check_cloud_instance_thresholds, purge_cloud_baseline, record_aws_cache_diff, record_monitoring_event
+from secrets_crypto import decrypt_dict_fields, encrypt_dict_fields
+from tenant_context import TenantPath, reset_current_account_id, set_current_account_id
+from user_auth import list_active_account_ids
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-AWS_ACCOUNTS_FILE = os.path.join(BASE_DIR, "aws_accounts.json")
-AWS_VPC_CACHE_FILE = os.path.join(BASE_DIR, "aws_vpc_cache.json")
-AWS_COMPUTE_CACHE_FILE = os.path.join(BASE_DIR, "aws_compute_cache.json")
-AWS_STORAGE_CACHE_FILE = os.path.join(BASE_DIR, "aws_storage_cache.json")
-AWS_LB_CACHE_FILE = os.path.join(BASE_DIR, "aws_lb_cache.json")
-AWS_DB_CACHE_FILE = os.path.join(BASE_DIR, "aws_db_cache.json")
-AWS_CC_CACHE_FILE = os.path.join(BASE_DIR, "aws_cc_cache.json")
+AWS_ACCOUNTS_FILE = TenantPath("aws_accounts.json")
+AWS_VPC_CACHE_FILE = TenantPath("aws_vpc_cache.json")
+AWS_COMPUTE_CACHE_FILE = TenantPath("aws_compute_cache.json")
+AWS_STORAGE_CACHE_FILE = TenantPath("aws_storage_cache.json")
+AWS_LB_CACHE_FILE = TenantPath("aws_lb_cache.json")
+AWS_DB_CACHE_FILE = TenantPath("aws_db_cache.json")
+AWS_CC_CACHE_FILE = TenantPath("aws_cc_cache.json")
 FRONTEND_AWS_JS = os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "aws.js"))
 
 AWS_SYNC_INTERVAL_MINUTES = 5
@@ -74,13 +77,13 @@ def load_aws_accounts() -> List[Dict[str, Any]]:
             data = json.load(f)
         if not isinstance(data, list):
             return []
-        return [normalize_aws_account_fields(item) for item in data]
+        return [normalize_aws_account_fields(item) for item in decrypt_dict_fields(data, ("secret_access_key",))]
     except Exception:
         return []
 
 
 def save_aws_accounts(items: List[Dict[str, Any]]) -> None:
-    _atomic_write_json(AWS_ACCOUNTS_FILE, items)
+    _atomic_write_json(AWS_ACCOUNTS_FILE, encrypt_dict_fields(items, ("secret_access_key",)))
 
 
 def empty_aws_vpc_cache() -> Dict[str, Any]:
@@ -295,6 +298,17 @@ def _sync_aws_domain_blocking(
 
     for acct in enabled_accounts:
         label = acct.get("account_label") or acct.get("account_name") or acct.get("account_id") or "AWS Account"
+        if not (acct.get("secret_access_key") or "").strip():
+            err_msg = "Workspace encryption key locked — please sign out and sign in again to unlock AWS credentials."
+            errors.append(f"{label}: {err_msg}")
+            account_results.append({
+                "id": acct["id"],
+                "account_id": acct.get("account_id", ""),
+                "account_name": label,
+                "status": "error",
+                "error": err_msg,
+            })
+            continue
         try:
             res = collector_fn(acct)
             for k in list_keys:
@@ -527,6 +541,17 @@ def _sync_all_aws_blocking() -> Dict[str, Any]:
 
     for acct in enabled_accounts:
         label = acct.get("account_label") or acct.get("account_name") or acct.get("account_id") or "AWS Account"
+        if not (acct.get("secret_access_key") or "").strip():
+            err_msg = "Workspace encryption key locked — please sign out and sign in again to unlock AWS credentials."
+            errors.append(f"{label}: {err_msg}")
+            account_results.append({
+                "id": acct["id"],
+                "account_id": acct.get("account_id", ""),
+                "account_name": label,
+                "status": "error",
+                "error": err_msg,
+            })
+            continue
         try:
             res = sync_aws_account_vpc(acct)
             for key in combined:
@@ -612,6 +637,17 @@ def _sync_all_aws_compute_blocking() -> Dict[str, Any]:
 
     for acct in enabled_accounts:
         label = acct.get("account_label") or acct.get("account_name") or acct.get("account_id") or "AWS Account"
+        if not (acct.get("secret_access_key") or "").strip():
+            err_msg = "Workspace encryption key locked — please sign out and sign in again to unlock AWS credentials."
+            errors.append(f"{label}: {err_msg}")
+            account_results.append({
+                "id": acct["id"],
+                "account_id": acct.get("account_id", ""),
+                "account_name": label,
+                "status": "error",
+                "error": err_msg,
+            })
+            continue
         try:
             res = sync_aws_account_compute(acct)
             for key in combined:
@@ -700,48 +736,60 @@ async def _periodic_aws_metrics_loop() -> None:
     await asyncio.sleep(10)
     while True:
         try:
-            if not _aws_compute_sync_lock.locked():
-                await asyncio.to_thread(_refresh_aws_ec2_metrics_blocking)
+            for acct_id in list_active_account_ids():
+                ctx_tok = set_current_account_id(acct_id)
+                try:
+                    if any(a.get("enabled", True) for a in load_aws_accounts()):
+                        await asyncio.to_thread(_refresh_aws_ec2_metrics_blocking)
+                finally:
+                    reset_current_account_id(ctx_tok)
         except Exception:
             pass
         await asyncio.sleep(30)
 
 
-async def _periodic_aws_sync_loop() -> None:
-    await asyncio.sleep(8)
-    while True:
-        wait_seconds = AWS_SYNC_INTERVAL_SECONDS
+async def _sync_one_tenant_aws(acct_id: str, sem: asyncio.Semaphore) -> None:
+    async with sem:
+        ctx_tok = set_current_account_id(acct_id)
         try:
             accounts = load_aws_accounts()
-            if any(a.get("enabled", True) for a in accounts):
-                now_dt = datetime.now(timezone.utc)
-                domain_checks = (
-                    (load_aws_vpc_cache(), run_aws_vpc_sync_locked),
-                    (load_aws_compute_cache(), run_aws_compute_sync_locked),
-                    (_load_domain_cache(AWS_STORAGE_CACHE_FILE, _AWS_STORAGE_KEYS), run_aws_storage_sync_locked),
-                    (_load_domain_cache(AWS_LB_CACHE_FILE, _AWS_LB_KEYS), run_aws_lb_sync_locked),
-                    (_load_domain_cache(AWS_DB_CACHE_FILE, _AWS_DB_KEYS), run_aws_db_sync_locked),
-                    (_load_domain_cache(AWS_CC_CACHE_FILE, _AWS_CC_KEYS), run_aws_cc_sync_locked),
-                )
-                min_rem = AWS_SYNC_INTERVAL_SECONDS
-                for cache_obj, sync_coro in domain_checks:
-                    last_at = (cache_obj.get("sync_info") or {}).get("last_sync_at")
-                    if not last_at:
-                        await sync_coro()
-                        continue
+            if not any(a.get("enabled", True) for a in accounts):
+                return
+            now_dt = datetime.now(timezone.utc)
+            domain_checks = (
+                (load_aws_vpc_cache(), run_aws_vpc_sync_locked),
+                (load_aws_compute_cache(), run_aws_compute_sync_locked),
+                (_load_domain_cache(AWS_STORAGE_CACHE_FILE, _AWS_STORAGE_KEYS), run_aws_storage_sync_locked),
+                (_load_domain_cache(AWS_LB_CACHE_FILE, _AWS_LB_KEYS), run_aws_lb_sync_locked),
+                (_load_domain_cache(AWS_DB_CACHE_FILE, _AWS_DB_KEYS), run_aws_db_sync_locked),
+                (_load_domain_cache(AWS_CC_CACHE_FILE, _AWS_CC_KEYS), run_aws_cc_sync_locked),
+            )
+            for cache_obj, sync_coro in domain_checks:
+                last_at = (cache_obj.get("sync_info") or {}).get("last_sync_at")
+                due = not last_at
+                if last_at:
                     try:
                         last_dt = datetime.strptime(last_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-                        elapsed = (now_dt - last_dt).total_seconds()
+                        due = (now_dt - last_dt).total_seconds() >= AWS_SYNC_INTERVAL_SECONDS
                     except Exception:
-                        elapsed = AWS_SYNC_INTERVAL_SECONDS
-                    if elapsed >= AWS_SYNC_INTERVAL_SECONDS:
-                        await sync_coro()
-                    else:
-                        min_rem = min(min_rem, max(10, int(AWS_SYNC_INTERVAL_SECONDS - elapsed)))
-                wait_seconds = max(10, int(min_rem))
+                        due = True
+                if due:
+                    await sync_coro()
+        finally:
+            reset_current_account_id(ctx_tok)
+
+
+async def _periodic_aws_sync_loop() -> None:
+    await asyncio.sleep(8)
+    from tenant_context import get_dynamic_sync_concurrency
+    while True:
+        try:
+            acct_ids = list_active_account_ids()
+            sem = asyncio.Semaphore(get_dynamic_sync_concurrency(len(acct_ids)))
+            await asyncio.gather(*[_sync_one_tenant_aws(a, sem) for a in acct_ids], return_exceptions=True)
         except Exception:
-            wait_seconds = AWS_SYNC_INTERVAL_SECONDS
-        await asyncio.sleep(wait_seconds)
+            pass
+        await asyncio.sleep(60)
 
 
 async def start_aws_sync() -> None:

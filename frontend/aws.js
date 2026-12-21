@@ -1767,6 +1767,7 @@ function renderAwsNetworkingControlsAndBody(animateBody) {
       ${buildAwsGraphicDropdown("awsAcct", "account", awsAccountFilter, acctOpts, "#ff9900")}
       ${buildAwsGraphicDropdown("awsReg", "region", awsRegionFilter, regOpts, "#0ea5e9")}
       <input type="text" class="filter-input" id="awsNetSearchBox" placeholder="Search VPC, subnet, CIDR, SG..." value="${escapeHtml(awsSearchFilter)}" oninput="awsSearchFilter=this.value; renderAwsNetworkingBodyOnly(false);" />
+      <button type="button" class="btn-primary" onclick="syncAwsVpcNow()" ${awsIsSyncing ? "disabled" : ""}>${awsIsSyncing ? "Syncing..." : "Sync Networking"}</button>
     `;
   }
 
@@ -2653,6 +2654,7 @@ function renderAwsComputeControlsAndBody(animateBody) {
       ${buildAwsCompDropdown("awsCompAcct", "account", awsCompAccountFilter, acctOpts, "#ff9900")}
       ${buildAwsCompDropdown("awsCompReg", "region", awsCompRegionFilter, regOpts, "#0ea5e9")}
       <input type="text" class="filter-input" id="awsCompSearchBox" placeholder="Search instance, ID, type, IP..." value="${escapeHtml(awsCompSearchFilter)}" oninput="awsCompSearchFilter=this.value; renderAwsComputeBodyOnly(false);" />
+      <button type="button" class="btn-primary" onclick="syncAwsComputeNow()" ${awsCompIsSyncing ? "disabled" : ""}>${awsCompIsSyncing ? "Syncing..." : "Sync Instances"}</button>
     `;
   }
 
@@ -3630,6 +3632,7 @@ function renderAwsStorageControlsAndBody(animateBody) {
       ${buildAwsScopedDropdown("awsStAcct", "selectAwsStorageFilter", "account", awsStorageAccountFilter, acctOpts, "#ff9900")}
       ${buildAwsScopedDropdown("awsStReg", "selectAwsStorageFilter", "region", awsStorageRegionFilter, regOpts, "#0ea5e9")}
       <input type="text" class="filter-input" placeholder="Search volume, snapshot, DLM..." value="${escapeHtml(awsStorageSearchFilter)}" oninput="awsStorageSearchFilter=this.value; renderAwsStorageBodyOnly(false);" />
+      <button type="button" class="btn-primary" onclick="syncAwsStorageNow()" ${awsStorageIsSyncing ? "disabled" : ""}>${awsStorageIsSyncing ? "Syncing..." : "Sync Storage"}</button>
     `;
   }
 
@@ -3846,6 +3849,7 @@ function renderAwsLbControlsAndBody(animateBody) {
       ${buildAwsScopedDropdown("awsLbVpc", "selectAwsLbFilter", "vpc", awsLbVpcFilter, lbVpcOpts, "#ff9900")}
       ${buildAwsScopedDropdown("awsLbSub", "selectAwsLbFilter", "subnet", awsLbSubnetFilter, lbSubnetOpts, "#0f766e")}
       <input type="text" class="filter-input" placeholder="Search LB, DNS, target group, trust store..." value="${escapeHtml(awsLbSearchFilter)}" oninput="awsLbSearchFilter=this.value; renderAwsLbBodyOnly(false);" />
+      <button type="button" class="btn-primary" onclick="syncAwsLbNow()" ${awsLbIsSyncing ? "disabled" : ""}>${awsLbIsSyncing ? "Syncing..." : "Sync Load Balancing"}</button>
     `;
   }
 
@@ -4740,7 +4744,7 @@ function renderAwsDatabasesModule(container, stageClass) {
           <span class="sync-chip"><span class="dot-indicator" style="background:${si.last_error ? "#d97706" : "#10b981"};"></span>Last Sync: ${si.last_sync_at ? escapeHtml(formatUtc(si.last_sync_at)) : "Never"}</span>
         </div>
         <div class="sync-controls">
-          <span style="font-size:13.8px;color:var(--text-muted);">Sync from Settings → Accounts</span>
+          <button type="button" class="btn-primary" onclick="syncAwsDbNow()" ${awsDbIsSyncing ? "disabled" : ""}>${awsDbIsSyncing ? "Syncing..." : "Sync Databases"}</button>
         </div>
       </div>
 
@@ -5131,7 +5135,7 @@ function renderAwsConnectivityModule(container, stageClass) {
           <span class="sync-chip"><span class="dot-indicator" style="background:${si.last_error ? "#d97706" : "#10b981"};"></span>Last Sync: ${si.last_sync_at ? escapeHtml(formatUtc(si.last_sync_at)) : "Never"}</span>
         </div>
         <div class="sync-controls">
-          <span style="font-size:13.8px;color:var(--text-muted);">Sync from Settings → Accounts</span>
+          <button type="button" class="btn-primary" onclick="syncAwsCcNow()" ${awsCcIsSyncing ? "disabled" : ""}>${awsCcIsSyncing ? "Syncing..." : "Sync Connectivity"}</button>
         </div>
       </div>
 

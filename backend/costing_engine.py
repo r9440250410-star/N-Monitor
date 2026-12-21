@@ -19,16 +19,34 @@ import oci
 from aws_collector import _build_boto_session
 from oci_collector import build_oci_config
 
+from secrets_crypto import decrypt_dict_fields
+from tenant_context import TenantPath, reset_current_account_id, set_current_account_id
+from user_auth import list_active_account_ids
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-TENANCIES_FILE = os.path.join(BASE_DIR, "tenancies.json")
-AWS_ACCOUNTS_FILE = os.path.join(BASE_DIR, "aws_accounts.json")
-COSTING_CACHE_FILE = os.path.join(BASE_DIR, "costing_cache.json")
-COSTING_LIFETIME_FILE = os.path.join(BASE_DIR, "costing_lifetime.json")
-AWS_COSTING_LIFETIME_FILE = os.path.join(BASE_DIR, "aws_costing_lifetime.json")
-CREDITS_CONFIG_FILE = os.path.join(BASE_DIR, "costing_credits_config.json")
+TENANCIES_FILE = TenantPath("tenancies.json")
+AWS_ACCOUNTS_FILE = TenantPath("aws_accounts.json")
+COSTING_CACHE_FILE = TenantPath("costing_cache.json")
+COSTING_LIFETIME_FILE = TenantPath("costing_lifetime.json")
+AWS_COSTING_LIFETIME_FILE = TenantPath("aws_costing_lifetime.json")
+CREDITS_CONFIG_FILE = TenantPath("costing_credits_config.json")
 COSTING_INTERVAL_SECONDS = 3600  # 60 minutes
 MANUAL_SYNC_LIMIT_PER_HOUR = 2
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
+
+
+def _load_decrypted_tenancies() -> List[Dict[str, Any]]:
+    raw = _load_json_safe(TENANCIES_FILE, [])
+    if not isinstance(raw, list):
+        return []
+    return decrypt_dict_fields(raw, ("private_key_pem",))
+
+
+def _load_decrypted_aws_accounts() -> List[Dict[str, Any]]:
+    raw = _load_json_safe(AWS_ACCOUNTS_FILE, [])
+    if not isinstance(raw, list):
+        return []
+    return decrypt_dict_fields(raw, ("secret_access_key",))
 
 costing_router = APIRouter()
 _costing_task: Optional[asyncio.Task] = None
@@ -473,7 +491,7 @@ def _run_costing_sync_blocking(manual: bool = False) -> Dict[str, Any]:
     now_ist = _ist_iso(now_ts)
     next_ist = _ist_iso(now_ts + COSTING_INTERVAL_SECONDS)
     fx_rate, fx_src = _fetch_sgd_to_inr_rate()
-    tenancies = _load_json_safe(TENANCIES_FILE, [])
+    tenancies = _load_decrypted_tenancies()
     enabled = [t for t in tenancies if isinstance(t, dict) and t.get("enabled", True)]
 
     if not enabled:
@@ -637,7 +655,7 @@ def _query_custom_range_blocking(start_ist_str: str, end_ist_str: str) -> Dict[s
     if not fx_rate:
         fx_rate, fx_src = _fetch_sgd_to_inr_rate()
 
-    tenancies = [t for t in _load_json_safe(TENANCIES_FILE, []) if isinstance(t, dict) and t.get("enabled", True)]
+    tenancies = [t for t in _load_decrypted_tenancies() if isinstance(t, dict) and t.get("enabled", True)]
     if not tenancies:
         raise HTTPException(status_code=400, detail="No enabled OCI tenancy configured.")
 
@@ -678,13 +696,29 @@ async def sync_oci_costing(manual: bool = False) -> Dict[str, Any]:
 async def _costing_loop() -> None:
     while True:
         try:
-            cache = _load_json_safe(COSTING_CACHE_FILE, {})
-            last_ts = int((cache.get("sync_info") or {}).get("last_sync_ts") or 0)
-            if (time.time() - last_ts) >= COSTING_INTERVAL_SECONDS or not (cache.get("windows") or {}).get("daily"):
-                await sync_oci_costing(manual=False)
+            for acct_id in list_active_account_ids():
+                ctx_tok = set_current_account_id(acct_id)
+                try:
+                    cache = _load_json_safe(COSTING_CACHE_FILE, {})
+                    last_ts = int((cache.get("sync_info") or {}).get("last_sync_ts") or 0)
+                    has_oci = bool([t for t in _load_decrypted_tenancies() if isinstance(t, dict) and t.get("enabled", True)])
+                    oci_daily_accts = ((cache.get("windows") or {}).get("daily") or {}).get("accounts") or []
+                    if (time.time() - last_ts) >= COSTING_INTERVAL_SECONDS or not (cache.get("windows") or {}).get("daily") or (has_oci and not oci_daily_accts):
+                        await sync_oci_costing(manual=False)
+
+                    aws_c = cache.get("aws") or {}
+                    aws_ts = int((aws_c.get("sync_info") or {}).get("last_sync_ts") or 0)
+                    has_aws = bool([a for a in _load_decrypted_aws_accounts() if isinstance(a, dict) and a.get("enabled", True)])
+                    aws_mtd_accts = ((aws_c.get("windows") or {}).get("mtd") or {}).get("accounts") or []
+                    if (time.time() - aws_ts) >= COSTING_INTERVAL_SECONDS or not (aws_c.get("windows") or {}).get("mtd") or (has_aws and not aws_mtd_accts):
+                        await asyncio.to_thread(_run_aws_costing_sync_blocking)
+                except Exception:
+                    pass
+                finally:
+                    reset_current_account_id(ctx_tok)
         except Exception:
             pass
-        await asyncio.sleep(COSTING_INTERVAL_SECONDS)
+        await asyncio.sleep(300)
 
 
 def start_costing_scheduler() -> None:
@@ -901,7 +935,7 @@ def _run_aws_costing_sync_blocking() -> Dict[str, Any]:
     now_ist = _ist_iso(now_ts)
     next_ist = _ist_iso(now_ts + COSTING_INTERVAL_SECONDS)
     fx_usd, fx_src = _fetch_fx_to_inr("USD")
-    accts = [a for a in _load_json_safe(AWS_ACCOUNTS_FILE, []) if isinstance(a, dict) and a.get("enabled", True)]
+    accts = [a for a in _load_decrypted_aws_accounts() if isinstance(a, dict) and a.get("enabled", True)]
 
     if not accts:
         aws_payload = {
@@ -1039,7 +1073,7 @@ def _query_aws_custom_range_blocking(start_ist_str: str, end_ist_str: str) -> Di
     if not fx_usd:
         fx_usd, fx_src = _fetch_fx_to_inr("USD")
 
-    accts = [a for a in _load_json_safe(AWS_ACCOUNTS_FILE, []) if isinstance(a, dict) and a.get("enabled", True)]
+    accts = [a for a in _load_decrypted_aws_accounts() if isinstance(a, dict) and a.get("enabled", True)]
     if not accts:
         raise HTTPException(status_code=400, detail="No enabled AWS account configured.")
 
@@ -1048,6 +1082,9 @@ def _query_aws_custom_range_blocking(start_ist_str: str, end_ist_str: str) -> Di
     for a in accts:
         acct_id = str(a.get("account_id") or "")
         acct_label = str(a.get("account_label") or a.get("account_name") or acct_id or "AWS Account")
+        if not (a.get("secret_access_key") or "").strip():
+            errors.append(f"{acct_label} ({acct_id}): Workspace encryption key locked — sign in again to unlock AWS credentials.")
+            continue
         try:
             items.extend(_query_aws_cost_items(a, s_ymd, e_ymd))
         except Exception as exc:
@@ -1152,7 +1189,16 @@ def api_get_costing(window: str = Query("daily"), cloud: str = Query("oci")):
         si = dict(aws_c.get("sync_info") or {})
         windows = aws_c.get("windows") or {}
         wk = window if window in windows else "mtd"
-        wdata = windows.get(wk) or {"currency": "USD", "gross_cost": 0.0, "credit_cost": 0.0, "total_cost": 0.0, "total_cost_inr": None, "services": [], "resources": []}
+        wdata = dict(windows.get(wk) or {"currency": "USD", "gross_cost": 0.0, "credit_cost": 0.0, "total_cost": 0.0, "total_cost_inr": None, "services": [], "resources": []})
+        live_aws = [a for a in _load_decrypted_aws_accounts() if isinstance(a, dict) and a.get("enabled", True)]
+        if live_aws:
+            if not wdata.get("accounts"):
+                wdata["accounts"] = [
+                    {"name": a.get("account_label") or a.get("account_name") or a.get("account_id") or "AWS Account", "account_id": a.get("account_id") or "", "status": "pending"}
+                    for a in live_aws
+                ]
+            if "No enabled AWS account" in str(si.get("last_error") or ""):
+                si["last_error"] = ""
         return {"cloud": "aws", "sync_info": si, "window": wk, "windows": windows, **wdata}
 
     limit_meta = _manual_limit_info(cache)
@@ -1163,7 +1209,16 @@ def api_get_costing(window: str = Query("daily"), cloud: str = Query("oci")):
 
     windows = cache.get("windows") or {}
     wk = window if window in windows else "daily"
-    wdata = windows.get(wk) or {"currency": "SGD", "total_cost": 0.0, "total_cost_inr": None, "services": [], "resources": []}
+    wdata = dict(windows.get(wk) or {"currency": "SGD", "total_cost": 0.0, "total_cost_inr": None, "services": [], "resources": []})
+    live_oci = [t for t in _load_decrypted_tenancies() if isinstance(t, dict) and t.get("enabled", True)]
+    if live_oci:
+        if not wdata.get("accounts"):
+            wdata["accounts"] = [
+                {"name": t.get("tenancy_name") or t.get("tenancy_ocid") or "OCI Tenancy", "home_region": t.get("region") or "", "tenancy_ocid": t.get("tenancy_ocid") or ""}
+                for t in live_oci
+            ]
+        if "No enabled Oracle Cloud tenancy" in str(si.get("last_error") or ""):
+            si["last_error"] = ""
     return {
         "cloud": "oci",
         "sync_info": si,

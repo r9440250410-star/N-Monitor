@@ -10,6 +10,20 @@ import oci
 import oci.psa
 import requests
 
+# Global OCI SDK retry strategy for transient 429 throttling, 5xx errors, and network timeouts
+oci.retry.GLOBAL_RETRY_STRATEGY = oci.retry.RetryStrategyBuilder(
+    max_attempts_check=True,
+    max_attempts=4,
+    total_elapsed_time_check=True,
+    total_elapsed_time_seconds=30,
+    retry_max_wait_between_calls_seconds=8,
+    retry_base_sleep_time_seconds=1,
+    service_error_check=True,
+    service_error_retry_on_any_5xx=True,
+    service_error_retry_config={429: [], 408: []},
+    backoff_type=oci.retry.BACKOFF_FULL_JITTER_EQUAL_ON_THROTTLE_VALUE,
+).get_retry_strategy()
+
 
 PROTOCOL_MAP = {
     "all": "All Protocols",

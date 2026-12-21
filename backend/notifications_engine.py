@@ -29,11 +29,13 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+from secrets_crypto import decrypt_secret, encrypt_secret
+from tenant_context import TenantPath
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-NOTIF_CONFIG_FILE = os.path.join(BASE_DIR, "notifications_config.json")
-NOTIF_LOG_FILE = os.path.join(BASE_DIR, "notifications_log.json")
-NOTIF_COOLDOWN_FILE = os.path.join(BASE_DIR, "notifications_cooldown_cache.json")
+NOTIF_CONFIG_FILE = TenantPath("notifications_config.json")
+NOTIF_LOG_FILE = TenantPath("notifications_log.json")
+NOTIF_COOLDOWN_FILE = TenantPath("notifications_cooldown_cache.json")
 FRONTEND_NOTIF_JS = os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "notifications.js"))
 
 notifications_router = APIRouter()
@@ -179,6 +181,8 @@ def _atomic_write_json(path: str, data: Any) -> None:
     tmp = f"{path}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, path)
 
 
@@ -217,6 +221,8 @@ def load_notif_config() -> Dict[str, Any]:
                 raw = json.load(f)
             if not isinstance(raw, dict):
                 return json.loads(json.dumps(DEFAULT_NOTIF_CONFIG))
+            if raw.get("password"):
+                raw["password"] = decrypt_secret(raw["password"])
             merged = json.loads(json.dumps(DEFAULT_NOTIF_CONFIG))
             for k in ("provider", "smtp_server", "smtp_port", "security_mode", "email", "password", "sender_name", "authenticated", "authenticated_at"):
                 if k in raw:
@@ -243,7 +249,10 @@ def load_notif_config() -> Dict[str, Any]:
 
 def save_notif_config(cfg: Dict[str, Any]) -> None:
     with _io_lock:
-        _atomic_write_json(NOTIF_CONFIG_FILE, cfg)
+        to_save = json.loads(json.dumps(cfg))
+        if to_save.get("password"):
+            to_save["password"] = encrypt_secret(to_save["password"])
+        _atomic_write_json(NOTIF_CONFIG_FILE, to_save)
 
 
 def sanitize_notif_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -440,6 +449,13 @@ def _event_allowed_by_rules(ev: Dict[str, Any], rules: Dict[str, Any]) -> bool:
     act = str(ev.get("action") or "").upper()
     rtype = str(ev.get("resource_type") or "")
 
+    try:
+        from monitoring_store import is_in_maintenance_window
+        if is_in_maintenance_window(cat, str(ev.get("account_name") or ""), str(ev.get("resource_id") or "")):
+            return False
+    except Exception:
+        pass
+
     if cat.startswith("OCI"):
         if not rules.get("oci_enabled", True):
             return False
@@ -506,9 +522,9 @@ def _event_allowed_by_rules(ev: Dict[str, Any], rules: Dict[str, Any]) -> bool:
         if cat == "OCI Load Balancer":
             if not rules.get("oci_lb", True):
                 return False
-            if rtype == "LB Certificate" or action in ("CERT_EXPIRED", "CERT_EXPIRING"):
+            if rtype == "LB Certificate" or act in ("CERT_EXPIRED", "CERT_EXPIRING"):
                 return bool(rules.get("oci_lb_certs", True))
-            if action == "UNHEALTHY_BACKEND":
+            if act == "UNHEALTHY_BACKEND":
                 return bool(rules.get("oci_lb_unhealthy", True))
             if rtype == "Application LB":
                 return bool(rules.get("oci_alb", True))
@@ -648,6 +664,12 @@ def _event_allowed_by_rules(ev: Dict[str, Any], rules: Dict[str, Any]) -> bool:
     if cat == "SNMP":
         if not rules.get("snmp_enabled", True):
             return False
+        try:
+            from monitoring_store import is_oci_resource_monitored
+            if not is_oci_resource_monitored(str(ev.get("resource_id") or ""), ev.get("meta") if isinstance(ev.get("meta"), dict) else None):
+                return False
+        except Exception:
+            pass
         if act == "HIGH_CPU":
             return _rule_flag(rules, "snmp_high_cpu", "snmp_cpu_memory")
         if act == "HIGH_MEM":
@@ -856,7 +878,7 @@ def _summarize_impacted_change(act: str, rtype: str, parts: List[str], region: s
     if act_u == "STARTED":
         return f"{rtype} Started (Stopped → Running)"
     if act_u == "RECOVERED":
-        return f"{rtype} Recovered (Down → Online)"
+        return f"{rtype} Recovered ({parts[0].replace(' -> ', ' → ') if parts else 'Healthy'})"
     if act_u == "RESTARTED":
         return f"{rtype} Restarted / Rebooted ({parts[0].replace(' -> ', ' → ') if parts else 'Restarted'})"
     if act_u in ("DOWN", "UNREACHABLE", "STOPPED", "HUNG"):
@@ -1432,6 +1454,9 @@ def _extract_event_metric_pct(ev: Dict[str, Any]) -> Optional[float]:
             pass
     act = str(ev.get("action") or "").upper()
     txt = f"{ev.get('summary') or ''} {ev.get('details') or ''}"
+    m_arrow = re.search(r"(?:->|→)\s*([0-9]+(?:\.[0-9]+)?)\s*%", txt)
+    if m_arrow and act in ("HIGH_CPU", "HIGH_MEM"):
+        return float(m_arrow.group(1))
     if act == "HIGH_CPU":
         m = re.search(r"CPU[^0-9]*([0-9]+(?:\.[0-9]+)?)\s*%", txt, re.I) or re.search(r"([0-9]+(?:\.[0-9]+)?)\s*%", txt)
         return float(m.group(1)) if m else None
@@ -1551,8 +1576,12 @@ def dispatch_monitoring_events_email(events: List[Dict[str, Any]]) -> None:
                 continue
             act = ev_sig[3]
             if act in ("CREATED", "RECREATED", "MODIFIED", "DELETED", "TERMINATED", "REMOVED", "NEW_FOUND", "STARTED", "STOPPED", "RESTARTED", "REBOOTED", "RECOVERED"):
-                seen_set.add(ev_sig)
-                matched.append(ev)
+                import hashlib as _hl
+                sum_h = _hl.sha1(ev_sig[4].encode("utf-8", errors="ignore")).hexdigest()[:12]
+                lkey = f"lifecycle:{rcpt_l}:{ev_sig[0]}:{ev_sig[1]}:{ev_sig[2]}:{act}:{sum_h}"
+                if _should_dispatch_with_cooldown(lkey, max(10, cd_mins)):
+                    seen_set.add(ev_sig)
+                    matched.append(ev)
             else:
                 dkey = f"{sub_id}:{rcpt_l}:{ev.get('category')}:{ev.get('resource_type')}:{ev.get('resource_id')}:{act}"
                 if _should_dispatch_with_cooldown(dkey, cd_mins):

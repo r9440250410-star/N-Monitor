@@ -13,7 +13,10 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
-FW_METRICS_DB = os.path.join(os.path.dirname(__file__), "firewall_metrics.db")
+from tenant_context import TenantPath
+
+_FW_DIR = os.path.dirname(os.path.abspath(__file__))
+FW_METRICS_DB = TenantPath("firewall_metrics.db", subdir="firewall_engine", default_dir=_FW_DIR)
 RETENTION_SECONDS = 30 * 86400  # 30 days
 _LOCK = threading.Lock()
 _LAST_RECORDED: Dict[str, int] = {}

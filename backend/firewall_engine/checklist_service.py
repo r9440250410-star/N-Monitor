@@ -8,7 +8,10 @@ from xml.sax.saxutils import escape
 from typing import Dict, List, Any, Optional
 from .email_notifier import load_email_config, send_email_with_attachment
 
-CONFIG_FILE = os.path.join(os.path.dirname(__file__), "checklist_config.json")
+from tenant_context import TenantPath
+
+_FW_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_FILE = TenantPath("checklist_config.json", subdir="firewall_engine", default_dir=_FW_DIR)
 
 DEFAULT_CHECKLIST_CONFIG: Dict[str, Any] = {
     "enabled": True,

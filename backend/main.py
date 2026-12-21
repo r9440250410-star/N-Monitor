@@ -6,8 +6,12 @@ import os
 import shutil
 import sqlite3
 import sys
+import threading
 import time
 import uuid
+
+_oci_metrics_lock = threading.Lock()
+_oke_metrics_lock = threading.Lock()
 
 _APP_START_TS = time.time()
 
@@ -57,7 +61,7 @@ if not isinstance(sys.stdout, _ResilientStream):
 if not isinstance(sys.stderr, _ResilientStream):
     sys.stderr = _ResilientStream(sys.stderr)
 from typing import Any, Dict, List, Optional
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -95,22 +99,25 @@ from notifications_engine import notifications_router
 from oci_db_collector import sync_tenancy_databases
 from oci_services_collector import sync_tenancy_oracle_services
 from oci_excel_report import oci_excel_router
+from secrets_crypto import decrypt_dict_fields, encrypt_dict_fields
+from tenant_context import TenantPath, get_current_account_id, reset_current_account_id, set_current_account_id
+from user_auth import list_active_account_ids, resolve_session_account
 
 SYNC_INTERVAL_MINUTES = 60
 SYNC_INTERVAL_SECONDS = SYNC_INTERVAL_MINUTES * 60
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DATA_FILE = os.path.join(BASE_DIR, "tenancies.json")
-NETWORK_CACHE_FILE = os.path.join(BASE_DIR, "network_cache.json")
-COMPUTE_CACHE_FILE = os.path.join(BASE_DIR, "compute_cache.json")
-STORAGE_CACHE_FILE = os.path.join(BASE_DIR, "storage_cache.json")
-LB_CACHE_FILE = os.path.join(BASE_DIR, "lb_cache.json")
-CONNECTIVITY_CACHE_FILE = os.path.join(BASE_DIR, "connectivity_cache.json")
-SECURITY_CACHE_FILE = os.path.join(BASE_DIR, "security_cache.json")
-OCI_DB_CACHE_FILE = os.path.join(BASE_DIR, "oci_db_cache.json")
-OKE_METRICS_HISTORY_FILE = os.path.join(BASE_DIR, "oke_metrics_history.json")
-OCI_METRICS_HISTORY_FILE = os.path.join(BASE_DIR, "oci_metrics_history.json")
-ORACLE_SERVICES_CACHE_FILE = os.path.join(BASE_DIR, "oracle_services_cache.json")
+DATA_FILE = TenantPath("tenancies.json")
+NETWORK_CACHE_FILE = TenantPath("network_cache.json")
+COMPUTE_CACHE_FILE = TenantPath("compute_cache.json")
+STORAGE_CACHE_FILE = TenantPath("storage_cache.json")
+LB_CACHE_FILE = TenantPath("lb_cache.json")
+CONNECTIVITY_CACHE_FILE = TenantPath("connectivity_cache.json")
+SECURITY_CACHE_FILE = TenantPath("security_cache.json")
+OCI_DB_CACHE_FILE = TenantPath("oci_db_cache.json")
+OKE_METRICS_HISTORY_FILE = TenantPath("oke_metrics_history.json")
+OCI_METRICS_HISTORY_FILE = TenantPath("oci_metrics_history.json")
+ORACLE_SERVICES_CACHE_FILE = TenantPath("oracle_services_cache.json")
 FRONTEND_OCI_DB_JS = os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "oci_db.js"))
 FRONTEND_ORACLE_SERVICES_JS = os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "oracle_services.js"))
 FRONTEND_INDEX = os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "index.html"))
@@ -120,10 +127,11 @@ _domain_locks: Dict[str, asyncio.Lock] = {}
 
 
 def _get_domain_lock(domain: str) -> asyncio.Lock:
-    lk = _domain_locks.get(domain)
+    key = f"{get_current_account_id()}:{domain}"
+    lk = _domain_locks.get(key)
     if lk is None:
         lk = asyncio.Lock()
-        _domain_locks[domain] = lk
+        _domain_locks[key] = lk
     return lk
 
 
@@ -202,6 +210,8 @@ def _atomic_write_json(path: str, data: Any) -> None:
     tmp_path = f"{path}.tmp"
     with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp_path, path)
 
 
@@ -212,13 +222,13 @@ def load_tenancies() -> List[dict]:
     try:
         with open(DATA_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-            return data if isinstance(data, list) else []
+            return decrypt_dict_fields(data, ("private_key_pem",)) if isinstance(data, list) else []
     except Exception:
         return []
 
 
 def save_tenancies(data: List[dict]) -> None:
-    _atomic_write_json(DATA_FILE, data)
+    _atomic_write_json(DATA_FILE, encrypt_dict_fields(data, ("private_key_pem",)))
 
 
 def load_network_cache() -> Dict[str, Any]:
@@ -234,7 +244,63 @@ def load_network_cache() -> Dict[str, Any]:
     return empty_network_cache()
 
 
+DELETED_RETENTION_SECONDS = 3 * 86400  # Keep deleted OCI resources visible as DELETED for 3 days
+
+
+def _retain_deleted_oci_items(cache_file: Any, new_cache: Dict[str, Any]) -> Dict[str, Any]:
+    """Retain deleted OCI resources in cache with status/lifecycle_state='DELETED' for 3 days before purging."""
+    if not isinstance(new_cache, dict):
+        return new_cache
+    si = new_cache.get("sync_info") or {}
+    if si.get("last_error"):
+        return new_cache
+    fpath = os.fspath(cache_file)
+    if not os.path.exists(fpath):
+        return new_cache
+    try:
+        with open(fpath, "r", encoding="utf-8") as f:
+            prev_cache = json.load(f)
+        if not isinstance(prev_cache, dict):
+            return new_cache
+    except Exception:
+        return new_cache
+
+    now_ts = int(time.time())
+    now_iso = utc_now_iso()
+    for key, val in list(new_cache.items()):
+        if not isinstance(val, list) or not isinstance(prev_cache.get(key), list):
+            continue
+        live_ids = set()
+        for it in val:
+            if isinstance(it, dict):
+                rid = str(it.get("id") or it.get("ocid") or "")
+                if rid:
+                    live_ids.add(rid)
+        if not live_ids and len(prev_cache[key]) > 0 and si.get("last_sync_at") is None:
+            continue
+        for old_it in prev_cache[key]:
+            if not isinstance(old_it, dict):
+                continue
+            oid = str(old_it.get("id") or old_it.get("ocid") or "")
+            if not oid or oid in live_ids:
+                continue
+            if old_it.get("is_deleted"):
+                dts = int(old_it.get("deleted_ts") or now_ts)
+                if (now_ts - dts) < DELETED_RETENTION_SECONDS:
+                    val.append(old_it)
+            else:
+                tomb = dict(old_it)
+                tomb["is_deleted"] = True
+                tomb["lifecycle_state"] = "DELETED"
+                tomb["status"] = "DELETED"
+                tomb["deleted_at"] = now_iso
+                tomb["deleted_ts"] = now_ts
+                val.append(tomb)
+    return new_cache
+
+
 def save_network_cache(cache: Dict[str, Any]) -> None:
+    _retain_deleted_oci_items(NETWORK_CACHE_FILE, cache)
     _atomic_write_json(NETWORK_CACHE_FILE, cache)
     record_oci_cache_diff("network", cache)
 
@@ -253,6 +319,7 @@ def load_compute_cache() -> Dict[str, Any]:
 
 
 def save_compute_cache(cache: Dict[str, Any]) -> None:
+    _retain_deleted_oci_items(COMPUTE_CACHE_FILE, cache)
     _atomic_write_json(COMPUTE_CACHE_FILE, cache)
     record_oci_cache_diff("compute", cache)
 
@@ -271,6 +338,7 @@ def load_storage_cache() -> Dict[str, Any]:
 
 
 def save_storage_cache(cache: Dict[str, Any]) -> None:
+    _retain_deleted_oci_items(STORAGE_CACHE_FILE, cache)
     _atomic_write_json(STORAGE_CACHE_FILE, cache)
     record_oci_cache_diff("storage", cache)
 
@@ -428,6 +496,7 @@ def load_lb_cache() -> Dict[str, Any]:
 
 
 def save_lb_cache(cache: Dict[str, Any]) -> None:
+    _retain_deleted_oci_items(LB_CACHE_FILE, cache)
     _atomic_write_json(LB_CACHE_FILE, cache)
     record_oci_cache_diff("lb", cache)
 
@@ -475,6 +544,7 @@ def load_connectivity_cache() -> Dict[str, Any]:
 
 
 def save_connectivity_cache(cache: Dict[str, Any]) -> None:
+    _retain_deleted_oci_items(CONNECTIVITY_CACHE_FILE, cache)
     _atomic_write_json(CONNECTIVITY_CACHE_FILE, cache)
     record_oci_cache_diff("connectivity", cache)
 
@@ -591,6 +661,7 @@ def load_oci_db_cache() -> Dict[str, Any]:
 
 
 def save_oci_db_cache(cache: Dict[str, Any]) -> None:
+    _retain_deleted_oci_items(OCI_DB_CACHE_FILE, cache)
     _atomic_write_json(OCI_DB_CACHE_FILE, cache)
     record_oci_cache_diff("databases", cache)
 
@@ -941,48 +1012,51 @@ OCI_SERVICE_INTERVALS_MINUTES = {
 }
 
 
-async def periodic_oci_sync_loop() -> None:
-    """
-    Independent per-service OCI background sync loop (no single point of failure).
-    Intervals:
-      - 5 mins:  Compute, Load Balancers, Connectivity (IPsec/FastConnect/DRG/OKE)
-      - 10 mins: Databases, Oracle Service's (Functions/OCIR/Artifact/Streaming/Queue)
-      - 30 mins: Networking (VCN/Subnet/RT/SL/NSG/Gateways/DNS)
-      - 60 mins: Storage, Security & Identity (Costing runs every 60m in costing_engine.py)
-    Each service runs in its own isolated try/except block.
-    """
-    while True:
+async def _sync_one_tenant_oci(acct_id: str, sem: asyncio.Semaphore) -> None:
+    async with sem:
+        ctx_tok = set_current_account_id(acct_id)
         try:
             tenancies = load_tenancies()
-            has_enabled = any(t.get("enabled", True) for t in tenancies)
-            if has_enabled:
-                now_utc = datetime.now(timezone.utc)
-                jobs = [
-                    ("compute", load_compute_cache, run_compute_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["compute"] * 60),
-                    ("lb", load_lb_cache, run_lb_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["lb"] * 60),
-                    ("connectivity", load_connectivity_cache, run_connectivity_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["connectivity"] * 60),
-                    ("databases", load_oci_db_cache, run_oci_db_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["databases"] * 60),
-                    ("oracle_services", load_oracle_services_cache, run_oracle_services_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["oracle_services"] * 60),
-                    ("network", load_network_cache, run_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["network"] * 60),
-                    ("storage", load_storage_cache, run_storage_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["storage"] * 60),
-                    ("security", load_security_cache, run_security_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["security"] * 60),
-                ]
-                for svc_name, loader, runner, interval_sec in jobs:
-                    try:
-                        cobj = loader()
-                        last_sync = (cobj.get("sync_info") or {}).get("last_sync_at")
-                        due = not last_sync
-                        if last_sync:
-                            try:
-                                last_dt = datetime.strptime(last_sync, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-                                due = (now_utc - last_dt).total_seconds() >= interval_sec
-                            except Exception:
-                                due = True
-                        if due:
-                            await runner()
-                    except Exception:
-                        # Isolate failure so other OCI services continue syncing normally
-                        pass
+            if not any(t.get("enabled", True) for t in tenancies):
+                return
+            now_utc = datetime.now(timezone.utc)
+            jobs = [
+                ("compute", load_compute_cache, run_compute_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["compute"] * 60),
+                ("lb", load_lb_cache, run_lb_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["lb"] * 60),
+                ("connectivity", load_connectivity_cache, run_connectivity_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["connectivity"] * 60),
+                ("databases", load_oci_db_cache, run_oci_db_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["databases"] * 60),
+                ("oracle_services", load_oracle_services_cache, run_oracle_services_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["oracle_services"] * 60),
+                ("network", load_network_cache, run_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["network"] * 60),
+                ("storage", load_storage_cache, run_storage_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["storage"] * 60),
+                ("security", load_security_cache, run_security_sync_locked, OCI_SERVICE_INTERVALS_MINUTES["security"] * 60),
+            ]
+            for svc_name, loader, runner, interval_sec in jobs:
+                try:
+                    cobj = loader()
+                    last_sync = (cobj.get("sync_info") or {}).get("last_sync_at")
+                    due = not last_sync
+                    if last_sync:
+                        try:
+                            last_dt = datetime.strptime(last_sync, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                            due = (now_utc - last_dt).total_seconds() >= interval_sec
+                        except Exception:
+                            due = True
+                    if due:
+                        await runner()
+                except Exception:
+                    pass
+        finally:
+            reset_current_account_id(ctx_tok)
+
+
+async def periodic_oci_sync_loop() -> None:
+    """Bounded-parallel per-tenant OCI background sync loop (scales dynamically for 10-30+ tenants)."""
+    from tenant_context import get_dynamic_sync_concurrency
+    while True:
+        try:
+            acct_ids = list_active_account_ids()
+            sem = asyncio.Semaphore(get_dynamic_sync_concurrency(len(acct_ids)))
+            await asyncio.gather(*[_sync_one_tenant_oci(a, sem) for a in acct_ids], return_exceptions=True)
         except Exception:
             pass
 
@@ -1046,6 +1120,18 @@ async def periodic_ipsec_status_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    role = (os.environ.get("NMON_ROLE") or "all").strip().lower()
+    if role == "api":
+        try:
+            from firewall_engine.router import init_threat_db, init_alert_db, threat_matcher
+            init_threat_db()
+            init_alert_db()
+            threat_matcher.load()
+        except Exception:
+            pass
+        yield
+        return
+
     task = asyncio.create_task(periodic_oci_sync_loop())
     inst_metrics_task = asyncio.create_task(periodic_instance_metrics_loop())
     ipsec_status_task = asyncio.create_task(periodic_ipsec_status_loop())
@@ -1070,6 +1156,46 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="N-Monitor API", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def tenant_isolation_middleware(request: Request, call_next):
+    tok_hdr = request.headers.get("x-auth-token") or ""
+    if not tok_hdr:
+        auth_hdr = request.headers.get("authorization") or ""
+        if auth_hdr.lower().startswith("bearer "):
+            tok_hdr = auth_hdr[7:].strip()
+    from user_auth import resolve_session_user
+    resolved = resolve_session_user(tok_hdr)
+    acct_id = resolved[0] if resolved else "default"
+    user_obj = resolved[2] if resolved else None
+    ctx_tok = set_current_account_id(acct_id)
+    try:
+        if user_obj and request.method.upper() in ("POST", "PUT", "PATCH", "DELETE"):
+            path = (request.url.path or "").lower()
+            role = str(user_obj.get("role") or "Operator").strip().lower()
+            if not path.startswith("/api/auth/"):
+                if role == "viewer":
+                    from fastapi.responses import JSONResponse
+                    return JSONResponse(status_code=403, content={"detail": "Viewer role has read-only access."})
+                if role == "operator":
+                    op_allowed = (
+                        path.endswith("/sync")
+                        or "/sync/" in path
+                        or "/track" in path
+                        or "/dot" in path
+                        or path.startswith("/api/monitoring/")
+                        or path == "/api/notifications/test"
+                    )
+                    if not op_allowed:
+                        from fastapi.responses import JSONResponse
+                        return JSONResponse(
+                            status_code=403,
+                            content={"detail": "Operator role cannot modify credentials, devices, or system configuration. Contact your workspace Admin."},
+                        )
+        return await call_next(request)
+    finally:
+        reset_current_account_id(ctx_tok)
 
 app.add_middleware(
     CORSMiddleware,
@@ -1372,6 +1498,16 @@ async def create_oci_tenancy(payload: TenancyCreate):
             detail=f"Missing required field(s): {', '.join(missing)}.",
         )
 
+    from user_auth import get_tenant_quotas
+    existing_tenancies = load_tenancies()
+    quotas = get_tenant_quotas()
+    max_oci = int(quotas.get("max_oci_tenancies", 5))
+    if len(existing_tenancies) >= max_oci:
+        raise HTTPException(
+            status_code=403,
+            detail=f"OCI tenancy quota exceeded ({len(existing_tenancies)}/{max_oci} configured). Contact administrator to increase quota.",
+        )
+
     candidate = normalize_tenancy_fields({
         "id": str(uuid.uuid4()),
         "provider": "OCI",
@@ -1400,10 +1536,21 @@ async def create_oci_tenancy(payload: TenancyCreate):
     save_tenancies(items)
 
     if candidate["enabled"]:
-        await run_sync_locked()
-        for refreshed in load_tenancies():
-            if refreshed["id"] == candidate["id"]:
-                return sanitize_tenancy(refreshed)
+        acct_ctx = get_current_account_id()
+        async def _bg_initial_oci_sync() -> None:
+            tok_bg = set_current_account_id(acct_ctx)
+            try:
+                await run_sync_locked()
+                try:
+                    from costing_engine import sync_oci_costing
+                    await sync_oci_costing(manual=False)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+            finally:
+                reset_current_account_id(tok_bg)
+        asyncio.create_task(_bg_initial_oci_sync())
 
     return sanitize_tenancy(candidate)
 
@@ -1589,7 +1736,7 @@ def _sync_single_oci_tenancy_blocking(item_id: str) -> Dict[str, Any]:
 
 @app.post("/api/tenancies/{item_id}/sync")
 async def sync_single_tenancy(item_id: str):
-    async with sync_lock:
+    async with _get_domain_lock(f"tenancy:{item_id}"):
         return await asyncio.to_thread(_sync_single_oci_tenancy_blocking, item_id)
 
 
@@ -1888,8 +2035,10 @@ def _refresh_oke_metrics_history_for_cluster(cluster: dict, force_backfill: bool
         merged[k] = [{"ts": ts, "val": val} for ts, val in sorted(by_ts.items())]
 
     entry = {"updated_at": end_t.strftime("%Y-%m-%dT%H:%M:%SZ"), "series": merged}
-    hist[cid] = entry
-    _save_oke_metrics_history(hist)
+    with _oke_metrics_lock:
+        hist = _load_oke_metrics_history()
+        hist[cid] = entry
+        _save_oke_metrics_history(hist)
     return entry
 
 
@@ -2152,9 +2301,10 @@ def _refresh_oci_metrics_history(domain: str, resource_id: str, force_backfill: 
         "updated_at": end_t.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "series": merged,
     }
-    hist = _load_oci_metrics_history()
-    hist[hkey] = entry
-    _save_oci_metrics_history(hist)
+    with _oci_metrics_lock:
+        hist = _load_oci_metrics_history()
+        hist[hkey] = entry
+        _save_oci_metrics_history(hist)
     return entry
 
 
@@ -2203,6 +2353,27 @@ async def trigger_oci_connectivity_sync(tenancy_id: Optional[str] = None, region
 def serve_oci_db_ui():
     if os.path.exists(FRONTEND_OCI_DB_JS):
         return FileResponse(FRONTEND_OCI_DB_JS, media_type="application/javascript")
+    return FileResponse("", status_code=404)
+
+
+_OCI_SPLIT_UI_MODULES = {
+    "/oci-network-ui.js": os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "oci_network.js")),
+    "/oci-compute-ui.js": os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "oci_compute.js")),
+    "/oci-storage-ui.js": os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "oci_storage.js")),
+    "/oci-security-ui.js": os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "oci_security.js")),
+    "/oci-lb-cc-ui.js": os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "oci_lb_cc.js")),
+}
+
+
+@app.get("/oci-network-ui.js")
+@app.get("/oci-compute-ui.js")
+@app.get("/oci-storage-ui.js")
+@app.get("/oci-security-ui.js")
+@app.get("/oci-lb-cc-ui.js")
+def serve_oci_split_ui(request: Request):
+    path = _OCI_SPLIT_UI_MODULES.get(request.url.path)
+    if path and os.path.exists(path):
+        return FileResponse(path, media_type="application/javascript")
     return FileResponse("", status_code=404)
 
 
@@ -2591,5 +2762,5 @@ def _sync_security_blocking() -> Dict[str, Any]:
 
 
 async def run_security_sync_locked() -> Dict[str, Any]:
-    async with sync_lock:
+    async with _get_domain_lock("security"):
         return await asyncio.to_thread(_sync_security_blocking)

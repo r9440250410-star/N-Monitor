@@ -16,7 +16,10 @@ from .alert_db import (
     should_send_alert_persistent, clear_alert_persistent, clear_alert_prefix_persistent
 )
 
-CONFIG_FILE = os.path.join(os.path.dirname(__file__), "email_config.json")
+from tenant_context import TenantPath
+
+_FW_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_FILE = TenantPath("email_config.json", subdir="firewall_engine", default_dir=_FW_DIR)
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "enabled": False,
@@ -38,7 +41,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "notify_on_threat_hit": True
 }
 
-ALERT_STATE_FILE = os.path.join(os.path.dirname(__file__), "alert_state.json")
+ALERT_STATE_FILE = TenantPath("alert_state.json", subdir="firewall_engine", default_dir=_FW_DIR)
 
 # Persistent alert state: tracks firing state, timestamps, and deduplication
 def load_alert_state() -> Dict[str, Any]:

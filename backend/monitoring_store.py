@@ -18,12 +18,15 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from fastapi import APIRouter, Body, Query
+from tenant_context import TenantPath
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-MONITORING_DB = os.path.join(BASE_DIR, "monitoring_events.db")
-OCI_RES_MON_FILE = os.path.join(BASE_DIR, "oci_resource_monitoring.json")
+MONITORING_DB = TenantPath("monitoring_events.db")
+OCI_RES_MON_FILE = TenantPath("oci_resource_monitoring.json")
+MAINTENANCE_WINDOWS_FILE = TenantPath("maintenance_windows.json")
 RETENTION_30D_SECONDS = 30 * 86400
 _oci_res_mon_lock = threading.Lock()
+_maint_win_lock = threading.Lock()
 
 monitoring_router = APIRouter()
 
@@ -51,6 +54,8 @@ def is_oci_resource_monitored(resource_id: str, meta: Optional[Dict[str, Any]] =
         candidates.append(rid)
         if "::" in rid:
             candidates.append(rid.split("::", 1)[0])
+        elif ":" in rid:
+            candidates.append(rid.split(":", 1)[0])
     if isinstance(meta, dict):
         raw_id = str(meta.get("raw_resource_id") or "").strip()
         if raw_id:
@@ -87,6 +92,8 @@ def set_oci_resource_monitored(
         tmp_path = f"{OCI_RES_MON_FILE}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp_path, OCI_RES_MON_FILE)
         return {"ok": True, "resource_id": rid, "enabled": bool(enabled), "disabled": disabled}
 
@@ -111,8 +118,11 @@ def _utc_iso(ts: Optional[int] = None) -> str:
 
 
 def _init_monitoring_db() -> None:
-    conn = sqlite3.connect(MONITORING_DB)
+    conn = sqlite3.connect(MONITORING_DB, timeout=10.0)
     try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA busy_timeout=5000")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS monitoring_events (
@@ -163,9 +173,213 @@ def _init_monitoring_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS alert_state (
+                category TEXT NOT NULL,
+                resource_type TEXT NOT NULL,
+                resource_id TEXT NOT NULL,
+                check_key TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'OK',
+                fail_count INTEGER NOT NULL DEFAULT 0,
+                last_value TEXT NOT NULL DEFAULT '',
+                first_fail_ts INTEGER NOT NULL DEFAULT 0,
+                updated_ts INTEGER NOT NULL DEFAULT 0,
+                ack_until_ts INTEGER NOT NULL DEFAULT 0,
+                ack_by TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (category, resource_type, resource_id, check_key)
+            )
+            """
+        )
         conn.commit()
     finally:
         conn.close()
+
+
+def _parse_iso_ts(iso_s: str) -> Optional[int]:
+    s = str(iso_s or "").strip()
+    if not s:
+        return None
+    for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            dt = datetime.strptime(s[:19], fmt).replace(tzinfo=timezone.utc)
+            return int(dt.timestamp())
+        except Exception:
+            pass
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp())
+    except Exception:
+        return None
+
+
+def load_maintenance_windows() -> List[Dict[str, Any]]:
+    with _maint_win_lock:
+        if not os.path.exists(MAINTENANCE_WINDOWS_FILE):
+            return []
+        try:
+            with open(MAINTENANCE_WINDOWS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+
+def save_maintenance_windows(windows: List[Dict[str, Any]]) -> None:
+    with _maint_win_lock:
+        tmp_path = f"{MAINTENANCE_WINDOWS_FILE}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(windows, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, MAINTENANCE_WINDOWS_FILE)
+
+
+def is_in_maintenance_window(category: str = "", account_name: str = "", resource_id: str = "") -> Optional[str]:
+    """Return active maintenance window name if one matches right now, else None."""
+    now_ts = int(time.time())
+    cat_u = str(category or "").upper()
+    acct_l = str(account_name or "").strip().lower()
+    rid_s = str(resource_id or "").strip()
+    for w in load_maintenance_windows():
+        if not isinstance(w, dict) or not w.get("enabled", True):
+            continue
+        st = _parse_iso_ts(w.get("start_iso") or "")
+        en = _parse_iso_ts(w.get("end_iso") or "")
+        if st is None or en is None or not (st <= now_ts <= en):
+            continue
+        w_cloud = str(w.get("cloud") or "ALL").upper()
+        if w_cloud != "ALL":
+            if w_cloud == "OCI" and not cat_u.startswith("OCI"):
+                continue
+            if w_cloud == "AWS" and not cat_u.startswith("AWS"):
+                continue
+            if w_cloud == "SNMP" and "SNMP" not in cat_u:
+                continue
+            if w_cloud == "FIREWALL" and "FIREWALL" not in cat_u:
+                continue
+        w_acct = str(w.get("account_name") or "").strip().lower()
+        if w_acct and acct_l and w_acct != acct_l:
+            continue
+        w_res = str(w.get("resource_id") or "").strip()
+        if w_res and rid_s and w_res != rid_s and not rid_s.startswith(f"{w_res}::"):
+            continue
+        return str(w.get("name") or "Maintenance Window")
+    return None
+
+
+def evaluate_threshold_alert(
+    *,
+    category: str,
+    resource_type: str,
+    resource_id: str,
+    resource_name: str,
+    check_key: str,
+    is_failing: bool,
+    curr_value: str,
+    fail_action: str,
+    fail_severity: str,
+    fail_summary: str,
+    fail_details_fn: Any,
+    recover_summary: Optional[str] = None,
+    recover_details_fn: Optional[Any] = None,
+    confirm_checks: int = 2,
+    source: str = "oci_sync",
+    meta: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Anti-flap state machine (OK -> SOFT -> HARD -> RECOVERED) with Ack support and real previous values."""
+    if str(category or "").startswith("OCI") and not is_oci_resource_monitored(resource_id, meta):
+        return
+    _init_monitoring_db()
+    now_ts = int(time.time())
+    conn = sqlite3.connect(MONITORING_DB, timeout=10.0)
+    prev_state = "OK"
+    prev_fail_count = 0
+    prev_val = ""
+    first_fail_ts = 0
+    ack_until_ts = 0
+    ack_by = ""
+    try:
+        row = conn.execute(
+            """
+            SELECT state, fail_count, last_value, first_fail_ts, ack_until_ts, ack_by
+            FROM alert_state
+            WHERE category = ? AND resource_type = ? AND resource_id = ? AND check_key = ?
+            """,
+            (str(category), str(resource_type), str(resource_id), str(check_key)),
+        ).fetchone()
+        if row:
+            prev_state = str(row[0] or "OK")
+            prev_fail_count = int(row[1] or 0)
+            prev_val = str(row[2] or "")
+            first_fail_ts = int(row[3] or 0)
+            ack_until_ts = int(row[4] or 0)
+            ack_by = str(row[5] or "")
+
+        if is_failing:
+            new_fail = prev_fail_count + 1
+            new_first = first_fail_ts or now_ts
+            new_state = "HARD" if new_fail >= max(1, int(confirm_checks)) else "SOFT"
+            conn.execute(
+                """
+                INSERT INTO alert_state
+                (category, resource_type, resource_id, check_key, state, fail_count, last_value, first_fail_ts, updated_ts, ack_until_ts, ack_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(category, resource_type, resource_id, check_key) DO UPDATE SET
+                    state = excluded.state,
+                    fail_count = excluded.fail_count,
+                    last_value = excluded.last_value,
+                    first_fail_ts = excluded.first_fail_ts,
+                    updated_ts = excluded.updated_ts
+                """,
+                (str(category), str(resource_type), str(resource_id), str(check_key),
+                 new_state, new_fail, str(curr_value), new_first, now_ts, ack_until_ts, ack_by),
+            )
+            conn.commit()
+        else:
+            conn.execute(
+                """
+                INSERT INTO alert_state
+                (category, resource_type, resource_id, check_key, state, fail_count, last_value, first_fail_ts, updated_ts, ack_until_ts, ack_by)
+                VALUES (?, ?, ?, ?, 'OK', 0, ?, 0, ?, 0, '')
+                ON CONFLICT(category, resource_type, resource_id, check_key) DO UPDATE SET
+                    state = 'OK',
+                    fail_count = 0,
+                    last_value = excluded.last_value,
+                    first_fail_ts = 0,
+                    updated_ts = excluded.updated_ts,
+                    ack_until_ts = 0,
+                    ack_by = ''
+                """,
+                (str(category), str(resource_type), str(resource_id), str(check_key), str(curr_value), now_ts),
+            )
+            conn.commit()
+    finally:
+        conn.close()
+
+    if is_failing:
+        if new_state != "HARD":
+            return
+        if ack_until_ts and ack_until_ts > now_ts:
+            return
+        p_disp = prev_val if prev_val else "Healthy"
+        details = fail_details_fn(p_disp, str(curr_value)) if callable(fail_details_fn) else f"{p_disp} -> {curr_value}"
+        record_monitoring_event(
+            category=category, resource_type=resource_type, resource_id=resource_id,
+            resource_name=resource_name, action=fail_action, severity=fail_severity,
+            summary=fail_summary, details=details, source=source, meta=meta,
+        )
+    elif prev_state == "HARD":
+        p_disp = prev_val if prev_val else "Failing"
+        r_details = recover_details_fn(p_disp, str(curr_value)) if callable(recover_details_fn) else f"State: {p_disp} -> {curr_value}"
+        record_monitoring_event(
+            category=category, resource_type=resource_type, resource_id=resource_id,
+            resource_name=resource_name, action="RECOVERED", severity="info",
+            summary=recover_summary or f"{resource_name} Recovered",
+            details=r_details, source=source, meta=meta,
+        )
 
 
 _REPEATABLE_ALERT_ACTIONS = {"DOWN", "UNREACHABLE", "STOPPED", "HUNG", "HIGH_CPU", "HIGH_MEM", "HIGH_SESSION", "IF_DOWN", "ADMIN_DOWN", "HA_SPLIT"}
@@ -232,7 +446,8 @@ def record_monitoring_event(
 ) -> None:
     """Persist a real monitoring event with Prod (15m) / Non-Prod (60m) alert deduplication."""
     try:
-        if str(category or "").startswith("OCI") and not is_oci_resource_monitored(resource_id, meta):
+        cat_u = str(category or "").upper()
+        if (cat_u.startswith("OCI") or cat_u == "SNMP") and not is_oci_resource_monitored(resource_id, meta):
             return
         _init_monitoring_db()
         now_ts = int(ts if ts is not None else time.time())
@@ -1008,6 +1223,8 @@ def _record_domain_cache_diff(
                         continue
                     raw_rid = str(item.get("id") or item.get("name") or item.get("display_name") or "")
                     if not raw_rid:
+                        continue
+                    if item.get("is_deleted") or str(item.get("lifecycle_state") or item.get("status") or "").upper() == "DELETED":
                         continue
                     rid = raw_rid
                     if item.get("account_id") and item.get("region") and not raw_rid.startswith("ocid1."):
@@ -1813,23 +2030,28 @@ def _check_oci_operational_health(domain: str, cache: Dict[str, Any]) -> None:
                     cname = str(cert.get("name") or "Certificate")
                     vto = str(cert.get("valid_to") or "-")
                     subj = str(cert.get("subject") or "-")
-                    if rem_i <= 0:
-                        record_monitoring_event(
+                    if rem_i <= 0 or rem_i <= 30:
+                        is_exp = rem_i <= 0
+                        evaluate_threshold_alert(
                             category="OCI Load Balancer", resource_type="LB Certificate",
                             resource_id=f"{lid}::cert::{cname}", resource_name=f"{lname} / {cname}",
-                            action="CERT_EXPIRED", severity="critical",
-                            summary=f"{rtype} '{lname}' Certificate '{cname}' EXPIRED",
-                            details=f"Valid To: {vto} ({rem_i}d remaining) | Subject: {subj}",
-                            source="oci_sync", meta=_meta(lb),
+                            check_key="cert_expiry", is_failing=True, curr_value=f"{rem_i}d ({vto})",
+                            fail_action="CERT_EXPIRED" if is_exp else "CERT_EXPIRING",
+                            fail_severity="critical" if (is_exp or rem_i <= 7) else "warning",
+                            fail_summary=f"{rtype} '{lname}' Certificate '{cname}' {'EXPIRED' if is_exp else f'expiring in {rem_i}d'}",
+                            fail_details_fn=lambda p, c, _vto=vto, _r=rem_i, _s=subj: f"Expires At: {_vto} ({_r}d remaining) | Subject: {_s}",
+                            confirm_checks=1, source="oci_sync", meta=_meta(lb),
                         )
-                    elif rem_i <= 30:
-                        record_monitoring_event(
+                    else:
+                        evaluate_threshold_alert(
                             category="OCI Load Balancer", resource_type="LB Certificate",
                             resource_id=f"{lid}::cert::{cname}", resource_name=f"{lname} / {cname}",
-                            action="CERT_EXPIRING", severity="critical" if rem_i <= 7 else "warning",
-                            summary=f"{rtype} '{lname}' Certificate '{cname}' expiring in {rem_i}d",
-                            details=f"Expires At: {vto} ({rem_i}d remaining) | Subject: {subj}",
-                            source="oci_sync", meta=_meta(lb),
+                            check_key="cert_expiry", is_failing=False, curr_value=f"{rem_i}d ({vto})",
+                            fail_action="CERT_EXPIRING", fail_severity="warning",
+                            fail_summary="", fail_details_fn=lambda p, c: c,
+                            recover_summary=f"{rtype} '{lname}' Certificate '{cname}' Renewed ({rem_i}d remaining)",
+                            recover_details_fn=lambda p, c: f"Certificate Expiry: {p} -> {c}",
+                            confirm_checks=1, source="oci_sync", meta=_meta(lb),
                         )
                 unhealthy_targets = []
                 for bs in (lb.get("backend_sets") or []):
@@ -1839,15 +2061,19 @@ def _check_oci_operational_health(domain: str, cache: Dict[str, Any]) -> None:
                         if st in ("CRITICAL", "WARNING"):
                             tgt = be.get("name") or f"{be.get('ip_address', '-')}:{be.get('port', '-')}"
                             unhealthy_targets.append(f"{bs_name} ({tgt}: {st})")
-                if unhealthy_targets:
-                    record_monitoring_event(
-                        category="OCI Load Balancer", resource_type=rtype,
-                        resource_id=f"{lid}::backends", resource_name=lname,
-                        action="UNHEALTHY_BACKEND", severity="critical",
-                        summary=f"{rtype} '{lname}' has {len(unhealthy_targets)} unhealthy backend(s)",
-                        details="; ".join(unhealthy_targets[:5]),
-                        source="oci_sync", meta=_meta(lb),
-                    )
+                evaluate_threshold_alert(
+                    category="OCI Load Balancer", resource_type=rtype,
+                    resource_id=f"{lid}::backends", resource_name=lname,
+                    check_key="backend_health",
+                    is_failing=bool(unhealthy_targets),
+                    curr_value=f"{len(unhealthy_targets)} unhealthy" if unhealthy_targets else "All Healthy",
+                    fail_action="UNHEALTHY_BACKEND", fail_severity="critical",
+                    fail_summary=f"{rtype} '{lname}' has {len(unhealthy_targets)} unhealthy backend(s)",
+                    fail_details_fn=lambda p, c, _ut=unhealthy_targets: "; ".join(_ut[:5]),
+                    recover_summary=f"{rtype} '{lname}' All Backends Healthy",
+                    recover_details_fn=lambda p, c: f"Backend Health: {p} -> {c}",
+                    confirm_checks=2, source="oci_sync", meta=_meta(lb),
+                )
     elif domain == "databases":
         for db in (cache.get("databases") or []):
             if not isinstance(db, dict):
@@ -1857,29 +2083,41 @@ def _check_oci_operational_health(domain: str, cache: Dict[str, Any]) -> None:
             cpu = db.get("cpu_percent")
             mem = db.get("memory_percent")
             stg = db.get("storage_percent")
-            if cpu is not None and float(cpu) >= cpu_thresh:
-                record_monitoring_event(
+            if cpu is not None:
+                c_val = float(cpu)
+                evaluate_threshold_alert(
                     category="OCI Databases", resource_type="Database", resource_id=did, resource_name=dname,
-                    action="HIGH_CPU", severity="critical",
-                    summary=f"DB '{dname}' High CPU ({cpu}%)",
-                    details=f"CPU Utilization: Below {cpu_thresh}% -> {cpu}% (Threshold: {cpu_thresh}%)",
-                    source="oci_monitoring", meta=_meta(db),
+                    check_key="cpu", is_failing=c_val >= cpu_thresh, curr_value=f"{c_val}%",
+                    fail_action="HIGH_CPU", fail_severity="critical",
+                    fail_summary=f"DB '{dname}' High CPU ({cpu}%)",
+                    fail_details_fn=lambda p, c: f"CPU Utilization: {p} -> {c} (Threshold: {cpu_thresh}%)",
+                    recover_summary=f"DB '{dname}' CPU Normalized ({cpu}%)",
+                    recover_details_fn=lambda p, c: f"CPU Utilization: {p} -> {c}",
+                    confirm_checks=2, source="oci_monitoring", meta=_meta(db),
                 )
-            if mem is not None and float(mem) >= mem_thresh:
-                record_monitoring_event(
+            if mem is not None:
+                m_val = float(mem)
+                evaluate_threshold_alert(
                     category="OCI Databases", resource_type="Database", resource_id=did, resource_name=dname,
-                    action="HIGH_MEM", severity="critical",
-                    summary=f"DB '{dname}' High Memory ({mem}%)",
-                    details=f"Memory Utilization: Below {mem_thresh}% -> {mem}% (Threshold: {mem_thresh}%)",
-                    source="oci_monitoring", meta=_meta(db),
+                    check_key="mem", is_failing=m_val >= mem_thresh, curr_value=f"{m_val}%",
+                    fail_action="HIGH_MEM", fail_severity="critical",
+                    fail_summary=f"DB '{dname}' High Memory ({mem}%)",
+                    fail_details_fn=lambda p, c: f"Memory Utilization: {p} -> {c} (Threshold: {mem_thresh}%)",
+                    recover_summary=f"DB '{dname}' Memory Normalized ({mem}%)",
+                    recover_details_fn=lambda p, c: f"Memory Utilization: {p} -> {c}",
+                    confirm_checks=2, source="oci_monitoring", meta=_meta(db),
                 )
-            if stg is not None and float(stg) >= 90.0:
-                record_monitoring_event(
+            if stg is not None:
+                s_val = float(stg)
+                evaluate_threshold_alert(
                     category="OCI Databases", resource_type="Database", resource_id=did, resource_name=dname,
-                    action="HIGH_STORAGE", severity="critical",
-                    summary=f"DB '{dname}' High Storage ({stg}%)",
-                    details=f"Storage Utilization: Below 90% -> {stg}% (Threshold: 90%)",
-                    source="oci_monitoring", meta=_meta(db),
+                    check_key="storage", is_failing=s_val >= 90.0, curr_value=f"{s_val}%",
+                    fail_action="HIGH_STORAGE", fail_severity="critical",
+                    fail_summary=f"DB '{dname}' High Storage ({stg}%)",
+                    fail_details_fn=lambda p, c: f"Storage Utilization: {p} -> {c} (Threshold: 90%)",
+                    recover_summary=f"DB '{dname}' Storage Normalized ({stg}%)",
+                    recover_details_fn=lambda p, c: f"Storage Utilization: {p} -> {c}",
+                    confirm_checks=2, source="oci_monitoring", meta=_meta(db),
                 )
     elif domain == "connectivity":
         for oke in (cache.get("kubernetes_clusters") or []):
@@ -1890,13 +2128,26 @@ def _check_oci_operational_health(domain: str, cache: Dict[str, Any]) -> None:
             nodes = oke.get("nodes") or []
             ntot = oke.get("nodes_total") if oke.get("nodes_total") is not None else len(nodes)
             nready = oke.get("nodes_ready") if oke.get("nodes_ready") is not None else sum(1 for n in nodes if isinstance(n, dict) and str(n.get("kubernetes_status") or n.get("status") or "").lower() in ("ready", "active"))
-            if ntot and int(nready) < int(ntot):
-                record_monitoring_event(
+            if ntot:
+                evaluate_threshold_alert(
                     category="OCI Connectivity", resource_type="OKE Cluster", resource_id=kid, resource_name=kname,
-                    action="NODE_UNHEALTHY", severity="critical",
-                    summary=f"OKE '{kname}' Unhealthy Worker Nodes ({nready}/{ntot} Ready)",
-                    details=f"Ready Worker Nodes: {ntot}/{ntot} -> {nready}/{ntot}",
-                    source="oci_sync", meta=_meta(oke),
+                    check_key="oke_nodes", is_failing=int(nready) < int(ntot), curr_value=f"{nready}/{ntot} Ready",
+                    fail_action="NODE_UNHEALTHY", severity_unused=None,
+                    fail_severity="critical",
+                    fail_summary=f"OKE '{kname}' Unhealthy Worker Nodes ({nready}/{ntot} Ready)",
+                    fail_details_fn=lambda p, c: f"Ready Worker Nodes: {p} -> {c}",
+                    recover_summary=f"OKE '{kname}' All Worker Nodes Ready ({nready}/{ntot})",
+                    recover_details_fn=lambda p, c: f"Ready Worker Nodes: {p} -> {c}",
+                    confirm_checks=2, source="oci_sync", meta=_meta(oke),
+                ) if False else evaluate_threshold_alert(
+                    category="OCI Connectivity", resource_type="OKE Cluster", resource_id=kid, resource_name=kname,
+                    check_key="oke_nodes", is_failing=int(nready) < int(ntot), curr_value=f"{nready}/{ntot} Ready",
+                    fail_action="NODE_UNHEALTHY", fail_severity="critical",
+                    fail_summary=f"OKE '{kname}' Unhealthy Worker Nodes ({nready}/{ntot} Ready)",
+                    fail_details_fn=lambda p, c: f"Ready Worker Nodes: {p} -> {c}",
+                    recover_summary=f"OKE '{kname}' All Worker Nodes Ready ({nready}/{ntot})",
+                    recover_details_fn=lambda p, c: f"Ready Worker Nodes: {p} -> {c}",
+                    confirm_checks=2, source="oci_sync", meta=_meta(oke),
                 )
         for vc in (cache.get("virtual_circuits") or []):
             if not isinstance(vc, dict):
@@ -1906,13 +2157,16 @@ def _check_oci_operational_health(domain: str, cache: Dict[str, Any]) -> None:
             lc = str(vc.get("lifecycle_state") or "").upper()
             prov = str(vc.get("provider_state") or "").upper()
             bgp = str(vc.get("bgp_session_state") or "").upper()
-            if lc == "PROVISIONED" and prov != "INACTIVE" and bgp and bgp != "UP":
-                record_monitoring_event(
+            if lc == "PROVISIONED" and prov != "INACTIVE" and bgp:
+                evaluate_threshold_alert(
                     category="OCI Connectivity", resource_type="FastConnect", resource_id=vid, resource_name=vname,
-                    action="BGP_DOWN", severity="critical",
-                    summary=f"FastConnect '{vname}' BGP Session {bgp}",
-                    details=f"BGP Session State: {bgp} (Lifecycle: {lc}, Provider: {prov or '-'})",
-                    source="oci_sync", meta=_meta(vc),
+                    check_key="fc_bgp", is_failing=(bgp != "UP"), curr_value=bgp,
+                    fail_action="BGP_DOWN", fail_severity="critical",
+                    fail_summary=f"FastConnect '{vname}' BGP Session {bgp}",
+                    fail_details_fn=lambda p, c, _lc=lc, _pr=prov: f"BGP Session State: {p} -> {c} (Lifecycle: {_lc}, Provider: {_pr or '-'})",
+                    recover_summary=f"FastConnect '{vname}' BGP Session UP",
+                    recover_details_fn=lambda p, c: f"BGP Session State: {p} -> {c}",
+                    confirm_checks=2, source="oci_sync", meta=_meta(vc),
                 )
         for ipsc in (cache.get("ipsec_connections") or []):
             if not isinstance(ipsc, dict):
@@ -1926,16 +2180,21 @@ def _check_oci_operational_health(domain: str, cache: Dict[str, Any]) -> None:
                     continue
                 tlc = str(tun.get("lifecycle_state") or "").upper()
                 tst = str(tun.get("status") or "").upper()
-                if tlc == "AVAILABLE" and tst == "DOWN":
+                if tlc == "AVAILABLE" and tst in ("UP", "DOWN"):
                     tid = str(tun.get("id") or "")
                     tname = str(tun.get("display_name") or tid)
-                    record_monitoring_event(
+                    vpn_ip = tun.get("vpn_ip") or "-"
+                    cpe_ip = tun.get("cpe_ip") or "-"
+                    evaluate_threshold_alert(
                         category="OCI Connectivity", resource_type="IPSec",
                         resource_id=tid or iid, resource_name=f"{iname} / {tname}",
-                        action="TUNNEL_DOWN", severity="critical",
-                        summary=f"IPSec '{iname}' Tunnel '{tname}' is DOWN",
-                        details=f"Tunnel Status: {tst} | Peer IP: {tun.get('vpn_ip') or '-'} | CPE IP: {tun.get('cpe_ip') or '-'}",
-                        source="oci_sync", meta=_meta(ipsc),
+                        check_key="tunnel_status", is_failing=(tst == "DOWN"), curr_value=tst,
+                        fail_action="TUNNEL_DOWN", fail_severity="critical",
+                        fail_summary=f"IPSec '{iname}' Tunnel '{tname}' is DOWN",
+                        fail_details_fn=lambda p, c, _vp=vpn_ip, _cp=cpe_ip: f"Tunnel Status: {p} -> {c} | Peer IP: {_vp} | CPE IP: {_cp}",
+                        recover_summary=f"IPSec '{iname}' Tunnel '{tname}' Recovered (UP)",
+                        recover_details_fn=lambda p, c, _vp=vpn_ip, _cp=cpe_ip: f"Tunnel Status: {p} -> {c} | Peer IP: {_vp} | CPE IP: {_cp}",
+                        confirm_checks=2, source="oci_sync", meta=_meta(ipsc),
                     )
         for gw in (cache.get("api_gateways") or []):
             if not isinstance(gw, dict):
@@ -1949,54 +2208,63 @@ def _check_oci_operational_health(domain: str, cache: Dict[str, Any]) -> None:
                 cname = str(cinfo.get("name") or "API GW Cert")
                 vto = str(cinfo.get("valid_to") or "-")
                 subj = str(cinfo.get("subject") or "-")
-                if rem_i <= 0:
-                    record_monitoring_event(
+                if rem_i <= 0 or rem_i <= 30:
+                    is_exp = rem_i <= 0
+                    evaluate_threshold_alert(
                         category="OCI Connectivity", resource_type="API Gateway Certificate",
                         resource_id=f"{gid}::cert", resource_name=f"{gname} / {cname}",
-                        action="CERT_EXPIRED", severity="critical",
-                        summary=f"API Gateway '{gname}' Certificate '{cname}' EXPIRED",
-                        details=f"Valid To: {vto} ({rem_i}d remaining) | Subject: {subj}",
-                        source="oci_sync", meta=_meta(gw),
+                        check_key="cert_expiry", is_failing=True, curr_value=f"{rem_i}d ({vto})",
+                        fail_action="CERT_EXPIRED" if is_exp else "CERT_EXPIRING",
+                        fail_severity="critical" if (is_exp or rem_i <= 7) else "warning",
+                        fail_summary=f"API Gateway '{gname}' Certificate '{cname}' {'EXPIRED' if is_exp else f'expiring in {rem_i}d'}",
+                        fail_details_fn=lambda p, c, _vto=vto, _r=rem_i, _s=subj: f"Expires At: {_vto} ({_r}d remaining) | Subject: {_s}",
+                        confirm_checks=1, source="oci_sync", meta=_meta(gw),
                     )
-                elif rem_i <= 30:
-                    record_monitoring_event(
+                else:
+                    evaluate_threshold_alert(
                         category="OCI Connectivity", resource_type="API Gateway Certificate",
                         resource_id=f"{gid}::cert", resource_name=f"{gname} / {cname}",
-                        action="CERT_EXPIRING", severity="critical" if rem_i <= 7 else "warning",
-                        summary=f"API Gateway '{gname}' Certificate '{cname}' expiring in {rem_i}d",
-                        details=f"Expires At: {vto} ({rem_i}d remaining) | Subject: {subj}",
-                        source="oci_sync", meta=_meta(gw),
+                        check_key="cert_expiry", is_failing=False, curr_value=f"{rem_i}d ({vto})",
+                        fail_action="CERT_EXPIRING", fail_severity="warning",
+                        fail_summary="", fail_details_fn=lambda p, c: c,
+                        recover_summary=f"API Gateway '{gname}' Certificate '{cname}' Renewed ({rem_i}d remaining)",
+                        recover_details_fn=lambda p, c: f"Certificate Expiry: {p} -> {c}",
+                        confirm_checks=1, source="oci_sync", meta=_meta(gw),
                     )
     elif domain == "oracle_services":
         for st in (cache.get("streams") or []):
             if not isinstance(st, dict):
                 continue
-            pf = float(st.get("put_failures") or 0)
-            gf = float(st.get("get_failures") or 0)
-            if pf > 0 or gf > 0:
-                sid = str(st.get("id") or "")
-                sname = str(st.get("display_name") or sid)
-                record_monitoring_event(
-                    category="OCI Oracle Services", resource_type="Stream", resource_id=sid, resource_name=sname,
-                    action="STREAM_ERRORS", severity="warning",
-                    summary=f"Stream '{sname}' Put/Get Failures Detected",
-                    details=f"Put Failures: 0 -> {int(pf)}; Get Failures: 0 -> {int(gf)}",
-                    source="oci_monitoring", meta=_meta(st),
-                )
+            pf = int(float(st.get("put_failures") or 0))
+            gf = int(float(st.get("get_failures") or 0))
+            sid = str(st.get("id") or "")
+            sname = str(st.get("display_name") or sid)
+            evaluate_threshold_alert(
+                category="OCI Oracle Services", resource_type="Stream", resource_id=sid, resource_name=sname,
+                check_key="stream_errors", is_failing=(pf > 0 or gf > 0), curr_value=f"Put:{pf}, Get:{gf}",
+                fail_action="STREAM_ERRORS", fail_severity="warning",
+                fail_summary=f"Stream '{sname}' Put/Get Failures Detected",
+                fail_details_fn=lambda p, c: f"Stream Failures: {p} -> {c}",
+                recover_summary=f"Stream '{sname}' Put/Get Failures Cleared",
+                recover_details_fn=lambda p, c: f"Stream Failures: {p} -> {c}",
+                confirm_checks=2, source="oci_monitoring", meta=_meta(st),
+            )
         for q in (cache.get("queues") or []):
             if not isinstance(q, dict):
                 continue
-            dlq = float(q.get("dlq_messages") or 0)
-            if dlq > 0:
-                qid = str(q.get("id") or "")
-                qname = str(q.get("display_name") or qid)
-                record_monitoring_event(
-                    category="OCI Oracle Services", resource_type="Queue", resource_id=qid, resource_name=qname,
-                    action="DLQ_MESSAGES", severity="warning",
-                    summary=f"Queue '{qname}' Dead-Letter Queue has {int(dlq)} message(s)",
-                    details=f"DLQ Messages: 0 -> {int(dlq)}",
-                    source="oci_monitoring", meta=_meta(q),
-                )
+            dlq = int(float(q.get("dlq_messages") or 0))
+            qid = str(q.get("id") or "")
+            qname = str(q.get("display_name") or qid)
+            evaluate_threshold_alert(
+                category="OCI Oracle Services", resource_type="Queue", resource_id=qid, resource_name=qname,
+                check_key="dlq_messages", is_failing=(dlq > 0), curr_value=f"{dlq} msg(s)",
+                fail_action="DLQ_MESSAGES", fail_severity="warning",
+                fail_summary=f"Queue '{qname}' Dead-Letter Queue has {dlq} message(s)",
+                fail_details_fn=lambda p, c: f"DLQ Messages: {p} -> {c}",
+                recover_summary=f"Queue '{qname}' Dead-Letter Queue Cleared",
+                recover_details_fn=lambda p, c: f"DLQ Messages: {p} -> {c}",
+                confirm_checks=2, source="oci_monitoring", meta=_meta(q),
+            )
 
 
 def record_oci_cache_diff(domain: str, cache: Dict[str, Any]) -> None:
@@ -2050,31 +2318,30 @@ def check_cloud_instance_thresholds(provider: str, instances: List[Dict[str, Any
         }
         cpu = inst.get("cpu_percent")
         mem = inst.get("memory_percent")
-        if cpu is not None and float(cpu) >= cpu_thresh:
-            record_monitoring_event(
-                category=cat,
-                resource_type=rtype,
-                resource_id=iid,
-                resource_name=iname,
-                action="HIGH_CPU",
-                severity="critical",
-                summary=f"{iname} CPU at {cpu}% (threshold {cpu_thresh}%)",
-                details=f"Region: {inst.get('region', '-')} | CPUUtilization: {cpu}%",
-                source=src,
-                meta=inst_meta,
+        reg_s = str(inst.get("region") or "-")
+        if cpu is not None:
+            c_val = float(cpu)
+            evaluate_threshold_alert(
+                category=cat, resource_type=rtype, resource_id=iid, resource_name=iname,
+                check_key="cpu", is_failing=c_val >= cpu_thresh, curr_value=f"{c_val}%",
+                fail_action="HIGH_CPU", fail_severity="critical",
+                fail_summary=f"{iname} CPU at {cpu}% (threshold {cpu_thresh}%)",
+                fail_details_fn=lambda p, c, _rg=reg_s: f"Region: {_rg} | CPUUtilization: {p} -> {c}",
+                recover_summary=f"{iname} CPU Normalized ({cpu}%)",
+                recover_details_fn=lambda p, c, _rg=reg_s: f"Region: {_rg} | CPUUtilization: {p} -> {c}",
+                confirm_checks=2, source=src, meta=inst_meta,
             )
-        if mem is not None and float(mem) >= mem_thresh:
-            record_monitoring_event(
-                category=cat,
-                resource_type=rtype,
-                resource_id=iid,
-                resource_name=iname,
-                action="HIGH_MEM",
-                severity="critical",
-                summary=f"{iname} Memory at {mem}% (threshold {mem_thresh}%)",
-                details=f"Region: {inst.get('region', '-')} | MemoryUtilization: {mem}%",
-                source=src,
-                meta=inst_meta,
+        if mem is not None:
+            m_val = float(mem)
+            evaluate_threshold_alert(
+                category=cat, resource_type=rtype, resource_id=iid, resource_name=iname,
+                check_key="mem", is_failing=m_val >= mem_thresh, curr_value=f"{m_val}%",
+                fail_action="HIGH_MEM", fail_severity="critical",
+                fail_summary=f"{iname} Memory at {mem}% (threshold {mem_thresh}%)",
+                fail_details_fn=lambda p, c, _rg=reg_s: f"Region: {_rg} | MemoryUtilization: {p} -> {c}",
+                recover_summary=f"{iname} Memory Normalized ({mem}%)",
+                recover_details_fn=lambda p, c, _rg=reg_s: f"Region: {_rg} | MemoryUtilization: {p} -> {c}",
+                confirm_checks=2, source=src, meta=inst_meta,
             )
 
 
@@ -2109,6 +2376,17 @@ def get_monitoring_events(
             """,
             (since_ts,),
         ).fetchall()
+        now_ack_ts = int(time.time())
+        ack_rows = conn.execute(
+            """
+            SELECT category, resource_type, resource_id, MAX(ack_until_ts), MAX(ack_by)
+            FROM alert_state
+            WHERE ack_until_ts > ?
+            GROUP BY category, resource_type, resource_id
+            """,
+            (now_ack_ts,),
+        ).fetchall()
+        ack_map = {(ar[0], ar[1], ar[2]): (int(ar[3] or 0), str(ar[4] or "")) for ar in ack_rows}
     finally:
         conn.close()
 
@@ -2141,6 +2419,8 @@ def get_monitoring_events(
             "repeat_count": r[12] or 1,
             "last_seen_iso": r[13] or r[2],
             "environment": r[14] or "Production",
+            "ack_until_ts": ack_map.get((r[3], r[4], r[5]), (0, ""))[0],
+            "ack_by": ack_map.get((r[3], r[4], r[5]), (0, ""))[1],
         }
         by_category[ev["category"]] = by_category.get(ev["category"], 0) + 1
         by_action[ev["action"]] = by_action.get(ev["action"], 0) + 1
@@ -2173,3 +2453,80 @@ def get_monitoring_events(
         },
         "last_updated_iso": _utc_iso(),
     }
+
+
+@monitoring_router.post("/api/monitoring/ack")
+def ack_monitoring_alert(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+    _init_monitoring_db()
+    cat = str((payload or {}).get("category") or "").strip()
+    rtype = str((payload or {}).get("resource_type") or "").strip()
+    rid = str((payload or {}).get("resource_id") or "").strip()
+    hours = float((payload or {}).get("hours", 4))
+    ack_by = str((payload or {}).get("ack_by") or "admin").strip()
+    if not cat or not rtype or not rid:
+        return {"ok": False, "detail": "category, resource_type, and resource_id are required"}
+    now_ts = int(time.time())
+    until_ts = (now_ts + int(hours * 3600)) if hours > 0 else 0
+    conn = sqlite3.connect(MONITORING_DB, timeout=10.0)
+    try:
+        cur = conn.execute(
+            """
+            UPDATE alert_state
+            SET ack_until_ts = ?, ack_by = ?, updated_ts = ?
+            WHERE category = ? AND resource_type = ? AND resource_id = ?
+            """,
+            (until_ts, ack_by if until_ts else "", now_ts, cat, rtype, rid),
+        )
+        if cur.rowcount == 0 and until_ts > 0:
+            conn.execute(
+                """
+                INSERT INTO alert_state
+                (category, resource_type, resource_id, check_key, state, fail_count, last_value, first_fail_ts, updated_ts, ack_until_ts, ack_by)
+                VALUES (?, ?, ?, 'manual_ack', 'HARD', 1, '', ?, ?, ?, ?)
+                """,
+                (cat, rtype, rid, now_ts, now_ts, until_ts, ack_by),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    return {"ok": True, "ack_until_ts": until_ts, "ack_by": ack_by if until_ts else ""}
+
+
+@monitoring_router.get("/api/monitoring/maintenance-windows")
+def api_get_maintenance_windows() -> Dict[str, Any]:
+    return {"windows": load_maintenance_windows()}
+
+
+@monitoring_router.post("/api/monitoring/maintenance-windows")
+def api_add_maintenance_window(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+    import uuid
+    name = str((payload or {}).get("name") or "").strip() or "Planned Maintenance"
+    cloud = str((payload or {}).get("cloud") or "ALL").strip().upper()
+    account_name = str((payload or {}).get("account_name") or "").strip()
+    resource_id = str((payload or {}).get("resource_id") or "").strip()
+    start_iso = str((payload or {}).get("start_iso") or "").strip()
+    end_iso = str((payload or {}).get("end_iso") or "").strip()
+    if _parse_iso_ts(start_iso) is None or _parse_iso_ts(end_iso) is None:
+        return {"ok": False, "detail": "Valid start_iso and end_iso are required"}
+    windows = load_maintenance_windows()
+    entry = {
+        "id": uuid.uuid4().hex[:12],
+        "name": name,
+        "cloud": cloud,
+        "account_name": account_name,
+        "resource_id": resource_id,
+        "start_iso": start_iso,
+        "end_iso": end_iso,
+        "enabled": True,
+        "created_at": _utc_iso(),
+    }
+    windows.insert(0, entry)
+    save_maintenance_windows(windows)
+    return {"ok": True, "window": entry, "windows": windows}
+
+
+@monitoring_router.delete("/api/monitoring/maintenance-windows/{wid}")
+def api_delete_maintenance_window(wid: str) -> Dict[str, Any]:
+    windows = [w for w in load_maintenance_windows() if str(w.get("id") or "") != str(wid)]
+    save_maintenance_windows(windows)
+    return {"ok": True, "windows": windows}

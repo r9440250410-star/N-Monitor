@@ -14,7 +14,10 @@ from pydantic import BaseModel
 
 threat_router = APIRouter(tags=["Threat Intelligence"])
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "threat_intel.db")
+from tenant_context import TenantPath
+
+_FW_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = TenantPath("threat_intel.db", subdir="firewall_engine", default_dir=_FW_DIR)
 
 # Default immutable safety allowlist (Major DNS providers & NTP)
 BUILTIN_ALLOWLIST = {
@@ -31,6 +34,15 @@ _last_sync_time = 0
 _next_sync_time = 0
 _latest_feed_stats: Dict[str, Any] = {}
 
+
+_INIT_THREAT_PATHS: Set[str] = set()
+
+def _connect_db():
+    path = os.fspath(DB_PATH)
+    if path not in _INIT_THREAT_PATHS:
+        _INIT_THREAT_PATHS.add(path)
+        init_db()
+    return sqlite3.connect(path)
 
 def init_db():
     """Initializes the SQLite Threat Intelligence database with proper indexes."""
@@ -165,7 +177,7 @@ class FastThreatMatcher:
         new_allowlist = set(get_all_allowed())
 
         try:
-            with sqlite3.connect(DB_PATH) as conn:
+            with _connect_db() as conn:
                 rows = conn.execute("SELECT indicator, type, sources FROM blocked_indicators WHERE active=1").fetchall()
                 for ind, typ, srcs in rows:
                     try:
@@ -490,7 +502,7 @@ class FastThreatMatcher:
         """Purges logs and threat hits older than the 10-minute retention window from local DB."""
         cutoff = int(time.time()) - retention_seconds
         try:
-            with sqlite3.connect(DB_PATH) as conn:
+            with _connect_db() as conn:
                 conn.execute("DELETE FROM threat_hits WHERE timestamp < ?", (cutoff,))
         except Exception as e:
             print(f"[FastThreatMatcher] Error pruning hits: {e}")
@@ -500,7 +512,7 @@ class FastThreatMatcher:
         cutoff = int(time.time()) - retention_seconds
         hits = []
         try:
-            with sqlite3.connect(DB_PATH) as conn:
+            with _connect_db() as conn:
                 conn.row_factory = sqlite3.Row
                 rows = conn.execute("""
                     SELECT * FROM threat_hits 
@@ -564,7 +576,7 @@ class FastThreatMatcher:
         dst_intf = hit.get("dst_intf") or ""
 
         try:
-            with sqlite3.connect(DB_PATH) as conn:
+            with _connect_db() as conn:
                 # Deduplicate only truly identical packets (same flow and same timestamp within 2s)
                 existing = conn.execute("""
                     SELECT id FROM threat_hits 
@@ -596,7 +608,7 @@ class FastThreatMatcher:
     def clear_hits_for_firewall(self, fw_id: str):
         """Clears all threat hit records for a specific firewall from SQLite."""
         try:
-            with sqlite3.connect(DB_PATH) as conn:
+            with _connect_db() as conn:
                 conn.execute("DELETE FROM threat_hits WHERE firewall_id = ?", (fw_id,))
         except Exception as e:
             print(f"[FastThreatMatcher] Error clearing hits for {fw_id}: {e}")
@@ -614,7 +626,7 @@ def record_interface_state(fw_id: str, fw_name: str, if_name: str, if_type: str,
     is_admin_val = 1 if is_admin_down else 0
 
     try:
-        with sqlite3.connect(DB_PATH) as conn:
+        with _connect_db() as conn:
             conn.row_factory = sqlite3.Row
             cur = conn.cursor()
             existing = cur.execute(
@@ -683,7 +695,7 @@ def prune_removed_interfaces(
     if not (check_system or check_ipsec or check_ssl):
         return removed
     try:
-        with sqlite3.connect(DB_PATH) as conn:
+        with _connect_db() as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT interface_name, interface_type FROM interface_states WHERE firewall_id = ?",
@@ -715,7 +727,7 @@ def prune_removed_interfaces(
 def delete_firewall_interface_states(fw_id: str) -> None:
     """Deletes all interface_states rows belonging to a deleted firewall."""
     try:
-        with sqlite3.connect(DB_PATH) as conn:
+        with _connect_db() as conn:
             conn.execute("DELETE FROM interface_states WHERE firewall_id = ?", (fw_id,))
     except Exception as e:
         print(f"[InterfaceTracker] Error deleting interface states for {fw_id}: {e}")
@@ -725,7 +737,7 @@ def get_down_interface_alerts(fw_id: str) -> List[Dict[str, Any]]:
     """Returns active operational link down events from SQLite with persistent first_detected incident times."""
     alerts = []
     try:
-        with sqlite3.connect(DB_PATH) as conn:
+        with _connect_db() as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute("""
                 SELECT * FROM interface_states 
@@ -759,7 +771,7 @@ def get_all_allowed() -> Set[str]:
     """Returns set of all allowed indicators from database."""
     allowed = set(BUILTIN_ALLOWLIST)
     try:
-        with sqlite3.connect(DB_PATH) as conn:
+        with _connect_db() as conn:
             rows = conn.execute("SELECT indicator FROM allowlist").fetchall()
             for r in rows:
                 allowed.add(r[0].lower().strip())
@@ -961,7 +973,7 @@ async def fetch_all_feeds() -> Dict[str, Any]:
     total_fqdns = len(fqdn_map)
 
     try:
-        with sqlite3.connect(DB_PATH) as conn:
+        with _connect_db() as conn:
             cursor = conn.cursor()
 
             # Batch upsert IPs in chunks of 500
@@ -1042,7 +1054,7 @@ async def hourly_sync_scheduler():
     # Check if DB has any active records; if empty, run initial sync immediately
     has_data = False
     try:
-        with sqlite3.connect(DB_PATH) as conn:
+        with _connect_db() as conn:
             cnt = conn.execute("SELECT count(*) FROM blocked_indicators WHERE active=1").fetchone()[0]
             has_data = (cnt > 0)
     except Exception:
@@ -1054,7 +1066,7 @@ async def hourly_sync_scheduler():
     else:
         global _last_sync_time, _next_sync_time
         try:
-            with sqlite3.connect(DB_PATH) as conn:
+            with _connect_db() as conn:
                 r = conn.execute("SELECT timestamp FROM sync_logs ORDER BY id DESC LIMIT 1").fetchone()
                 if r:
                     _last_sync_time = r[0]
@@ -1084,7 +1096,7 @@ def serve_blocked_ips():
     One entry per line, strictly deduplicated and validated.
     """
     try:
-        with sqlite3.connect(DB_PATH) as conn:
+        with _connect_db() as conn:
             rows = conn.execute("""
                 SELECT indicator FROM blocked_indicators 
                 WHERE type='ip' AND active=1 
@@ -1103,7 +1115,7 @@ def serve_blocked_fqdns():
     One entry per line, strictly deduplicated and validated.
     """
     try:
-        with sqlite3.connect(DB_PATH) as conn:
+        with _connect_db() as conn:
             rows = conn.execute("""
                 SELECT indicator FROM blocked_indicators 
                 WHERE type='fqdn' AND active=1 
@@ -1154,7 +1166,7 @@ def add_custom_blocked_indicator(req: CustomBlockRequest):
 
     now = int(time.time())
     try:
-        with sqlite3.connect(DB_PATH) as conn:
+        with _connect_db() as conn:
             # Strip from safe allowlist if previously added
             conn.execute("DELETE FROM allowlist WHERE indicator = ?", (ind,))
             # Upsert into blocked_indicators with active=1 and User-Defined source
@@ -1177,7 +1189,7 @@ def deactivate_blocked_indicator(indicator: str):
     """Deactivates a blocked indicator (sets active=0)."""
     ind = indicator.strip().lower()
     try:
-        with sqlite3.connect(DB_PATH) as conn:
+        with _connect_db() as conn:
             conn.execute("UPDATE blocked_indicators SET active = 0 WHERE indicator = ?", (ind,))
             conn.commit()
         threat_matcher.load()
@@ -1205,7 +1217,7 @@ def get_threat_summary():
     recent_logs = []
 
     try:
-        with sqlite3.connect(DB_PATH) as conn:
+        with _connect_db() as conn:
             ip_count = conn.execute("SELECT count(*) FROM blocked_indicators WHERE type='ip' AND active=1").fetchone()[0]
             fqdn_count = conn.execute("SELECT count(*) FROM blocked_indicators WHERE type='fqdn' AND active=1").fetchone()[0]
             allowlist_count = conn.execute("SELECT count(*) FROM allowlist").fetchone()[0]
@@ -1285,7 +1297,7 @@ def get_indicators(
     where_clause = ("WHERE " + " AND ".join(query_parts)) if query_parts else ""
 
     try:
-        with sqlite3.connect(DB_PATH) as conn:
+        with _connect_db() as conn:
             conn.row_factory = sqlite3.Row
             count_sql = f"SELECT count(*) FROM blocked_indicators {where_clause}"
             total_items = conn.execute(count_sql, params).fetchone()[0]
@@ -1340,7 +1352,7 @@ async def trigger_manual_sync(background_tasks: BackgroundTasks):
 def get_allowlist():
     """Returns all custom safe allowlist entries."""
     try:
-        with sqlite3.connect(DB_PATH) as conn:
+        with _connect_db() as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute("SELECT indicator, reason, added_at FROM allowlist ORDER BY added_at DESC").fetchall()
             return [dict(r) for r in rows]
@@ -1357,7 +1369,7 @@ def add_to_allowlist(req: AllowlistRequest):
 
     now = int(time.time())
     try:
-        with sqlite3.connect(DB_PATH) as conn:
+        with _connect_db() as conn:
             conn.execute("""
                 INSERT OR REPLACE INTO allowlist (indicator, reason, added_at)
                 VALUES (?, ?, ?)
@@ -1380,7 +1392,7 @@ def remove_from_allowlist(indicator: str):
         raise HTTPException(status_code=400, detail="Cannot remove critical system DNS/infrastructure allowlist entries.")
 
     try:
-        with sqlite3.connect(DB_PATH) as conn:
+        with _connect_db() as conn:
             conn.execute("DELETE FROM allowlist WHERE indicator = ?", (ind,))
             # Reactivate if it was in blocked_indicators
             conn.execute("UPDATE blocked_indicators SET active = 1 WHERE indicator = ?", (ind,))
@@ -1395,7 +1407,7 @@ def remove_from_allowlist(indicator: str):
 def get_sync_logs():
     """Returns the last 20 hourly synchronization logs."""
     try:
-        with sqlite3.connect(DB_PATH) as conn:
+        with _connect_db() as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute("""
                 SELECT id, timestamp, status, ip_count, fqdn_count, duration_sec, feed_results, message 
@@ -1418,7 +1430,7 @@ def get_sync_logs():
 def get_fleet_threat_hits(limit: int = Query(50, ge=1, le=200)):
     """Returns recent threat hits across all firewalls."""
     try:
-        with sqlite3.connect(DB_PATH) as conn:
+        with _connect_db() as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute("""
                 SELECT id, firewall_id, firewall_name, timestamp, src_ip, dst_ip,
@@ -1444,7 +1456,7 @@ def get_fleet_threat_hits(limit: int = Query(50, ge=1, le=200)):
 def get_firewall_threat_hits(fw_id: str, limit: int = Query(20, ge=1, le=100)):
     """Returns threat hits for a specific firewall."""
     try:
-        with sqlite3.connect(DB_PATH) as conn:
+        with _connect_db() as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute("""
                 SELECT id, firewall_id, firewall_name, timestamp, src_ip, dst_ip,

@@ -3,10 +3,14 @@ backend/tenancies.json
 backend/aws_accounts.json
 backend/users.json
 backend/sessions.json
+backend/.master.key
+backend/tenants/
+backend/backups/
 backend/firewall_engine/firewalls.json
 backend/firewall_engine/email_config.json
 backend/notifications_config.json
 backend/notifications_log.json
+backend/notifications_cooldown_cache.json
 backend/firewall_engine/vendor_config.json
 backend/firewall_engine/backup_config.json
 *.pem
@@ -15,6 +19,10 @@ backend/firewall_engine/backup_config.json
 
 # Runtime caches, telemetry, and local databases
 backend/*_cache.json
+backend/*_history.json
+backend/*_lifetime.json
+backend/oci_resource_monitoring.json
+backend/maintenance_windows.json
 backend/snmp_targets.json
 backend/snmp_config.json
 backend/snmp_traps.json

@@ -35,11 +35,14 @@ from pysnmp.hlapi.v3arch.asyncio import (
     walk_cmd,
 )
 
+from tenant_context import TenantPath, reset_current_account_id, set_current_account_id
+from user_auth import list_active_account_ids
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-SNMP_TARGETS_FILE = os.path.join(BASE_DIR, "snmp_targets.json")
-SNMP_CONFIG_FILE = os.path.join(BASE_DIR, "snmp_config.json")
-SNMP_CACHE_FILE = os.path.join(BASE_DIR, "snmp_cache.json")
-SNMP_METRICS_DB = os.path.join(BASE_DIR, "snmp_metrics.db")
+SNMP_TARGETS_FILE = TenantPath("snmp_targets.json")
+SNMP_CONFIG_FILE = TenantPath("snmp_config.json")
+SNMP_CACHE_FILE = TenantPath("snmp_cache.json")
+SNMP_METRICS_DB = TenantPath("snmp_metrics.db")
 RETENTION_30D_SECONDS = 30 * 86400
 
 snmp_router = APIRouter()
@@ -1881,11 +1884,25 @@ def get_snmp_dashboard_payload(window_seconds: int = 86400) -> Dict[str, Any]:
     }
 
 
+async def _poll_one_tenant_snmp(acct_id: str, sem: asyncio.Semaphore) -> None:
+    async with sem:
+        ctx_tok = set_current_account_id(acct_id)
+        try:
+            targets = load_snmp_targets()
+            if any(t.get("enabled", True) for t in targets):
+                await poll_all_snmp_targets()
+        finally:
+            reset_current_account_id(ctx_tok)
+
+
 async def _snmp_polling_loop() -> None:
     await asyncio.sleep(2)
+    from tenant_context import get_dynamic_sync_concurrency
     while True:
         try:
-            await poll_all_snmp_targets()
+            acct_ids = list_active_account_ids()
+            sem = asyncio.Semaphore(get_dynamic_sync_concurrency(len(acct_ids)))
+            await asyncio.gather(*[_poll_one_tenant_snmp(a, sem) for a in acct_ids], return_exceptions=True)
         except Exception:
             pass
         interval = max(30, int(load_snmp_config().get("poll_interval_seconds") or 300))
@@ -1989,6 +2006,14 @@ async def api_create_snmp_target(payload: SnmpTargetPayload):
     if not host:
         raise HTTPException(status_code=400, detail="Target IP or hostname is required.")
     targets = load_snmp_targets()
+    from user_auth import get_tenant_quotas
+    quotas = get_tenant_quotas()
+    max_snmp = int(quotas.get("max_snmp", 100))
+    if len(targets) >= max_snmp:
+        raise HTTPException(
+            status_code=403,
+            detail=f"SNMP target quota exceeded ({len(targets)}/{max_snmp} configured). Contact administrator to increase quota.",
+        )
     if any((t.get("host") or "").strip().lower() == host.lower() and int(t.get("port") or 161) == int(payload.port or 161) for t in targets):
         raise HTTPException(status_code=409, detail=f"SNMP endpoint {host}:{payload.port} is already configured.")
     rec = payload.model_dump()
