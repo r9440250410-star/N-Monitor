@@ -30,7 +30,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from secrets_crypto import decrypt_secret, encrypt_secret
-from tenant_context import TenantPath
+from tenant_context import TenantPath, tenant_path
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 NOTIF_CONFIG_FILE = TenantPath("notifications_config.json")
@@ -569,6 +569,7 @@ def _event_allowed_by_rules(ev: Dict[str, Any], rules: Dict[str, Any]) -> bool:
             sec_map = {
                 "Network Firewall": "oci_network_firewall",
                 "WAF Firewall": "oci_waf",
+                "WAF Policy": "oci_waf",
                 "Identity Domain": "oci_identity_domain",
                 "Network Source": "oci_network_source",
                 "IAM Policy": "oci_iam_policy",
@@ -744,12 +745,54 @@ def get_effective_thresholds() -> tuple:
     return min(cpu_vals), min(mem_vals)
 
 
+def _resolve_email_action_tag(action: str, details: str = "", summary: str = "") -> str:
+    """Derive a precise lifecycle/operational tag for the alert email body."""
+    act = str(action or "").strip().upper()
+    det_u = str(details or "").upper()
+    sum_u = str(summary or "").upper()
+    if act in ("CREATED", "RECREATED", "ADDED", "ONBOARDED"):
+        if "STATE=CREATING" in det_u or "STATE=PROVISIONING" in det_u:
+            return "CREATING"
+        return "CREATED" if act in ("CREATED", "RECREATED") else act
+    if act in ("DELETED", "TERMINATED", "REMOVED"):
+        if "STATE=DELETING" in det_u or "STATE=TERMINATING" in det_u:
+            return "DELETING"
+        return "DELETED"
+    if act == "FAILED" or "STATE=FAILED" in det_u or "-> FAILED" in det_u or " FAILED" in sum_u:
+        return "FAILED"
+    if act in ("RESTARTED", "REBOOTED"):
+        return "RESTARTED"
+    if act in ("STARTED", "RECOVERED", "UP", "ONLINE"):
+        return "STARTED" if act == "STARTED" else act
+    if act in ("STOPPED", "DOWN", "UNREACHABLE"):
+        return "STOPPED" if act == "STOPPED" else act
+    if act == "MOVED" or ("COMPARTMENT:" in det_u and "->" in det_u):
+        return "MOVED"
+    if act == "MODIFIED":
+        if "-> STOPPED" in det_u:
+            return "STOPPED"
+        if "STOPPED -> RUNNING" in det_u or "INACTIVE -> ACTIVE" in det_u:
+            return "STARTED"
+        if "-> FAILED" in det_u:
+            return "FAILED"
+        if "-> DELETING" in det_u or "-> TERMINATING" in det_u:
+            return "DELETING"
+        return "MODIFIED"
+    return act or "ALERT"
+
+
 def _action_badge_style(action: str) -> tuple:
     """Return (bg, border, text) colors for an event action pill."""
     act = str(action or "").strip().upper()
-    if act in ("CREATED", "ADDED", "ONBOARDED", "RECREATED", "RECOVERED", "ONLINE", "UP", "LIVE"):
+    if act in ("CREATING", "PROVISIONING"):
+        return ("#e0f2fe", "#7dd3fc", "#0369a1")
+    if act in ("CREATED", "ADDED", "ONBOARDED", "RECREATED", "RECOVERED", "ONLINE", "UP", "LIVE", "STARTED"):
         return ("#dcfce7", "#86efac", "#166534")
-    if act in ("DELETED", "TERMINATED", "REMOVED", "DOWN", "CRITICAL", "UNREACHABLE", "STOPPED", "THREAT_HIT", "THREAT_ALERT", "SECURITY_FLAG", "UNTRUSTED_ADMIN", "IF_DOWN", "HA_SPLIT", "NODE_UNHEALTHY", "BGP_DOWN", "TUNNEL_DOWN", "UNHEALTHY_BACKEND", "CERT_EXPIRED", "HIGH_STORAGE", "HIGH_CPU", "HIGH_MEM"):
+    if act in ("MOVED",):
+        return ("#f3e8ff", "#d8b4fe", "#6b21a8")
+    if act in ("DELETING", "TERMINATING"):
+        return ("#ffedd5", "#fdba74", "#9a3412")
+    if act in ("DELETED", "TERMINATED", "REMOVED", "FAILED", "DOWN", "CRITICAL", "UNREACHABLE", "STOPPED", "THREAT_HIT", "THREAT_ALERT", "SECURITY_FLAG", "UNTRUSTED_ADMIN", "IF_DOWN", "HA_SPLIT", "NODE_UNHEALTHY", "BGP_DOWN", "TUNNEL_DOWN", "UNHEALTHY_BACKEND", "CERT_EXPIRED", "HIGH_STORAGE", "HIGH_CPU", "HIGH_MEM"):
         return ("#fee2e2", "#fca5a5", "#991b1b")
     return ("#fef3c7", "#fcd34d", "#92400e")
 
@@ -771,7 +814,7 @@ def _lookup_aws_account_label(account_id: str) -> str:
     aid = str(account_id or "").strip()
     if not aid:
         return ""
-    cfg_path = os.path.join(BASE_DIR, "aws_accounts.json")
+    cfg_path = tenant_path("aws_accounts.json")
     try:
         if os.path.exists(cfg_path):
             with open(cfg_path, "r", encoding="utf-8") as f:
@@ -1285,7 +1328,8 @@ def _build_event_email_html(
         os_name = resolved["os_name"]
         scope = resolved["scope"]
 
-        abg, abdr, atxt = _action_badge_style(act)
+        action_tag = _resolve_email_action_tag(act, e.get("details"), summary)
+        abg, abdr, atxt = _action_badge_style(action_tag)
         cbg, cbdr, ctxt = _cloud_badge_style(cat)
         details_html = _format_details_html(e.get("details"), act=act, rtype=rtype, region=region)
         grouped_comps = e.get("grouped_components") or []
@@ -1352,7 +1396,7 @@ def _build_event_email_html(
             f"      <table role='presentation' cellpadding='0' cellspacing='0' width='100%'>"
             f"        <tr>"
             f"          <td style='vertical-align:middle;'>"
-            f"            <span style='display:inline-block;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:400;letter-spacing:0.3px;background:{abg};border:1px solid {abdr};color:{atxt};margin-right:8px;'>{html.escape(act)}</span>"
+            f"            <span style='display:inline-block;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:400;letter-spacing:0.3px;background:{abg};border:1px solid {abdr};color:{atxt};margin-right:8px;'>{html.escape(action_tag)}</span>"
             f"            <span style='font-size:15px;font-weight:400;color:#0f172a;vertical-align:middle;'>{html.escape(rtype)}: {html.escape(rname)}{f' ({html.escape(host_ip)})' if host_ip and host_ip not in rname else ''}</span>"
             f"          </td>"
             f"          <td style='text-align:right;vertical-align:middle;white-space:nowrap;'>"
@@ -1571,13 +1615,14 @@ def dispatch_monitoring_events_email(events: List[Dict[str, Any]]) -> None:
                 str(ev.get("resource_id") or ""),
                 str(ev.get("action") or "").upper(),
                 str(ev.get("summary") or ""),
+                str(ev.get("details") or ""),
             )
             if ev_sig in seen_set:
                 continue
             act = ev_sig[3]
             if act in ("CREATED", "RECREATED", "MODIFIED", "DELETED", "TERMINATED", "REMOVED", "NEW_FOUND", "STARTED", "STOPPED", "RESTARTED", "REBOOTED", "RECOVERED"):
                 import hashlib as _hl
-                sum_h = _hl.sha1(ev_sig[4].encode("utf-8", errors="ignore")).hexdigest()[:12]
+                sum_h = _hl.sha1(f"{ev_sig[4]}|{ev_sig[5]}".encode("utf-8", errors="ignore")).hexdigest()[:12]
                 lkey = f"lifecycle:{rcpt_l}:{ev_sig[0]}:{ev_sig[1]}:{ev_sig[2]}:{act}:{sum_h}"
                 if _should_dispatch_with_cooldown(lkey, max(10, cd_mins)):
                     seen_set.add(ev_sig)
@@ -1743,7 +1788,7 @@ def serve_notifications_ui():
 
 
 def _read_json_safe(rel_path: str, default: Any) -> Any:
-    p = os.path.join(BASE_DIR, rel_path)
+    p = tenant_path(rel_path)
     if not os.path.exists(p):
         return default
     try:

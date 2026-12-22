@@ -20,6 +20,7 @@ import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
+from tenant_context import tenant_path
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 FRONTEND_EXCEL_JS = os.path.abspath(os.path.join(BASE_DIR, "..", "frontend", "oci_excel_report.js"))
 
@@ -27,7 +28,7 @@ oci_excel_router = APIRouter()
 
 
 def _load_json_any(rel_path: str, default: Any) -> Any:
-    path = os.path.join(BASE_DIR, rel_path)
+    path = tenant_path(rel_path)
     if not os.path.exists(path):
         return default
     try:

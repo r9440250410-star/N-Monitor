@@ -4473,6 +4473,84 @@ def sync_tenancy_connectivity(tenancy: dict) -> Dict[str, Any]:
                         "tenancy_id": t_id,
                         "tenancy_name": t_name,
                     })
+                try:
+                    wpol_col = waf_client.list_web_app_firewall_policies(compartment_id=comp_id).data
+                    for wp_sum in (getattr(wpol_col, "items", None) or []):
+                        pid = getattr(wp_sum, "id", "") or ""
+                        if not pid:
+                            continue
+                        wpol = waf_policy_cache.get(pid)
+                        if not wpol:
+                            try:
+                                wp = waf_client.get_web_app_firewall_policy(web_app_firewall_policy_id=pid).data
+                                actions = [
+                                    {"name": getattr(a, "name", "") or "-", "type": getattr(a, "type", "") or "-", "code": getattr(a, "code", None)}
+                                    for a in (getattr(wp, "actions", None) or [])
+                                ]
+                                rac = getattr(wp, "request_access_control", None)
+                                rac_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "type": getattr(r, "type", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "condition": getattr(r, "condition", "") or "", "condition_language": getattr(r, "condition_language", "") or ""}
+                                    for r in (getattr(rac, "rules", None) or [])
+                                ] if rac else []
+                                rrl = getattr(wp, "request_rate_limiting", None)
+                                rrl_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "condition": getattr(r, "condition", "") or "", "configurations": [f"{getattr(c, 'requests_limit', '-')} req / {getattr(c, 'period_in_seconds', '-')}s" for c in (getattr(r, "configurations", None) or [])]}
+                                    for r in (getattr(rrl, "rules", None) or [])
+                                ] if rrl else []
+                                rprot = getattr(wp, "request_protection", None)
+                                rprot_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "is_body_inspection_enabled": bool(getattr(r, "is_body_inspection_enabled", False)), "protection_capabilities_count": len(getattr(r, "protection_capabilities", None) or [])}
+                                    for r in (getattr(rprot, "rules", None) or [])
+                                ] if rprot else []
+                                resp_ac = getattr(wp, "response_access_control", None)
+                                resp_ac_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "type": getattr(r, "type", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "condition": getattr(r, "condition", "") or ""}
+                                    for r in (getattr(resp_ac, "rules", None) or [])
+                                ] if resp_ac else []
+                                resp_prot = getattr(wp, "response_protection", None)
+                                resp_prot_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "is_body_inspection_enabled": bool(getattr(r, "is_body_inspection_enabled", False)), "protection_capabilities_count": len(getattr(r, "protection_capabilities", None) or [])}
+                                    for r in (getattr(resp_prot, "rules", None) or [])
+                                ] if resp_prot else []
+                                wpol = {
+                                    "id": pid,
+                                    "display_name": getattr(wp, "display_name", "") or pid,
+                                    "lifecycle_state": getattr(wp, "lifecycle_state", "") or "-",
+                                    "actions": actions,
+                                    "default_access_action": getattr(rac, "default_action_name", "") if rac else "-",
+                                    "access_control_rules": rac_rules,
+                                    "rate_limiting_rules": rrl_rules,
+                                    "protection_rules": rprot_rules,
+                                    "response_access_control_rules": resp_ac_rules,
+                                    "response_protection_rules": resp_prot_rules,
+                                }
+                                waf_policy_cache[pid] = wpol
+                            except Exception:
+                                wpol = {"id": pid, "display_name": getattr(wp_sum, "display_name", "") or pid, "lifecycle_state": getattr(wp_sum, "lifecycle_state", "") or "-"}
+                        att_fws = [
+                            {
+                                "firewall_id": fw["id"],
+                                "firewall_name": fw["display_name"],
+                                "load_balancer_id": fw["load_balancer_id"],
+                                "load_balancer_name": fw["load_balancer_name"],
+                            }
+                            for fw in waf_firewalls
+                            if (fw.get("policy") or {}).get("id") == pid
+                        ]
+                        waf_policies.append({
+                            "id": pid,
+                            "display_name": wpol.get("display_name") or pid,
+                            "lifecycle_state": wpol.get("lifecycle_state") or getattr(wp_sum, "lifecycle_state", "") or "-",
+                            "attached_firewalls": att_fws,
+                            "policy": wpol,
+                            "compartment_id": comp_id,
+                            "compartment_name": comp_name,
+                            "region": region,
+                            "tenancy_id": t_id,
+                            "tenancy_name": t_name,
+                        })
+                except Exception:
+                    pass
             except Exception:
                 pass
             try:
@@ -4512,6 +4590,84 @@ def sync_tenancy_connectivity(tenancy: dict) -> Dict[str, Any]:
                         "tenancy_id": t_id,
                         "tenancy_name": t_name,
                     })
+                try:
+                    wpol_col = waf_client.list_web_app_firewall_policies(compartment_id=comp_id).data
+                    for wp_sum in (getattr(wpol_col, "items", None) or []):
+                        pid = getattr(wp_sum, "id", "") or ""
+                        if not pid:
+                            continue
+                        wpol = waf_policy_cache.get(pid)
+                        if not wpol:
+                            try:
+                                wp = waf_client.get_web_app_firewall_policy(web_app_firewall_policy_id=pid).data
+                                actions = [
+                                    {"name": getattr(a, "name", "") or "-", "type": getattr(a, "type", "") or "-", "code": getattr(a, "code", None)}
+                                    for a in (getattr(wp, "actions", None) or [])
+                                ]
+                                rac = getattr(wp, "request_access_control", None)
+                                rac_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "type": getattr(r, "type", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "condition": getattr(r, "condition", "") or "", "condition_language": getattr(r, "condition_language", "") or ""}
+                                    for r in (getattr(rac, "rules", None) or [])
+                                ] if rac else []
+                                rrl = getattr(wp, "request_rate_limiting", None)
+                                rrl_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "condition": getattr(r, "condition", "") or "", "configurations": [f"{getattr(c, 'requests_limit', '-')} req / {getattr(c, 'period_in_seconds', '-')}s" for c in (getattr(r, "configurations", None) or [])]}
+                                    for r in (getattr(rrl, "rules", None) or [])
+                                ] if rrl else []
+                                rprot = getattr(wp, "request_protection", None)
+                                rprot_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "is_body_inspection_enabled": bool(getattr(r, "is_body_inspection_enabled", False)), "protection_capabilities_count": len(getattr(r, "protection_capabilities", None) or [])}
+                                    for r in (getattr(rprot, "rules", None) or [])
+                                ] if rprot else []
+                                resp_ac = getattr(wp, "response_access_control", None)
+                                resp_ac_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "type": getattr(r, "type", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "condition": getattr(r, "condition", "") or ""}
+                                    for r in (getattr(resp_ac, "rules", None) or [])
+                                ] if resp_ac else []
+                                resp_prot = getattr(wp, "response_protection", None)
+                                resp_prot_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "is_body_inspection_enabled": bool(getattr(r, "is_body_inspection_enabled", False)), "protection_capabilities_count": len(getattr(r, "protection_capabilities", None) or [])}
+                                    for r in (getattr(resp_prot, "rules", None) or [])
+                                ] if resp_prot else []
+                                wpol = {
+                                    "id": pid,
+                                    "display_name": getattr(wp, "display_name", "") or pid,
+                                    "lifecycle_state": getattr(wp, "lifecycle_state", "") or "-",
+                                    "actions": actions,
+                                    "default_access_action": getattr(rac, "default_action_name", "") if rac else "-",
+                                    "access_control_rules": rac_rules,
+                                    "rate_limiting_rules": rrl_rules,
+                                    "protection_rules": rprot_rules,
+                                    "response_access_control_rules": resp_ac_rules,
+                                    "response_protection_rules": resp_prot_rules,
+                                }
+                                waf_policy_cache[pid] = wpol
+                            except Exception:
+                                wpol = {"id": pid, "display_name": getattr(wp_sum, "display_name", "") or pid, "lifecycle_state": getattr(wp_sum, "lifecycle_state", "") or "-"}
+                        att_fws = [
+                            {
+                                "firewall_id": fw["id"],
+                                "firewall_name": fw["display_name"],
+                                "load_balancer_id": fw["load_balancer_id"],
+                                "load_balancer_name": fw["load_balancer_name"],
+                            }
+                            for fw in waf_firewalls
+                            if (fw.get("policy") or {}).get("id") == pid
+                        ]
+                        waf_policies.append({
+                            "id": pid,
+                            "display_name": wpol.get("display_name") or pid,
+                            "lifecycle_state": wpol.get("lifecycle_state") or getattr(wp_sum, "lifecycle_state", "") or "-",
+                            "attached_firewalls": att_fws,
+                            "policy": wpol,
+                            "compartment_id": comp_id,
+                            "compartment_name": comp_name,
+                            "region": region,
+                            "tenancy_id": t_id,
+                            "tenancy_name": t_name,
+                        })
+                except Exception:
+                    pass
             except Exception:
                 pass
             try:
@@ -4574,6 +4730,84 @@ def sync_tenancy_connectivity(tenancy: dict) -> Dict[str, Any]:
                         "tenancy_id": t_id,
                         "tenancy_name": t_name,
                     })
+                try:
+                    wpol_col = waf_client.list_web_app_firewall_policies(compartment_id=comp_id).data
+                    for wp_sum in (getattr(wpol_col, "items", None) or []):
+                        pid = getattr(wp_sum, "id", "") or ""
+                        if not pid:
+                            continue
+                        wpol = waf_policy_cache.get(pid)
+                        if not wpol:
+                            try:
+                                wp = waf_client.get_web_app_firewall_policy(web_app_firewall_policy_id=pid).data
+                                actions = [
+                                    {"name": getattr(a, "name", "") or "-", "type": getattr(a, "type", "") or "-", "code": getattr(a, "code", None)}
+                                    for a in (getattr(wp, "actions", None) or [])
+                                ]
+                                rac = getattr(wp, "request_access_control", None)
+                                rac_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "type": getattr(r, "type", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "condition": getattr(r, "condition", "") or "", "condition_language": getattr(r, "condition_language", "") or ""}
+                                    for r in (getattr(rac, "rules", None) or [])
+                                ] if rac else []
+                                rrl = getattr(wp, "request_rate_limiting", None)
+                                rrl_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "condition": getattr(r, "condition", "") or "", "configurations": [f"{getattr(c, 'requests_limit', '-')} req / {getattr(c, 'period_in_seconds', '-')}s" for c in (getattr(r, "configurations", None) or [])]}
+                                    for r in (getattr(rrl, "rules", None) or [])
+                                ] if rrl else []
+                                rprot = getattr(wp, "request_protection", None)
+                                rprot_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "is_body_inspection_enabled": bool(getattr(r, "is_body_inspection_enabled", False)), "protection_capabilities_count": len(getattr(r, "protection_capabilities", None) or [])}
+                                    for r in (getattr(rprot, "rules", None) or [])
+                                ] if rprot else []
+                                resp_ac = getattr(wp, "response_access_control", None)
+                                resp_ac_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "type": getattr(r, "type", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "condition": getattr(r, "condition", "") or ""}
+                                    for r in (getattr(resp_ac, "rules", None) or [])
+                                ] if resp_ac else []
+                                resp_prot = getattr(wp, "response_protection", None)
+                                resp_prot_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "is_body_inspection_enabled": bool(getattr(r, "is_body_inspection_enabled", False)), "protection_capabilities_count": len(getattr(r, "protection_capabilities", None) or [])}
+                                    for r in (getattr(resp_prot, "rules", None) or [])
+                                ] if resp_prot else []
+                                wpol = {
+                                    "id": pid,
+                                    "display_name": getattr(wp, "display_name", "") or pid,
+                                    "lifecycle_state": getattr(wp, "lifecycle_state", "") or "-",
+                                    "actions": actions,
+                                    "default_access_action": getattr(rac, "default_action_name", "") if rac else "-",
+                                    "access_control_rules": rac_rules,
+                                    "rate_limiting_rules": rrl_rules,
+                                    "protection_rules": rprot_rules,
+                                    "response_access_control_rules": resp_ac_rules,
+                                    "response_protection_rules": resp_prot_rules,
+                                }
+                                waf_policy_cache[pid] = wpol
+                            except Exception:
+                                wpol = {"id": pid, "display_name": getattr(wp_sum, "display_name", "") or pid, "lifecycle_state": getattr(wp_sum, "lifecycle_state", "") or "-"}
+                        att_fws = [
+                            {
+                                "firewall_id": fw["id"],
+                                "firewall_name": fw["display_name"],
+                                "load_balancer_id": fw["load_balancer_id"],
+                                "load_balancer_name": fw["load_balancer_name"],
+                            }
+                            for fw in waf_firewalls
+                            if (fw.get("policy") or {}).get("id") == pid
+                        ]
+                        waf_policies.append({
+                            "id": pid,
+                            "display_name": wpol.get("display_name") or pid,
+                            "lifecycle_state": wpol.get("lifecycle_state") or getattr(wp_sum, "lifecycle_state", "") or "-",
+                            "attached_firewalls": att_fws,
+                            "policy": wpol,
+                            "compartment_id": comp_id,
+                            "compartment_name": comp_name,
+                            "region": region,
+                            "tenancy_id": t_id,
+                            "tenancy_name": t_name,
+                        })
+                except Exception:
+                    pass
             except Exception:
                 pass
 
@@ -4610,6 +4844,7 @@ def sync_tenancy_security(tenancy: dict) -> Dict[str, Any]:
     t_name = tenancy["tenancy_name"]
     network_firewalls: List[dict] = []
     waf_firewalls: List[dict] = []
+    waf_policies: List[dict] = []
 
     for region in regions:
         reg_config = build_oci_config(tenancy, region_override=region)
@@ -4744,11 +4979,148 @@ def sync_tenancy_security(tenancy: dict) -> Dict[str, Any]:
                         "tenancy_id": t_id,
                         "tenancy_name": t_name,
                     })
+                try:
+                    wpol_col = waf_client.list_web_app_firewall_policies(compartment_id=comp_id).data
+                    for wp_sum in (getattr(wpol_col, "items", None) or []):
+                        pid = getattr(wp_sum, "id", "") or ""
+                        if not pid:
+                            continue
+                        wpol = waf_policy_cache.get(pid)
+                        if not wpol:
+                            try:
+                                wp = waf_client.get_web_app_firewall_policy(web_app_firewall_policy_id=pid).data
+                                actions = [
+                                    {"name": getattr(a, "name", "") or "-", "type": getattr(a, "type", "") or "-", "code": getattr(a, "code", None)}
+                                    for a in (getattr(wp, "actions", None) or [])
+                                ]
+                                rac = getattr(wp, "request_access_control", None)
+                                rac_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "type": getattr(r, "type", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "condition": getattr(r, "condition", "") or "", "condition_language": getattr(r, "condition_language", "") or ""}
+                                    for r in (getattr(rac, "rules", None) or [])
+                                ] if rac else []
+                                rrl = getattr(wp, "request_rate_limiting", None)
+                                rrl_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "condition": getattr(r, "condition", "") or "", "configurations": [f"{getattr(c, 'requests_limit', '-')} req / {getattr(c, 'period_in_seconds', '-')}s" for c in (getattr(r, "configurations", None) or [])]}
+                                    for r in (getattr(rrl, "rules", None) or [])
+                                ] if rrl else []
+                                rprot = getattr(wp, "request_protection", None)
+                                rprot_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "is_body_inspection_enabled": bool(getattr(r, "is_body_inspection_enabled", False)), "protection_capabilities_count": len(getattr(r, "protection_capabilities", None) or [])}
+                                    for r in (getattr(rprot, "rules", None) or [])
+                                ] if rprot else []
+                                resp_ac = getattr(wp, "response_access_control", None)
+                                resp_ac_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "type": getattr(r, "type", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "condition": getattr(r, "condition", "") or ""}
+                                    for r in (getattr(resp_ac, "rules", None) or [])
+                                ] if resp_ac else []
+                                resp_prot = getattr(wp, "response_protection", None)
+                                resp_prot_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "is_body_inspection_enabled": bool(getattr(r, "is_body_inspection_enabled", False)), "protection_capabilities_count": len(getattr(r, "protection_capabilities", None) or [])}
+                                    for r in (getattr(resp_prot, "rules", None) or [])
+                                ] if resp_prot else []
+                                wpol = {
+                                    "id": pid,
+                                    "display_name": getattr(wp, "display_name", "") or pid,
+                                    "lifecycle_state": getattr(wp, "lifecycle_state", "") or "-",
+                                    "actions": actions,
+                                    "default_access_action": getattr(rac, "default_action_name", "") if rac else "-",
+                                    "access_control_rules": rac_rules,
+                                    "rate_limiting_rules": rrl_rules,
+                                    "protection_rules": rprot_rules,
+                                    "response_access_control_rules": resp_ac_rules,
+                                    "response_protection_rules": resp_prot_rules,
+                                }
+                                waf_policy_cache[pid] = wpol
+                            except Exception:
+                                wpol = {"id": pid, "display_name": getattr(wp_sum, "display_name", "") or pid, "lifecycle_state": getattr(wp_sum, "lifecycle_state", "") or "-"}
+                        att_fws = [
+                            {
+                                "firewall_id": fw["id"],
+                                "firewall_name": fw["display_name"],
+                                "load_balancer_id": fw["load_balancer_id"],
+                                "load_balancer_name": fw["load_balancer_name"],
+                            }
+                            for fw in waf_firewalls
+                            if (fw.get("policy") or {}).get("id") == pid
+                        ]
+                        waf_policies.append({
+                            "id": pid,
+                            "display_name": wpol.get("display_name") or pid,
+                            "lifecycle_state": wpol.get("lifecycle_state") or getattr(wp_sum, "lifecycle_state", "") or "-",
+                            "attached_firewalls": att_fws,
+                            "policy": wpol,
+                            "compartment_id": comp_id,
+                            "compartment_name": comp_name,
+                            "region": region,
+                            "tenancy_id": t_id,
+                            "tenancy_name": t_name,
+                        })
+                except Exception:
+                    pass
             except Exception:
                 pass
 
             # 2. OCI Web Application Firewall (WAF)
             try:
+                nal_list: List[dict] = []
+                try:
+                    nal_col = waf_client.list_network_address_lists(compartment_id=comp_id).data
+                    for nal_s in (getattr(nal_col, "items", None) or []):
+                        try:
+                            nal_full = waf_client.get_network_address_list(network_address_list_id=nal_s.id).data
+                        except Exception:
+                            nal_full = nal_s
+                        vcn_addrs = [
+                            f"{getattr(va, 'vcn_id', '')}: {getattr(va, 'addresses', '')}"
+                            for va in (getattr(nal_full, "vcn_addresses", None) or [])
+                        ]
+                        nal_list.append({
+                            "id": getattr(nal_full, "id", ""),
+                            "display_name": getattr(nal_full, "display_name", "") or "-",
+                            "type": getattr(nal_full, "type", "") or "-",
+                            "lifecycle_state": getattr(nal_full, "lifecycle_state", "") or "-",
+                            "addresses": list(getattr(nal_full, "addresses", None) or []),
+                            "vcn_addresses": vcn_addrs,
+                        })
+                except Exception:
+                    nal_list = []
+
+                cap_catalog: Dict[str, dict] = {}
+                try:
+                    for cap_item in _safe_list_all(waf_client.list_protection_capabilities, compartment_id=comp_id):
+                        ck = str(getattr(cap_item, "key", "") or "")
+                        if ck and ck not in cap_catalog:
+                            cap_catalog[ck] = {
+                                "display_name": getattr(cap_item, "display_name", "") or ck,
+                                "type": getattr(cap_item, "type", "") or "",
+                                "group_tags": list(getattr(cap_item, "group_tags", None) or []),
+                            }
+                except Exception:
+                    cap_catalog = {}
+
+                lb_logs_by_id: Dict[str, List[dict]] = {}
+                try:
+                    log_mgmt = oci.logging.LoggingManagementClient(reg_config)
+                    for l_comp_id in compartments.keys():
+                        try:
+                            for lg in (log_mgmt.list_log_groups(compartment_id=l_comp_id).data or []):
+                                lg_name = getattr(lg, "display_name", "") or lg.id
+                                for lg_item in (log_mgmt.list_logs(log_group_id=lg.id).data or []):
+                                    cfg_l = getattr(lg_item, "configuration", None)
+                                    src_l = getattr(cfg_l, "source", None) if cfg_l else None
+                                    res_l = str(getattr(src_l, "resource", "") or "")
+                                    svc_l = str(getattr(src_l, "service", "") or "").lower()
+                                    if res_l and ("loadbalancer" in res_l.lower() or "webappfirewall" in res_l.lower() or svc_l in ("waf", "loadbalancer")):
+                                        lb_logs_by_id.setdefault(res_l, []).append({
+                                            "status": "Enabled" if getattr(lg_item, "is_enabled", True) else "Disabled",
+                                            "log_name": getattr(lg_item, "display_name", "") or lg_item.id,
+                                            "log_group": lg_name,
+                                        })
+                        except Exception:
+                            pass
+                except Exception:
+                    lb_logs_by_id = {}
+
                 waf_col = waf_client.list_web_app_firewalls(compartment_id=comp_id).data
                 for w_sum in (getattr(waf_col, "items", None) or []):
                     try:
@@ -4765,7 +5137,11 @@ def sync_tenancy_security(tenancy: dict) -> Dict[str, Any]:
                             try:
                                 wp = waf_client.get_web_app_firewall_policy(web_app_firewall_policy_id=pol_id).data
                                 actions = [
-                                    {"name": getattr(a, "name", "") or "-", "type": getattr(a, "type", "") or "-"}
+                                    {
+                                        "name": getattr(a, "name", "") or "-",
+                                        "type": getattr(a, "type", "") or "-",
+                                        "code": getattr(a, "code", None),
+                                    }
                                     for a in (getattr(wp, "actions", None) or [])
                                 ]
                                 rac = getattr(wp, "request_access_control", None)
@@ -4775,6 +5151,7 @@ def sync_tenancy_security(tenancy: dict) -> Dict[str, Any]:
                                         "type": getattr(r, "type", "") or "-",
                                         "action_name": getattr(r, "action_name", "") or "-",
                                         "condition": getattr(r, "condition", "") or "",
+                                        "condition_language": getattr(r, "condition_language", "") or "",
                                     }
                                     for r in (getattr(rac, "rules", None) or [])
                                 ] if rac else []
@@ -4791,16 +5168,63 @@ def sync_tenancy_security(tenancy: dict) -> Dict[str, Any]:
                                     }
                                     for r in (getattr(rrl, "rules", None) or [])
                                 ] if rrl else []
+
+                                def _fmt_cap_list(raw_caps):
+                                    out_c = []
+                                    for pc in (raw_caps or []):
+                                        ck = str(getattr(pc, "key", "") or "-")
+                                        cat_m = cap_catalog.get(ck) or {}
+                                        excl = getattr(pc, "exclusions", None)
+                                        excl_parts = []
+                                        if excl:
+                                            for ef in ("request_cookies", "request_headers", "args"):
+                                                ev = getattr(excl, ef, None) or []
+                                                if ev:
+                                                    excl_parts.append(f"{ef}: {len(ev)}")
+                                        out_c.append({
+                                            "key": ck,
+                                            "display_name": cat_m.get("display_name") or ck,
+                                            "group_tags": (cat_m.get("group_tags") or [])[:4],
+                                            "version": getattr(pc, "version", "") or "-",
+                                            "action_name": getattr(pc, "action_name", "") or "",
+                                            "collaborative_action_threshold": getattr(pc, "collaborative_action_threshold", None),
+                                            "exclusions": ", ".join(excl_parts) if excl_parts else "-",
+                                        })
+                                    return out_c
+
                                 rprot = getattr(wp, "request_protection", None)
                                 rprot_rules = [
                                     {
                                         "name": getattr(r, "name", "") or "-",
                                         "action_name": getattr(r, "action_name", "") or "-",
+                                        "condition": getattr(r, "condition", "") or "",
                                         "is_body_inspection_enabled": bool(getattr(r, "is_body_inspection_enabled", False)),
                                         "protection_capabilities_count": len(getattr(r, "protection_capabilities", None) or []),
+                                        "protection_capabilities": _fmt_cap_list(getattr(r, "protection_capabilities", None)),
                                     }
                                     for r in (getattr(rprot, "rules", None) or [])
                                 ] if rprot else []
+                                resp_ac = getattr(wp, "response_access_control", None)
+                                resp_ac_rules = [
+                                    {
+                                        "name": getattr(r, "name", "") or "-",
+                                        "type": getattr(r, "type", "") or "-",
+                                        "action_name": getattr(r, "action_name", "") or "-",
+                                        "condition": getattr(r, "condition", "") or "",
+                                    }
+                                    for r in (getattr(resp_ac, "rules", None) or [])
+                                ] if resp_ac else []
+                                resp_prot = getattr(wp, "response_protection", None)
+                                resp_prot_rules = [
+                                    {
+                                        "name": getattr(r, "name", "") or "-",
+                                        "action_name": getattr(r, "action_name", "") or "-",
+                                        "is_body_inspection_enabled": bool(getattr(r, "is_body_inspection_enabled", False)),
+                                        "protection_capabilities_count": len(getattr(r, "protection_capabilities", None) or []),
+                                        "protection_capabilities": _fmt_cap_list(getattr(r, "protection_capabilities", None)),
+                                    }
+                                    for r in (getattr(resp_prot, "rules", None) or [])
+                                ] if resp_prot else []
                                 wpol = {
                                     "id": pol_id,
                                     "display_name": getattr(wp, "display_name", "") or pol_id,
@@ -4810,6 +5234,8 @@ def sync_tenancy_security(tenancy: dict) -> Dict[str, Any]:
                                     "access_control_rules": rac_rules,
                                     "rate_limiting_rules": rrl_rules,
                                     "protection_rules": rprot_rules,
+                                    "response_access_control_rules": resp_ac_rules,
+                                    "response_protection_rules": resp_prot_rules,
                                 }
                                 waf_policy_cache[pol_id] = wpol
                             except Exception:
@@ -4823,6 +5249,8 @@ def sync_tenancy_security(tenancy: dict) -> Dict[str, Any]:
                         "lifecycle_state": getattr(w, "lifecycle_state", "") or "-",
                         "lifecycle_details": getattr(w, "lifecycle_details", "") or "",
                         "policy": wpol,
+                        "network_address_lists": nal_list,
+                        "lb_logs": (lb_logs_by_id.get(w.id, []) + lb_logs_by_id.get(lb_id, [])),
                         "time_created": _serialize_dt(getattr(w, "time_created", None)),
                         "time_updated": _serialize_dt(getattr(w, "time_updated", None)),
                         "freeform_tags": getattr(w, "freeform_tags", None) or {},
@@ -4833,6 +5261,84 @@ def sync_tenancy_security(tenancy: dict) -> Dict[str, Any]:
                         "tenancy_id": t_id,
                         "tenancy_name": t_name,
                     })
+                try:
+                    wpol_col = waf_client.list_web_app_firewall_policies(compartment_id=comp_id).data
+                    for wp_sum in (getattr(wpol_col, "items", None) or []):
+                        pid = getattr(wp_sum, "id", "") or ""
+                        if not pid:
+                            continue
+                        wpol = waf_policy_cache.get(pid)
+                        if not wpol:
+                            try:
+                                wp = waf_client.get_web_app_firewall_policy(web_app_firewall_policy_id=pid).data
+                                actions = [
+                                    {"name": getattr(a, "name", "") or "-", "type": getattr(a, "type", "") or "-", "code": getattr(a, "code", None)}
+                                    for a in (getattr(wp, "actions", None) or [])
+                                ]
+                                rac = getattr(wp, "request_access_control", None)
+                                rac_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "type": getattr(r, "type", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "condition": getattr(r, "condition", "") or "", "condition_language": getattr(r, "condition_language", "") or ""}
+                                    for r in (getattr(rac, "rules", None) or [])
+                                ] if rac else []
+                                rrl = getattr(wp, "request_rate_limiting", None)
+                                rrl_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "condition": getattr(r, "condition", "") or "", "configurations": [f"{getattr(c, 'requests_limit', '-')} req / {getattr(c, 'period_in_seconds', '-')}s" for c in (getattr(r, "configurations", None) or [])]}
+                                    for r in (getattr(rrl, "rules", None) or [])
+                                ] if rrl else []
+                                rprot = getattr(wp, "request_protection", None)
+                                rprot_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "is_body_inspection_enabled": bool(getattr(r, "is_body_inspection_enabled", False)), "protection_capabilities_count": len(getattr(r, "protection_capabilities", None) or [])}
+                                    for r in (getattr(rprot, "rules", None) or [])
+                                ] if rprot else []
+                                resp_ac = getattr(wp, "response_access_control", None)
+                                resp_ac_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "type": getattr(r, "type", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "condition": getattr(r, "condition", "") or ""}
+                                    for r in (getattr(resp_ac, "rules", None) or [])
+                                ] if resp_ac else []
+                                resp_prot = getattr(wp, "response_protection", None)
+                                resp_prot_rules = [
+                                    {"name": getattr(r, "name", "") or "-", "action_name": getattr(r, "action_name", "") or "-", "is_body_inspection_enabled": bool(getattr(r, "is_body_inspection_enabled", False)), "protection_capabilities_count": len(getattr(r, "protection_capabilities", None) or [])}
+                                    for r in (getattr(resp_prot, "rules", None) or [])
+                                ] if resp_prot else []
+                                wpol = {
+                                    "id": pid,
+                                    "display_name": getattr(wp, "display_name", "") or pid,
+                                    "lifecycle_state": getattr(wp, "lifecycle_state", "") or "-",
+                                    "actions": actions,
+                                    "default_access_action": getattr(rac, "default_action_name", "") if rac else "-",
+                                    "access_control_rules": rac_rules,
+                                    "rate_limiting_rules": rrl_rules,
+                                    "protection_rules": rprot_rules,
+                                    "response_access_control_rules": resp_ac_rules,
+                                    "response_protection_rules": resp_prot_rules,
+                                }
+                                waf_policy_cache[pid] = wpol
+                            except Exception:
+                                wpol = {"id": pid, "display_name": getattr(wp_sum, "display_name", "") or pid, "lifecycle_state": getattr(wp_sum, "lifecycle_state", "") or "-"}
+                        att_fws = [
+                            {
+                                "firewall_id": fw["id"],
+                                "firewall_name": fw["display_name"],
+                                "load_balancer_id": fw["load_balancer_id"],
+                                "load_balancer_name": fw["load_balancer_name"],
+                            }
+                            for fw in waf_firewalls
+                            if (fw.get("policy") or {}).get("id") == pid
+                        ]
+                        waf_policies.append({
+                            "id": pid,
+                            "display_name": wpol.get("display_name") or pid,
+                            "lifecycle_state": wpol.get("lifecycle_state") or getattr(wp_sum, "lifecycle_state", "") or "-",
+                            "attached_firewalls": att_fws,
+                            "policy": wpol,
+                            "compartment_id": comp_id,
+                            "compartment_name": comp_name,
+                            "region": region,
+                            "tenancy_id": t_id,
+                            "tenancy_name": t_name,
+                        })
+                except Exception:
+                    pass
             except Exception:
                 pass
 
@@ -5393,6 +5899,7 @@ def sync_tenancy_security(tenancy: dict) -> Dict[str, Any]:
         "compartments_count": len(compartments),
         "network_firewalls": _dedupe_by_id(network_firewalls),
         "waf_firewalls": _dedupe_by_id(waf_firewalls),
+        "waf_policies": _dedupe_by_id(waf_policies),
         "identity_domains": _dedupe_by_id(identity_domains),
         "network_sources": _dedupe_by_id(network_sources),
         "iam_policies": _dedupe_by_id(iam_policies),

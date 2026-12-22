@@ -20,10 +20,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from secrets_crypto import clear_tenant_dek, create_wrapped_dek, decrypt_secret, get_tenant_dek, rewrap_dek, set_tenant_dek, unwrap_dek, wrap_existing_dek
-from tenant_context import BASE_DIR, TENANTS_ROOT, get_current_account_id, get_tenant_dir, tenant_path
-
-SESSIONS_FILE = os.path.join(BASE_DIR, "sessions.json")
-TENANTS_DB = os.path.join(BASE_DIR, "tenants.db")
+from tenant_context import BASE_DIR, SESSIONS_FILE, TENANTS_DB, TENANTS_ROOT, get_current_account_id, get_tenant_dir, tenant_path
 
 
 def _get_captcha_secret() -> str:
@@ -78,6 +75,7 @@ def _init_tenants_db() -> None:
                 max_snmp INTEGER NOT NULL DEFAULT 100,
                 kek_salt TEXT NOT NULL DEFAULT '',
                 wrapped_dek TEXT NOT NULL DEFAULT '',
+                auto_wrapped_dek TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL
             )
             """
@@ -93,6 +91,8 @@ def _init_tenants_db() -> None:
             conn.execute("ALTER TABLE tenants ADD COLUMN kek_salt TEXT NOT NULL DEFAULT ''")
         if "wrapped_dek" not in t_cols:
             conn.execute("ALTER TABLE tenants ADD COLUMN wrapped_dek TEXT NOT NULL DEFAULT ''")
+        if "auto_wrapped_dek" not in t_cols:
+            conn.execute("ALTER TABLE tenants ADD COLUMN auto_wrapped_dek TEXT NOT NULL DEFAULT ''")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS password_resets (

@@ -14,6 +14,10 @@ _oci_metrics_lock = threading.Lock()
 _oke_metrics_lock = threading.Lock()
 
 _APP_START_TS = time.time()
+_PROJECT_ROOT_OPS = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+if _PROJECT_ROOT_OPS not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT_OPS)
+from ops_admin.router import ops_router, begin_api_request, end_api_request, send_platform_boot_alert
 
 
 class _ResilientStream:
@@ -99,8 +103,8 @@ from notifications_engine import notifications_router
 from oci_db_collector import sync_tenancy_databases
 from oci_services_collector import sync_tenancy_oracle_services
 from oci_excel_report import oci_excel_router
-from secrets_crypto import decrypt_dict_fields, encrypt_dict_fields
-from tenant_context import TenantPath, get_current_account_id, reset_current_account_id, set_current_account_id
+from secrets_crypto import decrypt_dict_fields, encrypt_dict_fields, preserve_locked_fields_from_file
+from tenant_context import TenantPath, get_current_account_id, get_tenant_dir, reset_current_account_id, set_current_account_id
 from user_auth import list_active_account_ids, resolve_session_account
 
 SYNC_INTERVAL_MINUTES = 60
@@ -228,7 +232,8 @@ def load_tenancies() -> List[dict]:
 
 
 def save_tenancies(data: List[dict]) -> None:
-    _atomic_write_json(DATA_FILE, encrypt_dict_fields(data, ("private_key_pem",)))
+    safe = preserve_locked_fields_from_file(DATA_FILE, data, ("private_key_pem",))
+    _atomic_write_json(DATA_FILE, encrypt_dict_fields(safe, ("private_key_pem",)))
 
 
 def load_network_cache() -> Dict[str, Any]:
@@ -1008,11 +1013,14 @@ OCI_SERVICE_INTERVALS_MINUTES = {
     "oracle_services": 10,
     "network": 30,
     "storage": 60,
-    "security": 60,
+    "security": 5,
 }
 
 
 async def _sync_one_tenant_oci(acct_id: str, sem: asyncio.Semaphore) -> None:
+    from secrets_crypto import is_tenant_dek_locked
+    if is_tenant_dek_locked(acct_id):
+        return
     async with sem:
         ctx_tok = set_current_account_id(acct_id)
         try:
@@ -1140,6 +1148,7 @@ async def lifespan(_app: FastAPI):
     await start_snmp_engine()
     start_costing_scheduler()
     await start_aws_sync()
+    threading.Thread(target=send_platform_boot_alert, daemon=True).start()
     try:
         yield
     finally:
@@ -1170,6 +1179,10 @@ async def tenant_isolation_middleware(request: Request, call_next):
     acct_id = resolved[0] if resolved else "default"
     user_obj = resolved[2] if resolved else None
     ctx_tok = set_current_account_id(acct_id)
+    req_path = request.url.path or ""
+    track_ops = not (req_path.startswith("/api/ops-admin") or req_path == "/ops-admin")
+    op_t0 = begin_api_request() if track_ops else 0.0
+    op_status = 500
     try:
         if user_obj and request.method.upper() in ("POST", "PUT", "PATCH", "DELETE"):
             path = (request.url.path or "").lower()
@@ -1177,6 +1190,7 @@ async def tenant_isolation_middleware(request: Request, call_next):
             if not path.startswith("/api/auth/"):
                 if role == "viewer":
                     from fastapi.responses import JSONResponse
+                    op_status = 403
                     return JSONResponse(status_code=403, content={"detail": "Viewer role has read-only access."})
                 if role == "operator":
                     op_allowed = (
@@ -1189,12 +1203,17 @@ async def tenant_isolation_middleware(request: Request, call_next):
                     )
                     if not op_allowed:
                         from fastapi.responses import JSONResponse
+                        op_status = 403
                         return JSONResponse(
                             status_code=403,
                             content={"detail": "Operator role cannot modify credentials, devices, or system configuration. Contact your workspace Admin."},
                         )
-        return await call_next(request)
+        resp = await call_next(request)
+        op_status = getattr(resp, "status_code", 200)
+        return resp
     finally:
+        if track_ops:
+            end_api_request(op_t0, request.method.upper(), req_path, acct_id, op_status)
         reset_current_account_id(ctx_tok)
 
 app.add_middleware(
@@ -1213,6 +1232,7 @@ app.include_router(costing_router)
 app.include_router(aws_router)
 app.include_router(notifications_router)
 app.include_router(oci_excel_router)
+app.include_router(ops_router)
 
 
 class TenancyValidatePayload(BaseModel):
@@ -1307,7 +1327,7 @@ def _list_backups_blocking() -> List[Dict[str, Any]]:
 
 def create_system_backup_blocking(keep_last: int = BACKUP_KEEP_LAST) -> Dict[str, Any]:
     """Create a hot SQLite + configuration snapshot backup and rotate old snapshots."""
-    base_dir = os.path.dirname(os.path.abspath(__file__))
+    base_dir = get_tenant_dir()
     os.makedirs(BACKUP_DIR, exist_ok=True)
     ts_str = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%SZ")
     dest_dir = os.path.join(BACKUP_DIR, f"backup_{ts_str}")
@@ -1385,7 +1405,7 @@ async def periodic_backup_loop() -> None:
 
 @app.get("/api/health")
 def health_check():
-    base_dir = os.path.dirname(os.path.abspath(__file__))
+    base_dir = get_tenant_dir()
     du = shutil.disk_usage(base_dir)
     db_stats: Dict[str, Any] = {}
     for db_name in ("monitoring_events.db", "snmp_metrics.db"):
@@ -1973,7 +1993,7 @@ def _refresh_oke_metrics_history_for_cluster(cluster: dict, force_backfill: bool
     comp_id = cluster.get("compartment_id")
     end_t = datetime.now(timezone.utc)
     # Backfill 30d at 1h + recent 24h at 5m on first store; incremental syncs refresh recent 6h at 5m
-    windows = [(720, "1h"), (24, "5m")] if not existing else [(6, "5m")]
+    windows = [(720, "1h"), (24, "5m"), (6, "1m")] if not existing else [(6, "1m")]
 
     def _q(ns: str, m_name: str, d_key: str, d_val: str, stat: str = "mean") -> List[dict]:
         merged_pts: Dict[str, Optional[float]] = {}
@@ -2078,13 +2098,10 @@ _OCI_METRIC_SPECS = {
         "metrics": [
             ("cpu_percent", "CpuUtilization", "mean"),
             ("memory_percent", "MemoryUtilization", "mean"),
-            ("load_average", "LoadAverage", "mean"),
-            ("net_bytes_in", "NetworksBytesIn", "mean"),
-            ("net_bytes_out", "NetworksBytesOut", "mean"),
-            ("disk_bytes_read", "DiskBytesRead", "mean"),
-            ("disk_bytes_written", "DiskBytesWritten", "mean"),
             ("disk_iops_read", "DiskIopsRead", "mean"),
             ("disk_iops_written", "DiskIopsWritten", "mean"),
+            ("net_bytes_in", "NetworksBytesIn", "mean"),
+            ("net_bytes_out", "NetworksBytesOut", "mean"),
         ],
     },
     "alb": {
@@ -2155,6 +2172,86 @@ _OCI_METRIC_SPECS = {
             ("drop_packets", "PacketsDropped", "sum"),
         ],
     },
+    "postgresql": {
+        "namespace": "oci_postgresql",
+        "dim_key": "resourceId",
+        "metrics": [
+            ("cpu_utilization", "CpuUtilization", "max"),
+            ("db_connections", "Connections", "max"),
+            ("memory_utilization", "MemoryUtilization", "max"),
+            ("used_storage", "UsedStorage", "max"),
+            ("write_latency", "WriteLatency", "max"),
+            ("read_latency", "ReadLatency", "max"),
+            ("active_sessions", "ActiveSessions", "max"),
+            ("idle_sessions", "IdleSessions", "max"),
+            ("long_running_queries", "LongRunningQueriesOverFiveMinutes", "max"),
+        ],
+    },
+    "mysql": {
+        "namespace": "oci_mysql_database",
+        "dim_key": "resourceId",
+        "metrics": [
+            ("cpu_utilization", "CPUUtilization", "max"),
+            ("memory_usage", "MemoryUsed", "max"),
+            ("memory_utilization", "MemoryUtilization", "max"),
+            ("disk_space_utilization", "DbVolumeUtilization", "max"),
+            ("current_connections", "CurrentConnections", "max"),
+            ("active_connections", "ActiveConnections", "max"),
+            ("network_receive_bytes", "NetworkReceiveBytes", "max"),
+            ("network_transmit_bytes", "NetworkTransmitBytes", "max"),
+            ("storage_usage", "StorageUsed", "max"),
+        ],
+    },
+    "autonomous": {
+        "namespace": "oci_autonomous_database",
+        "dim_key": "resourceId",
+        "metrics": [
+            ("cpu_utilization", "CpuUtilization", "max"),
+            ("storage_utilization", "StorageUtilization", "max"),
+            ("sessions", "Sessions", "max"),
+            ("execute_count", "ExecuteCount", "max"),
+            ("database_availability", "DatabaseAvailability", "max"),
+            ("failed_connections", "FailedLogons", "max"),
+        ],
+    },
+    "base_db": {
+        "namespace": "oci_database",
+        "dim_key": "resourceId",
+        "metrics": [
+            ("cpu_utilization", "CpuUtilization", "max"),
+            ("memory_utilization", "MemoryUtilization", "max"),
+            ("load_average", "LoadAverage", "max"),
+        ],
+    },
+    "nosql": {
+        "namespace": "oci_nosql",
+        "dim_key": "resourceId",
+        "metrics": [
+            ("read_units", "ReadUnits", "max"),
+            ("write_units", "WriteUnits", "max"),
+            ("storage_utilization", "StorageUtilization", "max"),
+        ],
+    },
+    "api_gateway": {
+        "namespace": "oci_apigateway",
+        "dim_key": "resourceId",
+        "metrics": [
+            ("http_requests", "HttpRequests", "sum"),
+            ("http_responses", "HttpResponses", "sum"),
+            ("latency", "Latency", "max"),
+        ],
+    },
+    "network_firewall": {
+        "namespace": "oci_network_firewall",
+        "dim_key": "resourceId",
+        "metrics": [
+            ("packets_received", "PacketsReceived", "sum"),
+            ("packets_sent", "PacketsSent", "sum"),
+            ("bytes_received", "BytesReceived", "sum"),
+            ("bytes_sent", "BytesSent", "sum"),
+            ("active_sessions", "ActiveSessions", "max"),
+        ],
+    },
 }
 
 
@@ -2198,6 +2295,12 @@ def _find_oci_resource_for_metrics(domain: str, resource_id: str) -> Optional[di
         return None
     if domain == "fastconnect":
         return next((x for x in (load_connectivity_cache().get("virtual_circuits") or []) if x.get("id") == resource_id), None)
+    if domain in ("postgresql", "mysql", "autonomous", "base_db", "nosql"):
+        return next((x for x in (load_oci_db_cache().get("databases") or []) if x.get("id") == resource_id), None)
+    if domain == "api_gateway":
+        return next((x for x in (load_connectivity_cache().get("api_gateways") or []) if x.get("id") == resource_id), None)
+    if domain == "network_firewall":
+        return next((x for x in (load_security_cache().get("network_firewalls") or []) if x.get("id") == resource_id), None)
     return None
 
 
@@ -2237,7 +2340,7 @@ def _refresh_oci_metrics_history(domain: str, resource_id: str, force_backfill: 
     reg_cfg = build_oci_config(tenancy, region_override=reg)
     mon = oci.monitoring.MonitoringClient(reg_cfg)
     end_t = datetime.now(timezone.utc)
-    windows = [(720, "1h"), (24, "5m")] if not existing else [(6, "5m")]
+    windows = [(720, "1h"), (24, "5m"), (6, "1m")] if not existing else [(6, "1m")]
     ns = spec["namespace"]
     d_key = spec["dim_key"]
     d_val = res_obj.get("dim_val") if res_obj.get("dim_val") is not None else resource_id
@@ -2277,7 +2380,10 @@ def _refresh_oci_metrics_history(domain: str, resource_id: str, force_backfill: 
             futs[pool.submit(_q, m_name, stat, extra_f)] = out_key
         for fut, out_key in futs.items():
             try:
-                new_series[out_key] = fut.result()
+                pts = fut.result()
+                if domain == "mysql" and out_key in ("network_receive_bytes", "network_transmit_bytes"):
+                    pts = [{"ts": p["ts"], "val": round(float(p["val"]) / (1024 * 1024), 2)} for p in pts if p.get("val") is not None]
+                new_series[out_key] = pts
             except Exception:
                 new_series[out_key] = []
 
@@ -2398,6 +2504,7 @@ def empty_security_cache() -> Dict[str, Any]:
         },
         "network_firewalls": [],
         "waf_firewalls": [],
+        "waf_policies": [],
         "identity_domains": [],
         "network_sources": [],
         "iam_policies": [],
@@ -2461,6 +2568,7 @@ def _sync_security_blocking() -> Dict[str, Any]:
             res = sync_tenancy_security(tenancy)
             sec_cache["network_firewalls"].extend(res.get("network_firewalls", []))
             sec_cache["waf_firewalls"].extend(res.get("waf_firewalls", []))
+            sec_cache["waf_policies"].extend(res.get("waf_policies", []))
             sec_cache["identity_domains"].extend(res.get("identity_domains", []))
             sec_cache["network_sources"].extend(res.get("network_sources", []))
             sec_cache["iam_policies"].extend(res.get("iam_policies", []))
@@ -2678,6 +2786,7 @@ def empty_security_cache() -> Dict[str, Any]:
         },
         "network_firewalls": [],
         "waf_firewalls": [],
+        "waf_policies": [],
         "identity_domains": [],
         "network_sources": [],
         "iam_policies": [],
@@ -2741,6 +2850,7 @@ def _sync_security_blocking() -> Dict[str, Any]:
             res = sync_tenancy_security(tenancy)
             sec_cache["network_firewalls"].extend(res.get("network_firewalls", []))
             sec_cache["waf_firewalls"].extend(res.get("waf_firewalls", []))
+            sec_cache["waf_policies"].extend(res.get("waf_policies", []))
             sec_cache["identity_domains"].extend(res.get("identity_domains", []))
             sec_cache["network_sources"].extend(res.get("network_sources", []))
             sec_cache["iam_policies"].extend(res.get("iam_policies", []))

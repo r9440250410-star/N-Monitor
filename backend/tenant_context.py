@@ -6,7 +6,12 @@ import re
 from typing import Optional
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-TENANTS_ROOT = os.path.join(BASE_DIR, "tenants")
+DB_ROOT = os.path.abspath(os.path.join(BASE_DIR, "..", "DB"))
+os.makedirs(DB_ROOT, exist_ok=True)
+TENANTS_ROOT = DB_ROOT
+TENANTS_DB = os.path.join(DB_ROOT, "tenants.db")
+SESSIONS_FILE = os.path.join(DB_ROOT, "sessions.json")
+MASTER_KEY_FILE = os.path.join(DB_ROOT, ".master.key")
 
 _current_account_id: ContextVar[str] = ContextVar("current_account_id", default="default")
 
@@ -30,8 +35,6 @@ def reset_current_account_id(token) -> None:
 
 def get_tenant_dir(account_id: Optional[str] = None) -> str:
     acct = normalize_account_id(account_id) if account_id is not None else get_current_account_id()
-    if acct == "default":
-        return BASE_DIR
     d = os.path.join(TENANTS_ROOT, acct)
     os.makedirs(d, exist_ok=True)
     return d
@@ -44,8 +47,6 @@ def tenant_path(
     default_dir: Optional[str] = None,
 ) -> str:
     acct = normalize_account_id(account_id) if account_id is not None else get_current_account_id()
-    if acct == "default" and default_dir:
-        return os.path.join(default_dir, filename)
     base = get_tenant_dir(acct)
     if subdir:
         base = os.path.join(base, subdir)

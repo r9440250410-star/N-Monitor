@@ -1,4 +1,5 @@
 # Secrets, credentials, and environment config
+DB/
 backend/tenancies.json
 backend/aws_accounts.json
 backend/users.json
@@ -44,3 +45,4 @@ __pycache__/
 *.pyc
 *.pyo
 .DS_Store
+ops_admin/*.db

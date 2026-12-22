@@ -326,9 +326,7 @@
 
       const waf = lb.waf || {};
       const wafEnabled = !!waf.enabled;
-      const wafLabel = wafEnabled
-        ? `Protected (${waf.firewall_name || "WAF"}${waf.policy_name ? ` · Policy: ${waf.policy_name}` : ""}${(waf.protections_configured || []).length ? ` · ${waf.protections_configured.join(", ")}` : ""})`
-        : "Not Attached";
+      const wafLabel = wafEnabled ? (waf.firewall_name || "WAF") : "Not Attached";
       const curLbTab = (window.lbInnerTab || {})[key] || "details";
       const routingCount = (lb.routing_policies || []).length + (lb.path_route_sets || []).length + (lb.rule_sets || []).length;
       const certsCount = (lb.certificates || []).length;
@@ -496,7 +494,7 @@
               ${primaryIp !== "-" ? `<span class="color-pill pill-neutral">VIP: ${escapeHtml(primaryIp)}</span>` : ""}
               <span class="color-pill pill-vcn">VCN: ${escapeHtml(vcnText)}</span>
               <span class="color-pill pill-subnet">Subnet: ${escapeHtml(subText)}</span>
-              <span class="status-pill ${wafEnabled ? "status-enabled" : "status-disabled"}">WAF: ${wafEnabled ? "Protected" : "Off"}</span>
+              ${wafEnabled ? `<span class="status-pill status-enabled">${escapeHtml(waf.firewall_name || "WAF")}</span>` : ""}
               <span class="color-pill pill-comp">${escapeHtml(lb.compartment_name)}</span>
               ${lbHealthPillHtml(lb.health_status)}
               ${statePillHtml(lb.lifecycle_state)}

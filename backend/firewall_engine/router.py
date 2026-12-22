@@ -2214,6 +2214,9 @@ async def checklist_scheduler_loop():
         await asyncio.sleep(30.0)
 
 async def _poll_one_tenant_fw(acct_id: str, sem: asyncio.Semaphore):
+    from secrets_crypto import is_tenant_dek_locked
+    if is_tenant_dek_locked(acct_id):
+        return
     async with sem:
         ctx_tok = set_current_account_id(acct_id)
         try:

@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>N-Monitor · Platform Ops Admin</title>
+  <style>
+    * { box-sizing: border-box; font-family: Calibri, Arial, sans-serif; font-weight: 400; }
+    body { margin: 0; background: #f8fafc; color: #0f172a; font-size: 15px; }
+    .topbar {
+      background: #ffffff; border-bottom: 1px solid #e2e8f0; padding: 14px 24px;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      position: sticky; top: 0; z-index: 20;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-size: 18px; color: #0f172a; }
+    .pill { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; font-size: 13px; border: 1px solid #cbd5e1; background: #f1f5f9; color: #334155; }
+    .pill-ok { background: #dcfce7; border-color: #86efac; color: #166534; }
+    .pill-warn { background: #fef3c7; border-color: #fcd34d; color: #92400e; }
+    .pill-err { background: #fee2e2; border-color: #fca5a5; color: #991b1b; }
+    .pill-info { background: #e0f2fe; border-color: #7dd3fc; color: #0369a1; }
+    .btn {
+      padding: 7px 14px; border-radius: 8px; border: 1px solid #cbd5e1; background: #ffffff;
+      color: #0f172a; cursor: pointer; font-size: 14px; text-decoration: none;
+    }
+    .btn-primary { background: #2563eb; border-color: #2563eb; color: #ffffff; }
+    .wrap { max-width: 1360px; margin: 0 auto; padding: 20px 24px; display: flex; flex-direction: column; gap: 18px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+    .card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; }
+    .kpi-label { font-size: 13.5px; color: #64748b; margin-bottom: 6px; }
+    .kpi-val { font-size: 24px; color: #0f172a; }
+    .kpi-sub { font-size: 13px; color: #64748b; margin-top: 4px; }
+    .sec-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; font-size: 16.5px; color: #0f172a; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid #f1f5f9; }
+    th { background: #f8fafc; color: #475569; font-size: 13.5px; }
+    .login-box { max-width: 420px; margin: 60px auto; background: #fff; border: 1px solid #cbd5e1; border-radius: 12px; padding: 24px; }
+    .input { width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 8px; margin: 6px 0 12px 0; font-size: 14.5px; }
+    .bar-track { width: 100%; height: 8px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-top: 8px; }
+    .bar-fill { height: 100%; border-radius: 999px; transition: width 0.3s ease; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">
+      <span>N-Monitor Platform Ops Admin</span>
+      <span class="pill pill-info" id="hostBadge">Loading...</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <span id="lastUpdated" style="font-size:13.5px;color:#64748b;"></span>
+      <button type="button" class="btn btn-primary" onclick="loadOverview()">Refresh</button>
+      <a href="/" class="btn">Back to N-Monitor</a>
+    </div>
+  </div>
+
+  <div id="appRoot" class="wrap">
+    <div class="card">Loading platform telemetry...</div>
+  </div>
+
+  <script>
+    function getToken() {
+      return sessionStorage.getItem("nmon_auth_token")
+        || localStorage.getItem("nmon_auth_token")
+        || sessionStorage.getItem("nmonitor_auth_token")
+        || localStorage.getItem("nmonitor_auth_token")
+        || "";
+    }
+    function setToken(tok) {
+      sessionStorage.setItem("nmon_auth_token", tok);
+    }
+    function esc(s) {
+      return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+    }
+    function fmtUptime(sec) {
+      if (sec === null || sec === undefined) return "-";
+      const d = Math.floor(sec / 86400);
+      const h = Math.floor((sec % 86400) / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      return `${d}d ${h}h ${m}m`;
+    }
+
+    let opsCaptchaToken = "";
+    async function loadOpsCaptcha() {
+      try {
+        const res = await fetch("/api/auth/captcha");
+        const data = await res.json();
+        opsCaptchaToken = data.captcha_token || "";
+        const box = document.getElementById("opsCaptchaBox");
+        if (box && data.svg) box.innerHTML = data.svg;
+      } catch (_) {}
+    }
+
+    function renderLogin(msg = "") {
+      document.getElementById("appRoot").innerHTML = `
+        <div class="login-box">
+          <div style="font-size:18px;margin-bottom:6px;">Platform Ops Admin Sign In</div>
+          <div style="font-size:13.5px;color:#64748b;margin-bottom:14px;">Restricted to default developer Admin account (or sign in at <a href="/">Main App</a> first).</div>
+          ${msg ? `<div class="pill pill-err" style="margin-bottom:12px;display:block;border-radius:8px;padding:8px 10px;">${esc(msg)}</div>` : ""}
+          <label>Username</label>
+          <input id="opsUser" class="input" value="admin" />
+          <label>Password</label>
+          <input id="opsPass" class="input" type="password" placeholder="Enter Admin password" />
+          <label>CAPTCHA</label>
+          <div style="display:flex;align-items:center;gap:8px;margin:6px 0 8px 0;">
+            <div id="opsCaptchaBox" style="height:38px;display:inline-flex;align-items:center;"></div>
+            <button type="button" class="btn" onclick="loadOpsCaptcha()">Reload</button>
+          </div>
+          <input id="opsCaptcha" class="input" placeholder="Enter CAPTCHA code" onkeydown="if(event.key==='Enter')doOpsLogin()" />
+          <button type="button" class="btn btn-primary" style="width:100%;" onclick="doOpsLogin()">Sign In</button>
+        </div>
+      `;
+      loadOpsCaptcha();
+    }
+
+    async function doOpsLogin() {
+      const username = document.getElementById("opsUser").value.trim();
+      const password = document.getElementById("opsPass").value;
+      const captcha_answer = (document.getElementById("opsCaptcha")?.value || "").trim();
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ account_id: "default", username, password, captcha_token: opsCaptchaToken, captcha_answer })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.token) {
+          renderLogin(data.detail || "Login failed.");
+          return;
+        }
+        setToken(data.token);
+        loadOverview();
+      } catch (e) {
+        renderLogin("Network error during sign in.");
+      }
+    }
+
+    async function loadOverview() {
+      const tok = getToken();
+      if (!tok) { renderLogin(); return; }
+      try {
+        const res = await fetch("/api/ops-admin/overview", {
+          headers: { "x-auth-token": tok }
+        });
+        if (res.status === 401 || res.status === 403) {
+          const err = await res.json().catch(() => ({}));
+          renderLogin(err.detail || "Access denied. Sign in as default Admin.");
+          return;
+        }
+        const d = await res.json();
+        renderDashboard(d);
+      } catch (e) {
+        document.getElementById("appRoot").innerHTML = `<div class="card">Failed to load platform metrics.</div>`;
+      }
+    }
+
+    function renderDashboard(d) {
+      const vm = d.vm || {};
+      const pl = d.platform || {};
+      const api = d.api || {};
+      document.getElementById("hostBadge").textContent = `${vm.hostname || "host"} · ${vm.cpu_cores || 1} vCPU`;
+      document.getElementById("lastUpdated").textContent = `Updated: ${d.generated_at || ""}`;
+
+      const cpuCls = (vm.cpu_percent || 0) >= 85 ? "pill-err" : ((vm.cpu_percent || 0) >= 65 ? "pill-warn" : "pill-ok");
+      const memCls = (vm.mem_percent || 0) >= 85 ? "pill-err" : ((vm.mem_percent || 0) >= 70 ? "pill-warn" : "pill-ok");
+      const dskCls = (vm.disk_percent || 0) >= 85 ? "pill-err" : ((vm.disk_percent || 0) >= 75 ? "pill-warn" : "pill-ok");
+
+      const svcsHtml = (vm.services || []).map(s => {
+        const cls = s.status === "active" ? "pill-ok" : "pill-err";
+        return `
+          <tr>
+            <td>${esc(s.name)}</td>
+            <td><span class="pill ${cls}">${esc(s.status)}</span></td>
+            <td>${esc(s.pid)}</td>
+            <td>${s.memory_mb !== null && s.memory_mb !== undefined ? `${esc(s.memory_mb)} MB` : "-"}</td>
+          </tr>`;
+      }).join("");
+
+      const tenantsHtml = (pl.tenants || []).map(t => {
+        const stCls = t.status === "active" ? "pill-ok" : "pill-warn";
+        const errs = (t.sync_errors || []).length
+          ? `<span class="pill pill-err">${esc(t.sync_errors.join(" | "))}</span>`
+          : `<span class="pill pill-ok">Healthy</span>`;
+        return `
+          <tr>
+            <td>${esc(t.account_id)}</td>
+            <td>${esc(t.company_name)}</td>
+            <td><span class="pill ${stCls}">${esc(t.status)}</span></td>
+            <td>${esc(t.users_count)}</td>
+            <td>${esc(t.active_sessions)}</td>
+            <td>${esc(t.oci_resources)}</td>
+            <td>${esc(t.aws_resources)}</td>
+            <td>${esc(t.snmp_targets)}</td>
+            <td>${esc(t.firewalls)}</td>
+            <td><strong>${esc(t.total_resources)}</strong></td>
+            <td>${esc(t.disk_mb)} MB</td>
+            <td>${esc(t.last_sync_at)}</td>
+            <td>${errs}</td>
+          </tr>`;
+      }).join("");
+
+      const issuesHtml = (api.recent_issues || []).length
+        ? api.recent_issues.map(i => `
+            <tr>
+              <td>${esc(i.time_iso)}</td>
+              <td>${esc(i.method)}</td>
+              <td><code>${esc(i.path)}</code></td>
+              <td>${esc(i.account_id)}</td>
+              <td><span class="pill ${i.status_code >= 500 ? "pill-err" : "pill-warn"}">${esc(i.status_code)}</span></td>
+              <td>${esc(i.latency_ms)} ms</td>
+              <td><span class="pill ${i.kind === "4XX_ERROR" ? "pill-warn" : "pill-err"}">${esc(i.kind)}</span></td>
+            </tr>`).join("")
+        : `<tr><td colspan="7" style="color:#64748b;">No failed or slow (&gt;5s) API calls recorded since boot.</td></tr>`;
+
+      const cpuPct = vm.cpu_percent ?? 0;
+      const memPct = vm.mem_percent ?? 0;
+      const dskPct = vm.disk_percent ?? 0;
+      const barCol = (p, w, c) => p >= c ? "#dc2626" : (p >= w ? "#d97706" : "#16a34a");
+      const syncsHtml = (api.recent_syncs || []).length
+        ? api.recent_syncs.map(s => `
+            <tr>
+              <td>${esc(s.time_iso)}</td>
+              <td><span class="pill pill-info">${esc(s.trigger)}</span></td>
+              <td><code>${esc(s.path)}</code></td>
+              <td>${esc(s.account_id)}</td>
+              <td>${esc(s.latency_ms)} ms</td>
+              <td><span class="pill ${s.result === "OK" ? "pill-ok" : (s.result === "Slow" ? "pill-warn" : "pill-err")}">${esc(s.result)} (${esc(s.status_code)})</span></td>
+            </tr>`).join("")
+        : `<tr><td colspan="6" style="color:#64748b;">No manual sync triggers recorded since boot.</td></tr>`;
+
+      document.getElementById("appRoot").innerHTML = `
+        <div class="kpi-grid">
+          <div class="card">
+            <div class="kpi-label">Hosted Tenants</div>
+            <div class="kpi-val">${esc(pl.total_tenants ?? 0)}</div>
+            <div class="kpi-sub">Active Sessions: ${esc(pl.active_sessions ?? 0)}</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">Total Monitored Resources</div>
+            <div class="kpi-val">${esc(pl.total_resources ?? 0)}</div>
+            <div class="kpi-sub">DB Storage: ${esc(pl.total_db_mb ?? 0)} MB</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">VM CPU / Load Avg</div>
+            <div class="kpi-val"><span class="pill ${cpuCls}" style="font-size:18px;">${vm.cpu_percent !== null ? `${vm.cpu_percent}%` : "Sampling..."}</span></div>
+            <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, cpuPct)}%;background:${barCol(cpuPct,65,85)};"></div></div>
+            <div class="kpi-sub">Load: ${esc(vm.load_1m)} / ${esc(vm.load_5m)} / ${esc(vm.load_15m)}</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">VM Memory</div>
+            <div class="kpi-val"><span class="pill ${memCls}" style="font-size:18px;">${vm.mem_percent ?? "-"}%</span></div>
+            <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, memPct)}%;background:${barCol(memPct,70,85)};"></div></div>
+            <div class="kpi-sub">${esc(vm.mem_used_gb)} / ${esc(vm.mem_total_gb)} GB</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">VM Disk</div>
+            <div class="kpi-val"><span class="pill ${dskCls}" style="font-size:18px;">${vm.disk_percent ?? "-"}%</span></div>
+            <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, dskPct)}%;background:${barCol(dskPct,75,85)};"></div></div>
+            <div class="kpi-sub">${esc(vm.disk_used_gb)} / ${esc(vm.disk_total_gb)} GB</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">API Health &amp; Latency</div>
+            <div class="kpi-val">${esc(api.p95_ms ?? 0)} ms <span style="font-size:13px;color:#64748b;">(p95)</span></div>
+            <div class="kpi-sub">In-flight: ${esc(api.in_flight)} · Manual Syncs: ${esc(api.manual_sync_requests ?? 0)} · Slow: ${esc(api.slow_requests)}</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="sec-head">
+            <span>VM Systemd Services &amp; Uptime</span>
+            <span class="pill pill-info">Host Uptime: ${fmtUptime(vm.host_uptime_seconds)} · App Uptime: ${fmtUptime(vm.app_uptime_seconds)}</span>
+          </div>
+          <table>
+            <thead><tr><th>Service</th><th>State</th><th>Main PID</th><th>Memory</th></tr></thead>
+            <tbody>${svcsHtml}</tbody>
+          </table>
+        </div>
+
+        <div class="card" style="overflow-x:auto;">
+          <div class="sec-head">
+            <span>Hosted Tenants &amp; Resource Load</span>
+            <span class="pill pill-neutral">${esc((pl.tenants || []).length)} Tenant(s)</span>
+          </div>
+          <table>
+            <thead><tr><th>Account ID</th><th>Company</th><th>Status</th><th>Users</th><th>Sessions</th><th>OCI</th><th>AWS</th><th>SNMP</th><th>Firewalls</th><th>Total</th><th>Disk</th><th>Last Sync</th><th>Sync Health</th></tr></thead>
+            <tbody>${tenantsHtml}</tbody>
+          </table>
+        </div>
+
+        <div class="card" style="overflow-x:auto;">
+          <div class="sec-head">
+            <span>Manual Sync Triggers &amp; Latency</span>
+            <span class="pill pill-neutral">${esc((api.recent_syncs || []).length)} Recent</span>
+          </div>
+          <table>
+            <thead><tr><th>Time</th><th>Trigger</th><th>Endpoint</th><th>Tenant</th><th>Latency</th><th>Status</th></tr></thead>
+            <tbody>${syncsHtml}</tbody>
+          </table>
+        </div>
+
+        <div class="card" style="overflow-x:auto;">
+          <div class="sec-head">
+            <span>Recent Failed / Slow API Calls (&gt;3s API, &gt;60s Sync)</span>
+            <span class="pill pill-neutral">Total Requests: ${esc(api.total_requests)} · 2xx: ${esc(api.status_2xx)} · 4xx: ${esc(api.status_4xx)} · 5xx: ${esc(api.status_5xx)}</span>
+          </div>
+          <table>
+            <thead><tr><th>Time</th><th>Method</th><th>Path</th><th>Tenant</th><th>Status</th><th>Latency</th><th>Type</th></tr></thead>
+            <tbody>${issuesHtml}</tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    loadOverview();
+    setInterval(loadOverview, 15000);
+  </script>
+</body>
+</html>

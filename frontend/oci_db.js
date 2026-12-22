@@ -11,7 +11,8 @@ let ociDbData = {
   databases: [],
   backups: []
 };
-let ociDbTopTab = "databases"; // "databases" | "autonomous" | "base" | "mysql" | "postgresql" | "backups"
+let ociDbCategoryGroup = "all"; // "all" | "oracle_ai" | "databases_grp" | "nosql" | "backups"
+let ociDbTopTab = "databases"; // active sub-tab or top-tab id
 let ociDbTenancyFilter = "ALL";
 let ociDbRegionFilter = "ALL";
 let ociDbCompartmentFilter = "ALL";
@@ -38,16 +39,43 @@ if (typeof document !== "undefined" && !document.getElementById("ociDbAnimStyle"
   document.head.appendChild(st);
 }
 
-const OCI_DB_TOP_TABS = [
-  { id: "databases", label: "All Databases" },
-  { id: "autonomous", label: "Autonomous DB" },
-  { id: "base", label: "Base DB Service" },
-  { id: "mysql", label: "MySQL HeatWave" },
-  { id: "postgresql", label: "PostgreSQL" },
-  { id: "exadata", label: "Exadata (ExaCS / ExaCC)" },
-  { id: "nosql", label: "NoSQL Database" },
+const OCI_DB_PRIMARY_GROUPS = [
+  { id: "all", label: "All Databases" },
+  { id: "oracle_ai", label: "Oracle AI Database" },
+  { id: "databases_grp", label: "Database's" },
   { id: "backups", label: "Backups & Snapshots" }
 ];
+
+const OCI_DB_SUB_TABS = {
+  oracle_ai: [
+    { id: "autonomous", label: "Autonomous AI Database" },
+    { id: "base", label: "Oracle Base Database Service" },
+    { id: "exadata", label: "Oracle Exadata Database Service on Dedicated Infrastructure" },
+    { id: "multicloud", label: "Database Multicloud Integrations" }
+  ],
+  databases_grp: [
+    { id: "mysql", label: "MySQL Heatwave" },
+    { id: "postgresql", label: "PostgreSQL" },
+    { id: "mysql_aws", label: "MySQL Heatwave AWS" },
+    { id: "nosql", label: "Oracle NoSQL Database" }
+  ]
+};
+
+window.setOciDbCategoryGroup = function(grpId) {
+  ociDbCategoryGroup = grpId || "all";
+  if (grpId === "all") {
+    ociDbTopTab = "databases";
+  } else if (grpId === "oracle_ai") {
+    const valid = OCI_DB_SUB_TABS.oracle_ai.map(t => t.id);
+    if (!valid.includes(ociDbTopTab)) ociDbTopTab = "autonomous";
+  } else if (grpId === "databases_grp") {
+    const valid = OCI_DB_SUB_TABS.databases_grp.map(t => t.id);
+    if (!valid.includes(ociDbTopTab)) ociDbTopTab = "mysql";
+  } else {
+    ociDbTopTab = grpId;
+  }
+  if (typeof renderPage === "function") renderPage(false);
+};
 
 const OCI_DB_INSPECTOR_TABS = [
   { id: "details", label: "Details" },
@@ -57,9 +85,40 @@ const OCI_DB_INSPECTOR_TABS = [
   { id: "replicas", label: "Read replicas" },
   { id: "backups", label: "Backups" },
   { id: "channels", label: "Channels" },
-  { id: "security", label: "Security" },
   { id: "monitoring", label: "Monitoring" },
   { id: "work_requests", label: "Work requests" },
+  { id: "tags", label: "Tags" }
+];
+
+const OCI_BASE_INSPECTOR_TABS = [
+  { id: "details", label: "DB system information" },
+  { id: "base_dbs", label: "Databases" },
+  { id: "base_nodes", label: "Nodes" },
+  { id: "base_console", label: "Console connections" },
+  { id: "base_updates_os", label: "Updates (OS)" },
+  { id: "base_updates_gi", label: "Updates (GI)" },
+  { id: "monitoring", label: "Monitoring" },
+  { id: "work_requests", label: "Work requests" },
+  { id: "tags", label: "Tags" }
+];
+
+const OCI_PG_INSPECTOR_TABS = [
+  { id: "details", label: "Details" },
+  { id: "pg_management", label: "Management policy & autoscaling" },
+  { id: "pg_nodes", label: "Database system nodes" },
+  { id: "backups", label: "Backups" },
+  { id: "monitoring", label: "Monitoring" },
+  { id: "tags", label: "Tags" }
+];
+
+const OCI_ADB_INSPECTOR_TABS = [
+  { id: "details", label: "Autonomous AI Database information" },
+  { id: "adb_tools", label: "Tool configuration" },
+  { id: "backups", label: "Backups" },
+  { id: "adb_keys", label: "Key history" },
+  { id: "adb_dr", label: "Disaster recovery" },
+  { id: "adb_clones", label: "Refreshable clones" },
+  { id: "monitoring", label: "Monitoring" },
   { id: "tags", label: "Tags" }
 ];
 
@@ -157,6 +216,657 @@ function _ociDbStatePill(state) {
 function _renderOciDbTabContent(d, tabId) {
   const dbBkps = (ociDbData.backups || []).filter(b => b.db_id === d.id);
   const kv = (lbl, val) => `<div class="line-kv-row"><span class="line-kv-label">${escapeHtml(lbl)}</span><span class="line-kv-val">${val}</span></div>`;
+  const fmtDt = (dt) => escapeHtml(typeof formatUtc === "function" ? formatUtc(dt) : (dt || "-"));
+
+  if (d.service_family === "OCI PostgreSQL") {
+    const pg = d.pg_details || {};
+    const mp = pg.management_policy || {};
+    const nodes = d.child_nodes || [];
+    const pm = d.pg_metrics || {};
+
+    if (tabId === "details") {
+      const ocidShort = d.id ? `...${String(d.id).slice(-12)}` : "-";
+      const cfgShort = pg.config_id && pg.config_id !== "-" ? `...${String(pg.config_id).slice(-16)}` : "-";
+      return `
+        <div class="inst-detail-grid">
+          <div class="line-section inst-card-place">
+            <div class="line-section-head">
+              <span style="color:var(--comp-accent);">General Information</span>
+              <span class="color-pill pill-comp">${escapeHtml(d.region || "-")}</span>
+            </div>
+            <div class="line-kv-list">
+              ${kv("OCID", `<code title="${escapeAttr(d.id || "")}">${escapeHtml(ocidShort)}</code>`)}
+              ${kv("Compartment", `<span class="color-pill pill-comp">${escapeHtml(d.compartment_name || "-")}</span>`)}
+              ${kv("Created", fmtDt(d.time_created))}
+              ${kv("PostgreSQL version", escapeHtml(d.engine_version || "-"))}
+              ${kv("Performance tier", escapeHtml(pg.performance_tier || "-"))}
+              ${kv("Database system type", escapeHtml(pg.system_type || "-"))}
+              ${kv("Availability Domain", escapeHtml(d.availability_domain || "-"))}
+              ${kv("Database system role", escapeHtml(pg.role || "-"))}
+              ${kv("Encryption key", escapeHtml(pg.encryption_key || "Oracle-managed keys"))}
+              ${kv("Last updated", fmtDt(pg.time_updated))}
+            </div>
+          </div>
+          <div class="line-stack" style="gap:10px;">
+            <div class="line-section inst-card-compute">
+              <div class="line-section-head">
+                <span style="color:var(--rt-accent);">Hardware Configuration</span>
+                <span class="color-pill pill-rt">${escapeHtml(d.shape_name || "-")}</span>
+              </div>
+              <div class="line-kv-list">
+                ${kv("Shape", escapeHtml(d.shape_name || "-"))}
+                ${kv("OCPU count", escapeHtml(String(d.compute_count ?? "-")))}
+                ${kv("Memory (GB)", escapeHtml(String(d.memory_gb ?? "-")))}
+                ${kv("Configuration", `<code title="${escapeAttr(pg.config_id || "")}">${escapeHtml(cfgShort)}</code>`)}
+              </div>
+            </div>
+            <div class="line-section inst-card-net">
+              <div class="line-section-head">
+                <span style="color:var(--vcn-accent);">Network Configuration</span>
+              </div>
+              <div class="line-kv-list">
+                ${kv("Subnet", `<span class="color-pill pill-subnet">${escapeHtml(d.subnet_name || "-")}</span>`)}
+                ${kv("Virtual Cloud Network", `<span class="color-pill pill-vcn">${escapeHtml(d.vcn_name || "-")}</span>`)}
+                ${kv("Reader endpoint", pg.reader_endpoint_enabled ? "Enabled" : "Disabled")}
+                ${kv("NSGs", (d.nsg_names || []).length ? d.nsg_names.map(n => `<span class="color-pill pill-nsg">${escapeHtml(n)}</span>`).join(" ") : "-")}
+              </div>
+            </div>
+            <div class="line-section inst-card-net">
+              <div class="line-section-head">
+                <span style="color:var(--vcn-accent);">Connection Details</span>
+                <span class="color-pill pill-vcn">Port ${escapeHtml(String(d.port || 5432))}</span>
+              </div>
+              <div class="line-kv-list">
+                ${kv("Primary endpoint", `<span class="color-pill pill-neutral">${escapeHtml(d.endpoint || "-")}</span>`)}
+                ${kv("Primary endpoint FQDN", pg.primary_fqdn && pg.primary_fqdn !== "-" ? `<code style="word-break:break-all;">${escapeHtml(pg.primary_fqdn)}</code>` : "-")}
+                ${kv("Reader endpoint FQDN", pg.reader_fqdn && pg.reader_fqdn !== "-" ? `<code style="word-break:break-all;">${escapeHtml(pg.reader_fqdn)}</code>` : "-")}
+              </div>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    if (tabId === "pg_management") {
+      const asPols = mp.autoscaling_policies || [];
+      return `
+        <div class="line-stack" style="gap:10px;">
+          <div class="inst-detail-grid">
+            <div class="line-stack" style="gap:10px;">
+              <div class="line-section inst-card-place">
+                <div class="line-section-head"><span style="color:var(--comp-accent);">Automatic Backups</span></div>
+                <div class="line-kv-list">
+                  ${kv("Automatic backups", escapeHtml(mp.automatic_backups || "Disabled"))}
+                  ${kv("Backup frequency", escapeHtml(mp.backup_frequency || "None"))}
+                  ${kv("Backup retention period (days)", escapeHtml(String(mp.backup_retention_days ?? 0)))}
+                </div>
+              </div>
+              <div class="line-section inst-card-place">
+                <div class="line-section-head"><span style="color:var(--comp-accent);">Backup Copy</span></div>
+                <div class="line-kv-list">
+                  ${kv("Backup copy", escapeHtml(mp.backup_copy || "Disabled"))}
+                  ${kv("Encryption key", escapeHtml(mp.backup_copy_kms || "-"))}
+                </div>
+              </div>
+            </div>
+            <div class="line-stack" style="gap:10px;">
+              <div class="line-section inst-card-compute">
+                <div class="line-section-head"><span style="color:var(--rt-accent);">Point-in-time Recovery &amp; RPO</span></div>
+                <div class="line-kv-list">
+                  ${kv("Point-in-time recovery", escapeHtml(mp.pitr || "Disabled"))}
+                  ${kv("Is RPO enforced", escapeHtml(mp.rpo_enforced || "Disabled"))}
+                  ${kv("RPO in seconds", escapeHtml(String(mp.rpo_seconds ?? 300)))}
+                </div>
+              </div>
+              <div class="line-section inst-card-compute">
+                <div class="line-section-head"><span style="color:var(--rt-accent);">Maintenance</span></div>
+                <div class="line-kv-list">
+                  ${kv("Day of the week", escapeHtml(mp.maintenance_day || "-"))}
+                  ${kv("Maintenance window", escapeHtml(mp.maintenance_window || "-"))}
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="line-section inst-card-net">
+            <div class="line-section-head"><span style="color:var(--vcn-accent);">Autoscaling Policies</span><span class="color-pill pill-vcn">${asPols.length} Policy</span></div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Name</th><th>Status</th><th>Policy Type</th></tr></thead>
+                <tbody>
+                  ${asPols.length ? asPols.map(a => `<tr><td>${escapeHtml(a.name)}</td><td>${_ociDbStatePill(a.status)}</td><td>${escapeHtml(a.policy_type)}</td></tr>`).join("") : `<tr><td colspan="3" style="color:var(--text-muted);">No policies configured.</td></tr>`}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    if (tabId === "pg_nodes") {
+      return `
+        <div class="line-section inst-card-net">
+          <div class="line-section-head"><span style="color:var(--vcn-accent);">Database System Nodes</span><span class="color-pill pill-vcn">${nodes.length} Node(s)</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Name</th><th>Node ID</th><th>Status</th><th>Type</th><th>Availability Domain</th><th>Created</th><th>Private IP Address</th><th>FQDN</th></tr></thead>
+              <tbody>
+                ${nodes.length ? nodes.map(nd => `
+                  <tr>
+                    <td>${escapeHtml(nd.hostname || "-")}</td>
+                    <td><code>${escapeHtml(nd.id || "-")}</code></td>
+                    <td>${_ociDbStatePill(nd.lifecycle_state)}</td>
+                    <td>${escapeHtml(nd.type || "Primary")}</td>
+                    <td>${escapeHtml(nd.availability_domain || "-")}</td>
+                    <td>${fmtDt(nd.time_created)}</td>
+                    <td><span class="color-pill pill-neutral">${escapeHtml(nd.private_ip || "-")}</span></td>
+                    <td><code style="word-break:break-all;">${escapeHtml(nd.fqdn || "-")}</code></td>
+                  </tr>
+                `).join("") : `<tr><td colspan="8" style="color:var(--text-muted);">No database system nodes found.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+    }
+
+    if (tabId === "backups") {
+      return `
+        <div class="line-section inst-card-net">
+          <div class="line-section-head"><span style="color:var(--vcn-accent);">Backups</span><span class="color-pill pill-vcn">${dbBkps.length} Backup(s)</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Name</th><th>State</th><th>Creation Type</th><th>Size</th><th>Created</th></tr></thead>
+              <tbody>
+                ${dbBkps.length ? dbBkps.map(b => `
+                  <tr>
+                    <td>${escapeHtml(b.display_name)}</td>
+                    <td>${_ociDbStatePill(b.lifecycle_state)}</td>
+                    <td><span class="color-pill ${b.is_automatic ? "pill-subnet" : "pill-vcn"}">${escapeHtml(b.backup_type || "-")}</span></td>
+                    <td>${b.size_gb ? `${escapeHtml(String(b.size_gb))} GB` : "-"}</td>
+                    <td>${fmtDt(b.time_started)}</td>
+                  </tr>
+                `).join("") : `<tr><td colspan="5" style="color:var(--text-muted);">No items to display.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+    }
+
+    if (tabId === "monitoring") {
+      if (typeof renderOciMetricsTabHtml === "function") {
+        return renderOciMetricsTabHtml("postgresql", d.id, "oci_postgresql");
+      }
+      return `<div class="empty-state" style="padding:18px;">Monitoring chart engine not loaded.</div>`;
+    }
+  }
+
+  if (d.service_family === "MySQL HeatWave") {
+    const md = d.mysql_details || {};
+    const mm = md.maintenance || {};
+    const bp = md.backup_plan || {};
+    const ocidShort = d.id ? `...${String(d.id).slice(-16)}` : "-";
+
+    if (tabId === "details") {
+      return `
+        <div class="line-stack" style="gap:10px;">
+          <div class="inst-detail-grid">
+            <div class="line-stack" style="gap:10px;">
+              <div class="line-section inst-card-place">
+                <div class="line-section-head">
+                  <span style="color:var(--comp-accent);">DB System Information</span>
+                  <span class="color-pill pill-comp">${escapeHtml(d.region || "-")}</span>
+                </div>
+                <div class="line-kv-list">
+                  ${kv("Name", escapeHtml(d.display_name || "-"))}
+                  ${kv("OCID", `<code title="${escapeAttr(d.id || "")}">${escapeHtml(ocidShort)}</code>`)}
+                  ${kv("Description", escapeHtml(d.description || "-"))}
+                  ${kv("Compartment", `<span class="color-pill pill-comp">${escapeHtml(d.compartment_name || "-")}</span>`)}
+                  ${kv("Created", fmtDt(d.time_created))}
+                  ${kv("Last updated", fmtDt(md.time_updated))}
+                  ${kv("Database version", escapeHtml(d.engine_version || "-"))}
+                  ${kv("Access mode", escapeHtml(md.access_mode || "All users"))}
+                  ${kv("Database mode", escapeHtml(md.database_mode || "Read/write"))}
+                  ${kv("Crash recovery", escapeHtml(d.crash_recovery || "-"))}
+                </div>
+              </div>
+              <div class="line-section inst-card-compute">
+                <div class="line-section-head">
+                  <span style="color:var(--rt-accent);">Resource Allocation &amp; Encrypt</span>
+                  <span class="color-pill pill-rt">${escapeHtml(d.shape_name || "-")}</span>
+                </div>
+                <div class="line-kv-list">
+                  ${kv("Shape", escapeHtml(d.shape_name || "-"))}
+                  ${kv("Storage size", escapeHtml(d.storage_gb ? `${d.storage_gb} GiB` : "-"))}
+                  ${kv("Automatic storage expansion", d.storage_auto_scaling ? "Enabled" : "Disabled")}
+                  ${kv("Configuration", `<code title="${escapeAttr(md.configuration_id || "")}">${escapeHtml(md.configuration_id && md.configuration_id !== "-" ? `...${String(md.configuration_id).slice(-14)}` : "-")}</code>`)}
+                  ${kv("Encryption key", d.encryption_key_type === "BYOK" && d.kms_key_id ? `<code>${escapeHtml(d.kms_key_id)}</code>` : "Oracle-managed key")}
+                </div>
+              </div>
+            </div>
+            <div class="line-stack" style="gap:10px;">
+              <div class="line-section inst-card-net">
+                <div class="line-section-head"><span style="color:var(--vcn-accent);">HeatWave Cluster &amp; High Availability</span></div>
+                <div class="line-kv-list">
+                  ${kv("HeatWave cluster", md.is_heatwave_attached ? `Enabled (${d.compute_count || "-"} nodes)` : "Disabled")}
+                  ${kv("High availability", md.is_ha ? "Enabled" : "Disabled")}
+                </div>
+              </div>
+              <div class="line-section inst-card-agent">
+                <div class="line-section-head"><span style="color:var(--nsg-accent);">Delete Protection</span></div>
+                <div class="line-kv-list">
+                  ${kv("Delete protected", d.delete_protected ? "Enabled" : "Disabled")}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    if (tabId === "connections") {
+      return `
+        <div class="inst-detail-grid">
+          <div class="line-stack" style="gap:10px;">
+            <div class="line-section inst-card-net">
+              <div class="line-section-head"><span style="color:var(--vcn-accent);">Networking</span></div>
+              <div class="line-kv-list">
+                ${kv("Virtual cloud network", `<span class="color-pill pill-vcn">${escapeHtml(d.vcn_name || "-")}</span>`)}
+                ${kv("Subnet", `<span class="color-pill pill-subnet">${escapeHtml(d.subnet_name || "-")}</span>`)}
+                ${kv("Availability domain", escapeHtml(d.availability_domain || "-"))}
+                ${kv("Fault domain", escapeHtml(d.fault_domain || "-"))}
+                ${kv("Network security groups", (d.nsg_names || []).length ? d.nsg_names.map(n => `<span class="color-pill pill-nsg">${escapeHtml(n)}</span>`).join(" ") : "-")}
+              </div>
+            </div>
+            <div class="line-section inst-card-agent">
+              <div class="line-section-head"><span style="color:var(--nsg-accent);">Security Certificate &amp; REST</span></div>
+              <div class="line-kv-list">
+                ${kv("Security certificate", escapeHtml(d.certificate_type || "Service defined"))}
+                ${kv("REST configuration", escapeHtml(md.rest_status || "Disabled"))}
+              </div>
+            </div>
+          </div>
+          <div class="line-stack" style="gap:10px;">
+            <div class="line-section inst-card-net">
+              <div class="line-section-head"><span style="color:var(--vcn-accent);">Primary Endpoint &amp; Read Endpoint</span></div>
+              <div class="line-kv-list">
+                ${kv("Private IP address", `<span class="color-pill pill-neutral">${escapeHtml(d.endpoint || "-")}</span>`)}
+                ${kv("Internal FQDN", escapeHtml(d.hostname_label && d.hostname_label !== "-" ? d.hostname_label : "-"))}
+                ${kv("Database port", escapeHtml(String(d.port || 3306)))}
+                ${kv("Database X protocol port", escapeHtml(String(md.port_x || 33060)))}
+                ${kv("Read endpoint", md.read_endpoint_enabled ? "Enabled" : "Disabled")}
+              </div>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    if (tabId === "maintenance") {
+      return `
+        <div class="inst-detail-grid">
+          <div class="line-section inst-card-compute">
+            <div class="line-section-head"><span style="color:var(--rt-accent);">Maintenance Configuration</span></div>
+            <div class="line-kv-list">
+              ${kv("Maintenance window start", escapeHtml(mm.window_start || d.maintenance_display || "-"))}
+              ${kv("Schedule type", escapeHtml(mm.schedule_type || "Regular"))}
+              ${kv("Version preference", escapeHtml(mm.version_preference || "Oldest"))}
+              ${kv("Version track preference", escapeHtml(mm.version_track || "Follow"))}
+              ${kv("Next maintenance scheduled start", fmtDt(mm.time_scheduled))}
+              ${kv("Next target version", escapeHtml(mm.target_version || d.engine_version || "-"))}
+            </div>
+          </div>
+          <div class="line-section inst-card-place">
+            <div class="line-section-head"><span style="color:var(--comp-accent);">DB System Information</span></div>
+            <div class="line-kv-list">
+              ${kv("Database version", escapeHtml(d.engine_version || "-"))}
+            </div>
+          </div>
+        </div>`;
+    }
+
+    if (tabId === "endpoints") {
+      const eps = d.endpoints || [];
+      return `
+        <div class="line-section inst-card-net">
+          <div class="line-section-head"><span style="color:var(--vcn-accent);">Endpoints</span><span class="color-pill pill-vcn">${eps.length || 1} Endpoint(s)</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Endpoint</th><th>State</th><th>Modes</th><th>Type</th><th>Internal FQDN</th><th>Address</th><th>Database Port</th><th>X Protocol Port</th></tr></thead>
+              <tbody>
+                ${eps.length ? eps.map((ep, idx) => `
+                  <tr>
+                    <td>${idx === 0 ? "DB system primary" : `Endpoint ${idx + 1}`}</td>
+                    <td>${_ociDbStatePill(ep.status)}</td>
+                    <td>${escapeHtml((ep.modes || []).join(",") || "READ,WRITE")}</td>
+                    <td>${escapeHtml(ep.resource_type || "Primary DB system")}</td>
+                    <td>${escapeHtml(d.hostname_label && d.hostname_label !== "-" ? d.hostname_label : "-")}</td>
+                    <td><span class="color-pill pill-neutral">${escapeHtml(ep.ip_address || "-")}</span></td>
+                    <td>${escapeHtml(String(ep.port || d.port || 3306))}</td>
+                    <td>${escapeHtml(String(md.port_x || 33060))}</td>
+                  </tr>
+                `).join("") : `<tr><td colspan="8" style="color:var(--text-muted);">No endpoints found.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+    }
+
+    if (tabId === "backups") {
+      return `
+        <div class="line-stack" style="gap:10px;">
+          <div class="inst-detail-grid">
+            <div class="line-section inst-card-place">
+              <div class="line-section-head"><span style="color:var(--comp-accent);">Backup Plan</span></div>
+              <div class="line-kv-list">
+                ${kv("Automatic backups", escapeHtml(bp.automatic_backups || "Disabled"))}
+                ${kv("Backup window", escapeHtml(bp.backup_window || "-"))}
+                ${kv("Retention days", escapeHtml(String(bp.retention_days ?? 0)))}
+                ${kv("Point-in-time recovery", escapeHtml(bp.pitr || "Disabled"))}
+                ${kv("Soft delete", escapeHtml(bp.soft_delete || "Disabled"))}
+                ${kv("Cross-region copy", escapeHtml(bp.cross_region_copy || "Disabled"))}
+              </div>
+            </div>
+            <div class="line-section inst-card-compute">
+              <div class="line-section-head"><span style="color:var(--rt-accent);">Deletion Plan</span></div>
+              <div class="line-kv-list">
+                ${kv("Automatic backup retention", escapeHtml(bp.auto_backup_retention || "Disabled"))}
+                ${kv("Final backup", escapeHtml(bp.final_backup || "Disabled"))}
+              </div>
+            </div>
+          </div>
+          <div class="line-section inst-card-net">
+            <div class="line-section-head"><span style="color:var(--vcn-accent);">Backups</span><span class="color-pill pill-vcn">${dbBkps.length} Backup(s)</span></div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Name</th><th>State</th><th>DB System</th><th>Size</th><th>Created</th><th>Retention Days</th><th>Creation Type</th></tr></thead>
+                <tbody>
+                  ${dbBkps.length ? dbBkps.map(b => `
+                    <tr>
+                      <td>${escapeHtml(b.display_name)}</td>
+                      <td>${_ociDbStatePill(b.lifecycle_state)}</td>
+                      <td>${escapeHtml(d.display_name || "-")}</td>
+                      <td>${b.size_gb ? `${escapeHtml(String(b.size_gb))} GiB` : "-"}</td>
+                      <td>${fmtDt(b.time_started)}</td>
+                      <td>${escapeHtml(String(b.retention_days ?? "-"))}</td>
+                      <td><span class="color-pill ${b.is_automatic ? "pill-subnet" : "pill-vcn"}">${escapeHtml(b.backup_type || "-")}</span></td>
+                    </tr>
+                  `).join("") : `<tr><td colspan="7" style="color:var(--text-muted);">No items to display.</td></tr>`}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    if (tabId === "monitoring") {
+      if (typeof renderOciMetricsTabHtml === "function") {
+        return renderOciMetricsTabHtml("mysql", d.id, "oci_mysql_database");
+      }
+      return `<div class="empty-state" style="padding:18px;">Monitoring chart engine not loaded.</div>`;
+    }
+  }
+
+  if (d.service_family === "Autonomous Database") {
+    const ad = d.adb_details || {};
+    const tools = ad.tools || {};
+    const khList = ad.key_history || [];
+    const ocidShort = d.id ? `...${String(d.id).slice(-16)}` : "-";
+
+    if (tabId === "details") {
+      return `
+        <div class="inst-detail-grid">
+          <div class="line-stack" style="gap:10px;">
+            <div class="line-section inst-card-place">
+              <div class="line-section-head">
+                <span style="color:var(--comp-accent);">General Information</span>
+                <span class="color-pill pill-comp">${escapeHtml(d.region || "-")}</span>
+              </div>
+              <div class="line-kv-list">
+                ${kv("Database name", escapeHtml(d.db_name || d.display_name || "-"))}
+                ${kv("Workload type", escapeHtml(ad.workload_type || d.engine || "-"))}
+                ${kv("Compartment", `<span class="color-pill pill-comp">${escapeHtml(d.compartment_name || "-")}</span>`)}
+                ${kv("OCID", `<code title="${escapeAttr(d.id || "")}">${escapeHtml(ocidShort)}</code>`)}
+                ${kv("Created", fmtDt(d.time_created))}
+                ${kv("Database version", escapeHtml(d.engine_version || "-"))}
+                ${kv("Database availability", _ociDbStatePill(d.lifecycle_state))}
+                ${kv("Instance type", escapeHtml(ad.instance_type || "Paid"))}
+                ${kv("Character set / National", `${escapeHtml(ad.character_set || "AL32UTF8")} / ${escapeHtml(ad.ncharacter_set || "AL16UTF16")}`)}
+                ${kv("Auto start/stop schedule", escapeHtml(ad.auto_start_stop || "Disabled"))}
+                ${kv("Mode", escapeHtml(ad.open_mode || "Read/write"))}
+              </div>
+            </div>
+            <div class="line-section inst-card-compute">
+              <div class="line-section-head">
+                <span style="color:var(--rt-accent);">Resource Allocation &amp; Associated Services</span>
+                <span class="color-pill pill-rt">${escapeHtml(String(d.compute_count ?? "-"))} ${escapeHtml(d.compute_model || "ECPU")}</span>
+              </div>
+              <div class="line-kv-list">
+                ${kv("ECPU count", escapeHtml(String(d.compute_count ?? "-")))}
+                ${kv("Compute auto scaling", d.auto_scaling ? "Enabled" : "Disabled")}
+                ${kv("Storage", escapeHtml(d.storage_tb ? `${d.storage_tb} TB` : (d.storage_gb ? `${d.storage_gb} GB` : "-")))}
+                ${kv("Storage auto scaling", d.storage_auto_scaling ? "Enabled" : "Disabled")}
+                ${kv("Database Management", escapeHtml(ad.db_management || "Not Enabled"))}
+                ${kv("Ops Insights", escapeHtml(ad.ops_insights || "Not Enabled"))}
+                ${kv("Data Safe", escapeHtml(ad.data_safe || "Not Registered"))}
+              </div>
+            </div>
+          </div>
+          <div class="line-stack" style="gap:10px;">
+            <div class="line-section inst-card-net">
+              <div class="line-section-head"><span style="color:var(--vcn-accent);">Disaster Recovery &amp; Backup</span></div>
+              <div class="line-kv-list">
+                ${kv("Role", escapeHtml(d.role || "Primary"))}
+                ${kv("Local DR", escapeHtml(ad.dr_local || "Backup-based"))}
+                ${kv("Cross-region DR", escapeHtml(ad.dr_cross_region || "Not enabled"))}
+                ${kv("Automatic backup retention", `${escapeHtml(String(ad.backup_retention_days ?? 60))} days`)}
+                ${kv("Next long-term backup", ad.next_long_term_backup ? fmtDt(ad.next_long_term_backup) : "-")}
+              </div>
+            </div>
+            <div class="line-section inst-card-agent">
+              <div class="line-section-head"><span style="color:var(--nsg-accent);">Network &amp; Maintenance</span></div>
+              <div class="line-kv-list">
+                ${kv("Mutual TLS (mTLS)", d.mtls_required ? "Required" : "Optional")}
+                ${kv("Access type", escapeHtml(ad.access_type || "Allow secure access from everywhere"))}
+                ${kv("Access control list", ad.acl_enabled ? "Enabled" : "Disabled")}
+                ${kv("Availability domain", escapeHtml(d.availability_domain || "-"))}
+                ${kv("Patch level", escapeHtml(ad.patch_level || "Regular"))}
+                ${kv("Customer contacts", escapeHtml(ad.customer_contacts || "None"))}
+              </div>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    if (tabId === "adb_tools") {
+      const toolRow = (name, url, alwaysEnabled = false) => {
+        const enabled = alwaysEnabled || !!url;
+        return `<tr><td>${escapeHtml(name)}</td><td>${_ociDbStatePill(enabled ? "ENABLED" : "DISABLED")}</td><td>${url ? `<code style="word-break:break-all;">${escapeHtml(url)}</code>` : "-"}</td></tr>`;
+      };
+      return `
+        <div class="line-section inst-card-net">
+          <div class="line-section-head"><span style="color:var(--vcn-accent);">Tool Configuration</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Tool / Service</th><th>Status</th><th>Public Access URL</th></tr></thead>
+              <tbody>
+                ${toolRow("Oracle APEX", tools.apex_url)}
+                ${toolRow("Database Actions (SQL Developer)", tools.sql_dev_web_url)}
+                ${toolRow("Graph Studio", tools.graph_studio_url)}
+                ${toolRow("Oracle Machine Learning (OML)", tools.oml_url)}
+                ${toolRow("Data Transforms", tools.data_transforms_url)}
+                ${toolRow("Web Access (ORDS)", tools.ords_url)}
+                ${toolRow("MongoDB API", tools.mongo_db_url)}
+                ${toolRow("Spatial Studio", tools.spatial_studio_url)}
+                ${toolRow("Essbase", tools.essbase_url)}
+                ${toolRow("Model Context Protocol (MCP) Server", tools.mcp_url)}
+                ${toolRow("Agent-to-Agent (A2A) Server", tools.a2a_url)}
+                ${toolRow("SODA Drivers", "https://www.oracle.com/database/technologies/appdev/soda.html", true)}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+    }
+
+    if (tabId === "adb_keys") {
+      return `
+        <div class="line-section inst-card-place">
+          <div class="line-section-head"><span style="color:var(--comp-accent);">Key History</span><span class="color-pill pill-comp">${khList.length} Key(s)</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Key Name</th><th>Activated</th></tr></thead>
+              <tbody>
+                ${khList.length ? khList.map(k => `<tr><td>${escapeHtml(k.key_name)}</td><td>${fmtDt(k.activated)}</td></tr>`).join("") : `<tr><td colspan="2" style="color:var(--text-muted);">No key history recorded.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+    }
+
+    if (tabId === "adb_dr") {
+      const peers = (d.dataguard_details && d.dataguard_details.peer_db_ids) || [];
+      return `
+        <div class="line-section inst-card-net">
+          <div class="line-section-head"><span style="color:var(--vcn-accent);">Disaster Recovery</span><span class="color-pill pill-vcn">${peers.length || 1} Peer(s)</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Peer Autonomous AI Database</th><th>Peer Role</th><th>State</th><th>Region</th><th>DR Type</th><th>Remote Backup Replication</th><th>Created</th></tr></thead>
+              <tbody>
+                ${peers.length ? peers.map(pid => `<tr><td><code>${escapeHtml(pid)}</code></td><td>Standby</td><td>${_ociDbStatePill("STANDBY")}</td><td>${escapeHtml(d.region || "-")}</td><td>${escapeHtml(ad.dr_local || "Backup-based")}</td><td>${escapeHtml(ad.dr_cross_region || "Disabled")}</td><td>${fmtDt(d.time_created)}</td></tr>`).join("") : `<tr><td>${escapeHtml(d.db_name || d.display_name)}</td><td>Backup copy</td><td>${_ociDbStatePill("STANDBY")}</td><td>${escapeHtml(d.region || "-")}</td><td>${escapeHtml(ad.dr_local || "Backup-based")}</td><td>${escapeHtml(ad.dr_cross_region || "Disabled")}</td><td>${fmtDt(d.time_created)}</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+    }
+
+    if (tabId === "adb_clones") {
+      return `
+        <div class="line-section inst-card-net">
+          <div class="line-section-head"><span style="color:var(--vcn-accent);">Refreshable Clones</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Display Name</th><th>State</th><th>Database Name</th><th>Refresh Frequency</th><th>Data Lag</th><th>Region</th><th>Last Refresh</th></tr></thead>
+              <tbody><tr><td colspan="7" style="color:var(--text-muted);">No items to display.</td></tr></tbody>
+            </table>
+          </div>
+        </div>`;
+    }
+
+    if (tabId === "monitoring") {
+      if (typeof renderOciMetricsTabHtml === "function") {
+        return renderOciMetricsTabHtml("autonomous", d.id, "oci_autonomous_database");
+      }
+      return `<div class="empty-state" style="padding:18px;">Monitoring chart engine not loaded.</div>`;
+    }
+  }
+
+  if (d.service_family === "Base Database Service") {
+    const bd = d.base_details || {};
+    const bdList = bd.databases || [];
+    const nodes = d.child_nodes || [];
+    const ocidShort = d.id ? `...${String(d.id).slice(-16)}` : "-";
+
+    if (tabId === "details") {
+      return `
+        <div class="inst-detail-grid">
+          <div class="line-stack" style="gap:10px;">
+            <div class="line-section inst-card-place">
+              <div class="line-section-head">
+                <span style="color:var(--comp-accent);">General Information</span>
+                <span class="color-pill pill-comp">${escapeHtml(d.region || "-")}</span>
+              </div>
+              <div class="line-kv-list">
+                ${kv("Availability domain", escapeHtml(d.availability_domain || "-"))}
+                ${kv("OCID", `<code title="${escapeAttr(d.id || "")}">${escapeHtml(ocidShort)}</code>`)}
+                ${kv("Shape", escapeHtml(bd.shape || d.shape_name || "-"))}
+                ${kv("ECPU / OCPU count", escapeHtml(String(bd.ecpu_count ?? d.compute_count ?? "-")))}
+                ${kv("Created", fmtDt(d.time_created))}
+                ${kv("Time zone", escapeHtml(bd.time_zone || "UTC"))}
+                ${kv("Compartment", `<span class="color-pill pill-comp">${escapeHtml(d.compartment_name || "-")}</span>`)}
+                ${kv("Oracle Database software edition", escapeHtml(bd.edition || d.engine_version || "-"))}
+                ${kv("Available data storage", escapeHtml(bd.data_storage_gb ? `${bd.data_storage_gb} GB` : "-"))}
+                ${kv("Recovery area storage", escapeHtml(bd.reco_storage_gb ? `${bd.reco_storage_gb} GB` : "-"))}
+                ${kv("Total storage size", escapeHtml(bd.total_storage_gb ? `${bd.total_storage_gb} GB` : "-"))}
+                ${kv("License type", escapeHtml(d.license_model || "-"))}
+                ${kv("Diagnostics collection", bd.diagnostics_enabled ? "Enabled" : "Disabled")}
+              </div>
+            </div>
+          </div>
+          <div class="line-stack" style="gap:10px;">
+            <div class="line-section inst-card-net">
+              <div class="line-section-head">
+                <span style="color:var(--vcn-accent);">Network</span>
+                <span class="color-pill pill-vcn">Port ${escapeHtml(String(d.port || 1521))}</span>
+              </div>
+              <div class="line-kv-list">
+                ${kv("VCN", `<span class="color-pill pill-vcn">${escapeHtml(d.vcn_name || "-")}</span>`)}
+                ${kv("Client subnet", `<span class="color-pill pill-subnet">${escapeHtml(d.subnet_name || "-")}</span>`)}
+                ${kv("Port", escapeHtml(String(d.port || 1521)))}
+                ${kv("Hostname prefix", escapeHtml(bd.hostname_prefix || "-"))}
+                ${kv("Host domain name", escapeHtml(bd.domain || "-"))}
+                ${kv("SCAN DNS name", escapeHtml(bd.scan_dns_name || "Unavailable"))}
+                ${kv("Network security groups", (d.nsg_names || []).length ? d.nsg_names.map(n => `<span class="color-pill pill-nsg">${escapeHtml(n)}</span>`).join(" ") : "-")}
+              </div>
+            </div>
+            <div class="line-section inst-card-compute">
+              <div class="line-section-head"><span style="color:var(--rt-accent);">Version</span></div>
+              <div class="line-kv-list">
+                ${kv("Grid Infrastructure software image", "Oracle supplied")}
+                ${kv("Latest patch available", bd.patches_count ? `${bd.patches_count} Patch(es) available` : "System up to date")}
+                ${kv("Unified Auditing", "Enabled")}
+              </div>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    if (tabId === "base_dbs") {
+      return `
+        <div class="line-section inst-card-net">
+          <div class="line-section-head"><span style="color:var(--vcn-accent);">Databases</span><span class="color-pill pill-vcn">${bdList.length} Database(s)</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Name</th><th>State</th><th>Database Unique Name</th><th>Database Version</th><th>Created</th></tr></thead>
+              <tbody>
+                ${bdList.length ? bdList.map(b => `<tr><td>${escapeHtml(b.name)}</td><td>${_ociDbStatePill(b.state)}</td><td><code>${escapeHtml(b.db_unique_name)}</code></td><td>${escapeHtml(b.version)}</td><td>${fmtDt(b.created)}</td></tr>`).join("") : `<tr><td colspan="5" style="color:var(--text-muted);">No databases reported yet.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+    }
+
+    if (tabId === "base_nodes") {
+      return `
+        <div class="line-section inst-card-net">
+          <div class="line-section-head"><span style="color:var(--vcn-accent);">Nodes</span><span class="color-pill pill-vcn">${nodes.length} Node(s)</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Name</th><th>State</th><th>DNS Name</th><th>Private IP (IPv4)</th><th>Public IP (IPv4)</th><th>Software Storage</th><th>Fault Domain</th></tr></thead>
+              <tbody>
+                ${nodes.length ? nodes.map(nd => `<tr><td>${escapeHtml(nd.hostname)}</td><td>${_ociDbStatePill(nd.lifecycle_state)}</td><td><code>${escapeHtml(nd.dns_name || "-")}</code></td><td><span class="color-pill pill-neutral">${escapeHtml(nd.private_ip || "-")}</span></td><td>${escapeHtml(nd.public_ip || "-")}</td><td>${nd.software_storage_gb ? `${escapeHtml(String(nd.software_storage_gb))} GB` : "-"}</td><td>${escapeHtml(nd.fault_domain || "-")}</td></tr>`).join("") : `<tr><td colspan="7" style="color:var(--text-muted);">No nodes reported yet.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+    }
+
+    if (tabId === "base_console") {
+      return `<div class="line-section inst-card-net"><div class="line-section-head"><span style="color:var(--vcn-accent);">Console Connections</span></div><div class="empty-state" style="padding:14px;">No items to display.</div></div>`;
+    }
+
+    if (tabId === "base_updates_os" || tabId === "base_updates_gi") {
+      const lbl = tabId === "base_updates_os" ? "Updates (OS)" : "Updates (GI)";
+      return `
+        <div class="line-section inst-card-compute">
+          <div class="line-section-head"><span style="color:var(--rt-accent);">${lbl}</span><span class="color-pill pill-rt">${bd.patches_count ? `${bd.patches_count} Available` : "Up to date"}</span></div>
+          <div class="line-kv-list">
+            ${kv("Description", tabId === "base_updates_os" ? "Oracle Linux" : "Grid Infrastructure")}
+            ${kv("Status", bd.patches_count ? `${bd.patches_count} Patch(es) available` : "Available / Up to date")}
+          </div>
+        </div>`;
+    }
+
+    if (tabId === "monitoring") {
+      if (typeof renderOciMetricsTabHtml === "function") {
+        return renderOciMetricsTabHtml("base_db", d.id, "oci_database");
+      }
+      return `<div class="empty-state" style="padding:18px;">Monitoring chart engine not loaded.</div>`;
+    }
+  }
 
   if (tabId === "details") {
     const nodes = d.child_nodes || [];
@@ -369,6 +1079,9 @@ function _renderOciDbTabContent(d, tabId) {
   }
 
   if (tabId === "monitoring") {
+    if (d.service_family === "NoSQL Database" && typeof renderOciMetricsTabHtml === "function") {
+      return renderOciMetricsTabHtml("nosql", d.id, "oci_nosql");
+    }
     return `
       <div class="line-section inst-card-compute">
         <div class="line-section-head"><span style="color:var(--rt-accent);">Live OCI Monitoring Metrics</span><span class="color-pill pill-rt">Last 15m</span></div>
@@ -435,9 +1148,9 @@ function _renderOciDbTabContent(d, tabId) {
 
 function renderOciDatabasesModule(container, stageClass) {
   const si = ociDbData.sync_info || {};
-  const sum = ociDbData.summary || {};
-  const dbsAll = ociDbData.databases || [];
-  const bkpsAll = ociDbData.backups || [];
+  const _isNotDeleted = (x) => !["DELETED", "TERMINATED"].includes(String((x && (x.lifecycle_state || x.state)) || "").toUpperCase());
+  const dbsAll = (ociDbData.databases || []).filter(_isNotDeleted);
+  const bkpsAll = (ociDbData.backups || []).filter(_isNotDeleted);
 
   const q = ociDbSearchFilter.trim().toLowerCase();
   const baseFilter = (item) => {
@@ -459,6 +1172,8 @@ function renderOciDatabasesModule(container, stageClass) {
     mysql: d => d.service_family === "MySQL HeatWave",
     postgresql: d => d.service_family === "OCI PostgreSQL",
     exadata: d => d.service_family === "Exadata Cloud Service",
+    multicloud: d => d.service_family === "Database Multicloud Integrations",
+    mysql_aws: d => d.service_family === "MySQL HeatWave AWS",
     nosql: d => d.service_family === "NoSQL Database"
   };
 
@@ -466,13 +1181,18 @@ function renderOciDatabasesModule(container, stageClass) {
   const filteredBkps = bkpsAll.filter(baseFilter);
 
   const countMap = {
+    all: dbsAll.length,
     databases: dbsAll.length,
-    autonomous: sum.autonomous_dbs ?? dbsAll.filter(tabFamilyFilter.autonomous).length,
-    base: sum.base_dbs ?? dbsAll.filter(tabFamilyFilter.base).length,
-    mysql: sum.mysql_dbs ?? dbsAll.filter(tabFamilyFilter.mysql).length,
-    postgresql: sum.postgresql_dbs ?? dbsAll.filter(tabFamilyFilter.postgresql).length,
-    exadata: sum.exadata_dbs ?? dbsAll.filter(tabFamilyFilter.exadata).length,
-    nosql: sum.nosql_dbs ?? dbsAll.filter(tabFamilyFilter.nosql).length,
+    oracle_ai: dbsAll.filter(d => tabFamilyFilter.autonomous(d) || tabFamilyFilter.base(d) || tabFamilyFilter.exadata(d) || tabFamilyFilter.multicloud(d)).length,
+    databases_grp: dbsAll.filter(d => tabFamilyFilter.mysql(d) || tabFamilyFilter.postgresql(d) || tabFamilyFilter.mysql_aws(d) || tabFamilyFilter.nosql(d)).length,
+    autonomous: dbsAll.filter(tabFamilyFilter.autonomous).length,
+    base: dbsAll.filter(tabFamilyFilter.base).length,
+    mysql: dbsAll.filter(tabFamilyFilter.mysql).length,
+    postgresql: dbsAll.filter(tabFamilyFilter.postgresql).length,
+    exadata: dbsAll.filter(tabFamilyFilter.exadata).length,
+    multicloud: dbsAll.filter(tabFamilyFilter.multicloud).length,
+    mysql_aws: dbsAll.filter(tabFamilyFilter.mysql_aws).length,
+    nosql: dbsAll.filter(tabFamilyFilter.nosql).length,
     backups: bkpsAll.length
   };
 
@@ -531,14 +1251,14 @@ function renderOciDatabasesModule(container, stageClass) {
                 <span class="color-pill pill-comp">Compartment: ${escapeHtml(d.compartment_name || "-")}</span>
                 <span class="color-pill pill-vcn">VCN: ${escapeHtml(d.vcn_name || "-")}</span>
                 <span class="color-pill pill-subnet">Subnet: ${escapeHtml(d.subnet_name || "-")}</span>
-                <span class="color-pill pill-neutral">IP: ${escapeHtml(d.endpoint || "-")}</span>
+                ${d.service_family !== "Autonomous Database" ? `<span class="color-pill pill-neutral">IP: ${escapeHtml(d.endpoint || "-")}</span>` : ""}
                 <span class="color-pill pill-neutral">${escapeHtml(d.region || "-")}</span>
                 ${_ociDbStatePill(d.lifecycle_state)}
               </div>
             </button>
             <div class="vcn-group-body">
               <div class="inner-tabs" id="ociDbTabs-${safeDomId}">
-                ${OCI_DB_INSPECTOR_TABS.map(t => `
+                ${(d.service_family === "OCI PostgreSQL" ? OCI_PG_INSPECTOR_TABS : (d.service_family === "Autonomous Database" ? OCI_ADB_INSPECTOR_TABS : (d.service_family === "Base Database Service" ? OCI_BASE_INSPECTOR_TABS : OCI_DB_INSPECTOR_TABS))).map(t => `
                   <button type="button" class="inner-tab ${activeTab === t.id ? "active" : ""}" data-tab="${t.id}"
                           onclick="event.stopPropagation();selectOciDbInspectorTab('${escapeAttr(key)}','${t.id}','${safeDomId}')">
                     ${escapeHtml(t.label)}
@@ -618,13 +1338,24 @@ function renderOciDatabasesModule(container, stageClass) {
       </div>
 
       <div class="net-tabs">
-        ${OCI_DB_TOP_TABS.map(tab => `
-          <button type="button" class="net-tab ${ociDbTopTab === tab.id ? "active" : ""}" data-tab="${tab.id}" onclick="setOciDbTopTab('${tab.id}')">
-            ${typeof tabIconSvg==="function"?tabIconSvg(tab.id):""}<span>${escapeHtml(tab.label)}</span>
-            <span class="tab-count">${countMap[tab.id] || 0}</span>
+        ${OCI_DB_PRIMARY_GROUPS.map(grp => `
+          <button type="button" class="net-tab ${ociDbCategoryGroup === grp.id ? "active" : ""}" data-tab="${grp.id}" onclick="setOciDbCategoryGroup('${grp.id}')">
+            ${typeof tabIconSvg==="function"?tabIconSvg(grp.id):""}<span>${escapeHtml(grp.label)}</span>
+            <span class="tab-count">${countMap[grp.id] || 0}</span>
           </button>
         `).join("")}
       </div>
+
+      ${OCI_DB_SUB_TABS[ociDbCategoryGroup] ? `
+        <div class="inner-tabs" style="margin-top:-2px;margin-bottom:4px;">
+          ${OCI_DB_SUB_TABS[ociDbCategoryGroup].map(tab => `
+            <button type="button" class="inner-tab ${ociDbTopTab === tab.id ? "active" : ""}" data-tab="${tab.id}" onclick="setOciDbTopTab('${tab.id}')">
+              <span>${escapeHtml(tab.label)}</span>
+              <span class="tab-count">${countMap[tab.id] || 0}</span>
+            </button>
+          `).join("")}
+        </div>
+      ` : ""}
 
       <div class="tab-toolbar">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">

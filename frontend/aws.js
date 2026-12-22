@@ -1358,6 +1358,99 @@ function awsDashRotatorLeave() {
   if (detailBox) detailBox.innerHTML = `<div class="empty-state" style="padding:28px 14px;">Click or hover any category in <strong>Dynamic Resource Breakdown &amp; Live Inspector</strong> to view live AWS details and rotate the chart.</div>`;
 }
 
+let awsDashHoverTimer = null;
+function awsDashCancelKpiHoverTimer() {
+  if (awsDashHoverTimer) {
+    clearTimeout(awsDashHoverTimer);
+    awsDashHoverTimer = null;
+  }
+}
+
+function awsDashHoverKpi(catId) {
+  awsDashCancelKpiHoverTimer();
+  awsDashHoverTimer = setTimeout(() => {
+    awsDashHoverTimer = null;
+    const panel = document.getElementById("awsDashHoverPanel");
+    if (!panel) return;
+    panel.style.display = "grid";
+    document.querySelectorAll("#awsDashInteractiveZone .dash-kpi-card[data-kpi-id]").forEach(el => {
+      const isMatch = el.getAttribute("data-kpi-id") === catId;
+      el.style.borderColor = isMatch ? (el.getAttribute("data-kpi-color") || "var(--accent)") : "";
+      el.style.boxShadow = isMatch ? "0 4px 14px rgba(15,23,42,0.08)" : "";
+    });
+    const detailBox = document.getElementById("awsDashRotDetailBox");
+    const segGrp = document.getElementById("awsDashRotSegGroup");
+    const orbit = document.getElementById("awsDashRotatorOrbit");
+    const orbitDot = document.getElementById("awsDashRotatorOrbitDot");
+    const cVal = document.getElementById("awsDashRotCenterVal");
+    const cLbl = document.getElementById("awsDashRotCenterLbl");
+    const cSub = document.getElementById("awsDashRotCenterSub");
+
+    if (catId === "ALL") {
+      awsDashHoveredIdx = -1;
+      const total = awsDashRotatorItems.reduce((a, b) => a + b.count, 0);
+      if (segGrp) segGrp.classList.remove("has-selection");
+      document.querySelectorAll(".aws-dash-rotator-seg").forEach(el => el.classList.remove("active"));
+      if (orbit) orbit.style.display = "none";
+      if (cVal) { cVal.textContent = String(total); cVal.style.color = "#0284c7"; }
+      if (cLbl) cLbl.textContent = "Total Live Resources";
+      if (cSub) cSub.textContent = `${awsDashRotatorItems.length} Modules`;
+      if (detailBox) {
+        detailBox.innerHTML = `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+            <span style="font-size:17.3px;font-weight:400;color:#0284c7;">All Onboarded AWS Modules (${awsDashRotatorItems.length})</span>
+            <span class="color-pill pill-vcn">${total} Total Resources</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Module</th><th>Resources</th><th>Share</th><th>Summary</th></tr></thead>
+              <tbody>
+                ${awsDashRotatorItems.map(it => `
+                  <tr style="cursor:pointer;" onclick="dashOpenPage('${escapeAttr(it.page)}', '${escapeAttr(it.tab || "")}')">
+                    <td><span style="display:inline-flex;align-items:center;gap:6px;"><span style="width:8px;height:8px;border-radius:50%;background:${it.color};display:inline-block;"></span>${escapeHtml(it.label)}</span></td>
+                    <td>${it.count}</td>
+                    <td>${it.pct}%</td>
+                    <td style="color:var(--text-muted);">${escapeHtml(it.summary)}</td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        `;
+      }
+      return;
+    }
+
+    const idx = awsDashRotatorItems.findIndex(it => it.id === catId);
+    if (idx < 0) return;
+    awsDashHoveredIdx = idx;
+    const item = awsDashRotatorItems[idx];
+    const hasSlice = !!(item && item.count > 0);
+    if (segGrp) segGrp.classList.toggle("has-selection", hasSlice);
+    document.querySelectorAll(".aws-dash-rotator-seg").forEach(el => el.classList.toggle("active", Number(el.getAttribute("data-idx")) === idx));
+    if (orbit) {
+      orbit.style.display = hasSlice ? "block" : "none";
+      if (hasSlice && item.midDeg !== undefined) orbit.style.transform = `rotate(${item.midDeg}deg)`;
+    }
+    if (orbitDot) orbitDot.setAttribute("fill", item.color);
+    if (cVal) { cVal.textContent = String(item.count); cVal.style.color = item.color; }
+    if (cLbl) cLbl.textContent = item.label;
+    if (cSub) cSub.textContent = `${item.pct}% of resources`;
+    if (detailBox) detailBox.innerHTML = renderAwsDashDetailHtml(item);
+  }, 50);
+}
+
+function awsDashClearKpiHover() {
+  awsDashCancelKpiHoverTimer();
+  awsDashHoveredIdx = -1;
+  const panel = document.getElementById("awsDashHoverPanel");
+  if (panel) panel.style.display = "none";
+  document.querySelectorAll("#awsDashInteractiveZone .dash-kpi-card[data-kpi-id]").forEach(el => {
+    el.style.borderColor = "";
+    el.style.boxShadow = "";
+  });
+}
+
 function renderAwsDashboard(container, stageClass) {
   const s = awsVpcData.summary || {};
   const cs = awsComputeData.summary || {};
@@ -1447,8 +1540,9 @@ function renderAwsDashboard(container, stageClass) {
         </div>
       </div>
 
+      <div id="awsDashInteractiveZone" onmouseleave="awsDashClearKpiHover()" style="display:flex;flex-direction:column;gap:12px;">
       <div class="dash-kpi-grid">
-        <div class="fw-kpi-card dash-kpi-card">
+        <div class="fw-kpi-card dash-kpi-card" data-kpi-id="ALL" data-kpi-color="#0284c7" onmouseenter="awsDashHoverKpi('ALL')" onmouseleave="awsDashCancelKpiHoverTimer()">
           <span class="dash-mini-ring">${renderDashMiniRotator(total, 0, 0, "#0284c7", total, "total")}</span>
           <div style="min-width:0;flex:1;">
             <div class="lb-kpi-label">Total Live Resources</div>
@@ -1458,7 +1552,7 @@ function renderAwsDashboard(container, stageClass) {
             </div>
           </div>
         </div>
-        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Networking')">
+        <div class="fw-kpi-card dash-kpi-card" data-kpi-id="AwsVpc" data-kpi-color="#0284c7" onmouseenter="awsDashHoverKpi('AwsVpc')" onmouseleave="awsDashCancelKpiHoverTimer()" onclick="dashOpenPage('Networking')">
           <span class="dash-mini-ring">${renderDashMiniRotator(vpcs.length, 0, 0, "#0284c7", vpcs.length, "network")}</span>
           <div style="min-width:0;flex:1;">
             <div class="lb-kpi-label">Amazon VPCs</div>
@@ -1468,7 +1562,7 @@ function renderAwsDashboard(container, stageClass) {
             </div>
           </div>
         </div>
-        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Instances')">
+        <div class="fw-kpi-card dash-kpi-card" data-kpi-id="AwsInstances" data-kpi-color="#7c3aed" onmouseenter="awsDashHoverKpi('AwsInstances')" onmouseleave="awsDashCancelKpiHoverTimer()" onclick="dashOpenPage('Instances')">
           <span class="dash-mini-ring">${renderDashMiniRotator(ec2Run, 0, ec2Stopped, "#16a34a", ec2Insts.length, "compute")}</span>
           <div style="min-width:0;flex:1;">
             <div class="lb-kpi-label">EC2 Compute Instances</div>
@@ -1478,7 +1572,7 @@ function renderAwsDashboard(container, stageClass) {
             </div>
           </div>
         </div>
-        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Networking')">
+        <div class="fw-kpi-card dash-kpi-card" data-kpi-id="AwsSubnets" data-kpi-color="#059669" onmouseenter="awsDashHoverKpi('AwsSubnets')" onmouseleave="awsDashCancelKpiHoverTimer()" onclick="dashOpenPage('Networking')">
           <span class="dash-mini-ring">${renderDashMiniRotator(subnets.length, 0, 0, "#059669", subnets.length, "network")}</span>
           <div style="min-width:0;flex:1;">
             <div class="lb-kpi-label">VPC Subnets</div>
@@ -1488,7 +1582,7 @@ function renderAwsDashboard(container, stageClass) {
             </div>
           </div>
         </div>
-        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Networking')">
+        <div class="fw-kpi-card dash-kpi-card" data-kpi-id="AwsSecurity" data-kpi-color="#e11d48" onmouseenter="awsDashHoverKpi('AwsSecurity')" onmouseleave="awsDashCancelKpiHoverTimer()" onclick="dashOpenPage('Networking')">
           <span class="dash-mini-ring">${renderDashMiniRotator((s.security_groups || 0) + (s.network_acls || 0), 0, 0, "#e11d48", (s.security_groups || 0) + (s.network_acls || 0), "ipsec")}</span>
           <div style="min-width:0;flex:1;">
             <div class="lb-kpi-label">Security Groups &amp; NACLs</div>
@@ -1498,7 +1592,7 @@ function renderAwsDashboard(container, stageClass) {
             </div>
           </div>
         </div>
-        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Instances')">
+        <div class="fw-kpi-card dash-kpi-card" data-kpi-id="AwsComputeExtras" data-kpi-color="#6366f1" onmouseenter="awsDashHoverKpi('AwsComputeExtras')" onmouseleave="awsDashCancelKpiHoverTimer()" onclick="dashOpenPage('Instances')">
           <span class="dash-mini-ring">${renderDashMiniRotator((cs.launch_configurations ?? cs.launch_templates ?? 0) + (cs.auto_scaling_groups || 0), 0, 0, "#8b5cf6", (cs.launch_configurations ?? cs.launch_templates ?? 0) + (cs.auto_scaling_groups || 0), "fastconnect")}</span>
           <div style="min-width:0;flex:1;">
             <div class="lb-kpi-label">Launch Configs &amp; ASGs</div>
@@ -1508,7 +1602,7 @@ function renderAwsDashboard(container, stageClass) {
             </div>
           </div>
         </div>
-        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Storage')">
+        <div class="fw-kpi-card dash-kpi-card" data-kpi-id="AwsStorage" data-kpi-color="#d97706" onmouseenter="awsDashHoverKpi('AwsStorage')" onmouseleave="awsDashCancelKpiHoverTimer()" onclick="dashOpenPage('Storage')">
           <span class="dash-mini-ring">${renderDashMiniRotator((awsStorageData.volumes || []).length + (awsStorageData.snapshots || []).length + (awsStorageData.lifecycle_policies || []).length, 0, 0, "#d97706", (awsStorageData.volumes || []).length + (awsStorageData.snapshots || []).length + (awsStorageData.lifecycle_policies || []).length, "storage")}</span>
           <div style="min-width:0;flex:1;">
             <div class="lb-kpi-label">EBS Storage &amp; DLM</div>
@@ -1518,7 +1612,7 @@ function renderAwsDashboard(container, stageClass) {
             </div>
           </div>
         </div>
-        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Load Balancing')">
+        <div class="fw-kpi-card dash-kpi-card" data-kpi-id="AwsLb" data-kpi-color="#0891b2" onmouseenter="awsDashHoverKpi('AwsLb')" onmouseleave="awsDashCancelKpiHoverTimer()" onclick="dashOpenPage('Load Balancing')">
           <span class="dash-mini-ring">${renderDashMiniRotator((awsLbData.load_balancers || []).length + (awsLbData.target_groups || []).length + (awsLbData.trust_stores || []).length, 0, 0, "#0d9488", (awsLbData.load_balancers || []).length + (awsLbData.target_groups || []).length + (awsLbData.trust_stores || []).length, "lb")}</span>
           <div style="min-width:0;flex:1;">
             <div class="lb-kpi-label">ELB, Targets &amp; Trust</div>
@@ -1528,7 +1622,7 @@ function renderAwsDashboard(container, stageClass) {
             </div>
           </div>
         </div>
-        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Databases')">
+        <div class="fw-kpi-card dash-kpi-card" data-kpi-id="AwsDatabases" data-kpi-color="#9333ea" onmouseenter="awsDashHoverKpi('AwsDatabases')" onmouseleave="awsDashCancelKpiHoverTimer()" onclick="dashOpenPage('Databases')">
           <span class="dash-mini-ring">${renderDashMiniRotator((awsDbData.db_instances || []).length, 0, 0, "#9333ea", (awsDbData.db_clusters || []).length + (awsDbData.db_instances || []).length, "compute")}</span>
           <div style="min-width:0;flex:1;">
             <div class="lb-kpi-label">RDS &amp; Aurora DBs</div>
@@ -1538,7 +1632,7 @@ function renderAwsDashboard(container, stageClass) {
             </div>
           </div>
         </div>
-        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Customer Connectivity')">
+        <div class="fw-kpi-card dash-kpi-card" data-kpi-id="AwsConnectivity" data-kpi-color="#2563eb" onmouseenter="awsDashHoverKpi('AwsConnectivity')" onmouseleave="awsDashCancelKpiHoverTimer()" onclick="dashOpenPage('Customer Connectivity')">
           <span class="dash-mini-ring">${renderDashMiniRotator((awsCcData.summary?.vpn_tunnels_up || 0), 0, Math.max(0, (awsCcData.summary?.vpn_tunnels_total || 0) - (awsCcData.summary?.vpn_tunnels_up || 0)), "#2563eb", (awsCcData.vpn_connections || []).length + (awsCcData.transit_gateways || []).length, "ipsec")}</span>
           <div style="min-width:0;flex:1;">
             <div class="lb-kpi-label">VPN &amp; Transit GW</div>
@@ -1548,7 +1642,7 @@ function renderAwsDashboard(container, stageClass) {
             </div>
           </div>
         </div>
-        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('SNMP')">
+        <div class="fw-kpi-card dash-kpi-card" data-kpi-id="SNMP" data-kpi-color="#16a34a" onmouseenter="awsDashHoverKpi('SNMP')" onmouseleave="awsDashCancelKpiHoverTimer()" onclick="dashOpenPage('SNMP')">
           <span class="dash-mini-ring">${renderDashMiniRotator(snmpLive, snmpWarn, snmpCrit, "#16a34a", snmpTgts.length, "snmp")}</span>
           <div style="min-width:0;flex:1;">
             <div class="lb-kpi-label">SNMP Endpoints</div>
@@ -1558,7 +1652,7 @@ function renderAwsDashboard(container, stageClass) {
             </div>
           </div>
         </div>
-        <div class="fw-kpi-card dash-kpi-card" onclick="dashOpenPage('Firewalls')">
+        <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Firewalls" data-kpi-color="#ea580c" onmouseenter="awsDashHoverKpi('Firewalls')" onmouseleave="awsDashCancelKpiHoverTimer()" onclick="dashOpenPage('Firewalls')">
           <span class="dash-mini-ring">${renderDashMiniRotator(fwOnline, 0, fwCrit, "#ea580c", fws.length, "firewall")}</span>
           <div style="min-width:0;flex:1;">
             <div class="lb-kpi-label">Firewalls</div>
@@ -1572,44 +1666,34 @@ function renderAwsDashboard(container, stageClass) {
 
       ${emptyNotice}
 
-      <div class="dash-rotator-layout">
+      <div id="awsDashHoverPanel" class="dash-rotator-layout oci-db-panel-anim" style="display:none;">
         <div class="dash-rotator-card">
-          <div style="font-size:14px;font-weight:400;color:var(--text-primary);margin-bottom:4px;">Live Resource Distribution Rotator (AWS)</div>
+          <div style="font-size:16.1px;font-weight:400;color:var(--text-primary);margin-bottom:4px;">Live Resource Distribution Rotator (AWS)</div>
           <div class="dash-rotator-svg-wrap">
             <svg width="210" height="210" viewBox="0 0 260 260">
               <circle cx="130" cy="130" r="78" fill="none" stroke="var(--bg-subtle)" stroke-width="22" />
               <circle cx="130" cy="130" r="61" fill="none" stroke="var(--border-color)" stroke-width="1" stroke-dasharray="3 3" opacity="0.65" />
-              <g class="dash-rotator-orbit" id="awsDashRotatorOrbit" style="${activeItem ? `display:block;transform:rotate(${activeItem.midDeg}deg);` : "display:none;"}">
+              <g class="dash-rotator-orbit" id="awsDashRotatorOrbit" style="display:none;">
                 <circle cx="130" cy="130" r="109" fill="none" stroke="var(--border-color)" stroke-width="1.5" stroke-dasharray="5 5" opacity="0.8" />
-                <circle id="awsDashRotatorOrbitDot" cx="239" cy="130" r="5" fill="${activeItem ? activeItem.color : "#94a3b8"}" stroke="var(--bg-surface)" stroke-width="1.5" />
+                <circle id="awsDashRotatorOrbitDot" cx="239" cy="130" r="5" fill="#94a3b8" stroke="var(--bg-surface)" stroke-width="1.5" />
               </g>
-              <g id="awsDashRotSegGroup" class="${activeItem && activeItem.count > 0 ? "has-selection" : ""}" style="display:block;">
+              <g id="awsDashRotSegGroup" style="display:block;">
                 ${segsSvg}
               </g>
             </svg>
             <div class="dash-rotator-center">
-              <div id="awsDashRotCenterVal" style="font-size:24px;font-weight:400;color:${activeItem ? activeItem.color : "var(--text-muted)"};line-height:1.1;">${activeItem ? activeItem.count : "-"}</div>
-              <div id="awsDashRotCenterLbl" style="font-size:12px;font-weight:400;color:var(--text-primary);margin-top:2px;">${activeItem ? escapeHtml(activeItem.label) : "Select Resource"}</div>
-              <div id="awsDashRotCenterSub" style="font-size:11px;font-weight:400;color:var(--text-muted);">${activeItem ? `${activeItem.pct}% of resources` : "Hover Breakdown row"}</div>
+              <div id="awsDashRotCenterVal" style="font-size:27.6px;font-weight:400;color:var(--text-muted);line-height:1.1;">-</div>
+              <div id="awsDashRotCenterLbl" style="font-size:13.8px;font-weight:400;color:var(--text-primary);margin-top:2px;">Resource</div>
+              <div id="awsDashRotCenterSub" style="font-size:12.7px;font-weight:400;color:var(--text-muted);">Details</div>
             </div>
           </div>
-          <div style="font-size:11.5px;color:var(--text-muted);margin-top:4px;text-align:center;">Hover or click any category to inspect</div>
+          <div style="font-size:13.2px;color:var(--text-muted);margin-top:4px;text-align:center;">Click any top card to open module</div>
         </div>
 
         <div class="fw-panel-card" style="margin-bottom:0;padding:12px 14px;display:flex;flex-direction:column;gap:8px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-            <div style="font-size:14.5px;font-weight:400;color:var(--text-primary);">Dynamic Resource Breakdown &amp; Live Inspector</div>
-            <span class="sync-chip" style="padding:3px 9px;font-size:12px;"><span class="dot-indicator" style="background:#10b981;"></span>Live Dynamic View</span>
-          </div>
-          <div style="display:flex;flex-direction:column;gap:8px;">
-            <div class="dash-breakdown-grid">
-              ${legendHtml || `<div class="empty-state">No active resources found.</div>`}
-            </div>
-            <div id="awsDashRotDetailBox" class="fw-subcard" style="padding:10px 12px;overflow-x:auto;">
-              ${defaultDetail}
-            </div>
-          </div>
+          <div id="awsDashRotDetailBox" class="fw-subcard" style="padding:10px 12px;overflow-x:auto;"></div>
         </div>
+      </div>
       </div>
     </div>
   `;
@@ -3125,20 +3209,54 @@ function renderAwsEc2InstancesView() {
         </div>
       `;
     } else if (curTab === "monitoring") {
+      const mh = inst.metrics_history || {};
+      const selHrs = (window._awsEc2MonHours && window._awsEc2MonHours[itemKey]) || 6;
+      const winOpts = [{ h: 1, lbl: "1h" }, { h: 6, lbl: "6h" }, { h: 24, lbl: "24h" }, { h: 168, lbl: "7d" }, { h: 360, lbl: "15d" }, { h: 720, lbl: "30d" }];
+      const winLabel = winOpts.find(r => r.h === selHrs)?.lbl || `${selHrs}h`;
+      const allTs = Object.values(mh).flatMap(arr => Array.isArray(arr) ? arr.map(p => Number(p.ts || 0)) : []).filter(t => t > 0);
+      const refNowTs = allTs.length ? Math.max(...allTs) : Math.floor(Date.now() / 1000);
+      const cutoffTs = refNowTs - selHrs * 3600;
+      const awsMonSpecs = [
+        { key: "cpu_percent", title: "CPU utilization", unit: "%", color: "#0ea5e9", cur: inst.cpu_percent },
+        { key: "network_in_bytes", title: "Network in", unit: " B", color: "#6366f1", cur: inst.network_in_bytes },
+        { key: "network_out_bytes", title: "Network out", unit: " B", color: "#0284c7", cur: inst.network_out_bytes },
+        { key: "network_packets_in", title: "Network packets in", unit: "", color: "#16a34a", cur: inst.network_packets_in },
+        { key: "network_packets_out", title: "Network packets out", unit: "", color: "#d97706", cur: inst.network_packets_out },
+        { key: "memory_percent", title: "mem_used_percent", unit: "%", color: "#8b5cf6", cur: inst.memory_percent }
+      ];
+      const chartsHtml = typeof renderFwSparkChartSvg === "function"
+        ? `<div class="fw-chart-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;">
+            ${awsMonSpecs.map(sp => {
+              const rawPts = Array.isArray(mh[sp.key]) ? mh[sp.key] : [];
+              const pts = rawPts.filter(p => !p.ts || p.ts >= cutoffTs);
+              const curV = sp.cur !== null && sp.cur !== undefined ? Number(sp.cur) : null;
+              return renderFwSparkChartSvg(sp.title, `CloudWatch (${winLabel})`, pts, [], curV, sp.unit, sp.color, { inlineSub: true });
+            }).join("")}
+          </div>`
+        : `<div class="line-kv-list">
+            ${awsKvRow("CPU utilization", hasCpu ? `${cpuPct}%` : "-")}
+            ${awsKvRow("Network in", awsFmtBytes(inst.network_in_bytes))}
+            ${awsKvRow("Network out", awsFmtBytes(inst.network_out_bytes))}
+            ${awsKvRow("Network packets in", inst.network_packets_in ?? "-")}
+            ${awsKvRow("Network packets out", inst.network_packets_out ?? "-")}
+            ${awsKvRow("mem_used_percent", hasMem ? `${memPct}%` : "-")}
+          </div>`;
       panelHtml = `
-        <div class="line-section inst-card-net">
-          <div class="line-section-head">
-            <span style="color:var(--vcn-accent);">Amazon CloudWatch Telemetry (AWS/EC2 &amp; CWAgent · 60s Live Poll)</span>
-            <span class="color-pill pill-vcn">Last Poll: ${inst.metrics_updated_at ? escapeHtml(formatUtc(inst.metrics_updated_at)) : "Pending"}</span>
+        <div class="vcn-group-list" style="gap:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:10px 14px;border-radius:10px;background:var(--bg-subtle);border:1px solid var(--border-color);">
+            <span style="color:var(--vcn-accent);font-size:15.5px;">AWS CloudWatch Telemetry (AWS/EC2 &amp; CWAgent)</span>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="status-pill status-enabled">Tier: ${escapeHtml(inst.monitoring_state || "Basic")}</span>
+              <span class="color-pill pill-vcn">Last Poll: ${inst.metrics_updated_at ? escapeHtml(formatUtc(inst.metrics_updated_at)) : "Pending"}</span>
+            </div>
           </div>
-          <div class="line-kv-list">
-            ${awsKvRow("CloudWatch Monitoring Tier", escapeHtml(inst.monitoring_state))}
-            ${awsKvRow("CPUUtilization (Average)", hasCpu ? `<span class="color-pill pill-vcn">${cpuPct}%</span>` : "-")}
-            ${awsKvRow("Memory Utilization (CWAgent mem_used_percent)", hasMem ? `<span class="color-pill pill-sec">${memPct}%</span>` : "<span class='field-hint'>- (Install/enable CloudWatch Agent mem_used_percent if needed)</span>")}
-            ${awsKvRow("NetworkIn / NetworkOut (5m Sum)", `${awsFmtBytes(inst.network_in_bytes)} / ${awsFmtBytes(inst.network_out_bytes)}`)}
-            ${awsKvRow("DiskReadBytes / DiskWriteBytes", `${awsFmtBytes(inst.disk_read_bytes)} / ${awsFmtBytes(inst.disk_write_bytes)}`)}
-            ${awsKvRow("StatusCheckFailed", inst.status_check_failed !== null && inst.status_check_failed !== undefined ? String(inst.status_check_failed) : "-")}
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+            <span style="font-size:15.5px;color:var(--text-muted);">Metrics History Window (AWS/EC2 · ${winLabel} Saved)</span>
+            <div class="snmp-win-bar">
+              ${winOpts.map(r => `<button type="button" class="snmp-win-btn ${selHrs === r.h ? "active" : ""}" onclick="event.stopPropagation();window._awsEc2MonHours=window._awsEc2MonHours||{};window._awsEc2MonHours['${escapeAttr(itemKey)}']=${r.h};renderAwsComputeBodyOnly(false);">${r.lbl}</button>`).join("")}
+            </div>
           </div>
+          ${chartsHtml}
         </div>
       `;
     } else if (curTab === "tags") {

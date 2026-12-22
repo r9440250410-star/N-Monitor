@@ -2,12 +2,15 @@ import asyncio
 from datetime import datetime, timezone
 import json
 import os
+import re
 import sqlite3
 import time
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import PlainTextResponse
+import httpx
 from pydantic import BaseModel
 from monitoring_store import record_monitoring_event
 from pysnmp.hlapi.v3arch.asyncio import (
@@ -207,6 +210,11 @@ KNOWN_SERVICE_PORTS = {
     "uvicorn": [8443, 8000],
     "gunicorn": [8000],
     "dockerd": [2375, 2376],
+    "sqlservr": [1433],
+    "w3wp": [80, 443],
+    "winrm": [5985, 5986],
+    "termservice": [3389],
+    "svchost": [135, 3389, 5985],
 }
 
 # HOST-RESOURCES-MIB
@@ -639,6 +647,537 @@ def _effective_services_and_ports(target: Dict[str, Any], gcfg: Dict[str, Any]) 
     return svcs, sorted(ports)
 
 
+async def _poll_windows_exporter_target(
+    target: Dict[str, Any],
+    prev_entry: Optional[Dict[str, Any]] = None,
+    is_probe: bool = False,
+) -> Dict[str, Any]:
+    """Poll a Windows host running N-Monitor Windows Exporter (/metrics.json)."""
+    host = (target.get("host") or "").strip()
+    port = int(target.get("port") or 9182)
+    exp_user = (target.get("exporter_username") or "").strip()
+    token = (target.get("exporter_token") or target.get("v3_auth_key") or "").strip()
+    use_tls = bool(target.get("exporter_tls", False))
+    timeout_sec = 60 if int(target.get("request_timeout_sec") or 30) == 60 else 30
+    prev = prev_entry or {}
+    t_id = target.get("id") or "test"
+    env_role = str(target.get("role") or "Production")
+    now_ts = int(time.time())
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    gcfg = load_snmp_config()
+    req_services, req_ports = _effective_services_and_ports(target, gcfg)
+
+    scheme = "https" if use_tls else "http"
+    base_url = f"{scheme}://{host}:{port}"
+    url = f"{base_url}/metrics.json"
+    headers = {"Accept": "application/json"}
+    basic_auth = httpx.BasicAuth(exp_user, token) if (exp_user and token) else None
+    if token and not exp_user:
+        headers["Authorization"] = f"Bearer {token}"
+
+    def _parse_prom_metrics(text: str) -> Dict[str, Any]:
+        """Parse Prometheus windows_exporter /metrics text format into unified telemetry dict."""
+        hostname = ""
+        os_cap = "Windows Server"
+        os_ver = ""
+        uptime_raw = 0.0
+        cores_val = 0
+        mem_total_b = 0.0
+        mem_free_b = 0.0
+        disk_size: Dict[str, float] = {}
+        disk_free: Dict[str, float] = {}
+        svc_running: Dict[str, bool] = {}
+        svc_meta: Dict[str, Dict[str, str]] = {}
+        svc_pids: Dict[str, int] = {}
+        cpu_modes: Dict[str, float] = {}
+        cpu_cores_set = set()
+        tcp_estab_v = 0
+        has_tcp_metric = False
+        nic_bw: Dict[str, float] = {}
+        nic_rx: Dict[str, float] = {}
+        nic_tx: Dict[str, float] = {}
+        nic_ips: Dict[str, List[str]] = {}
+        nic_up: Dict[str, bool] = {}
+
+        label_re = re.compile(r'(\w+)="((?:\\.|[^"\\])*)"')
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            sp_idx = line.rfind(" ")
+            if sp_idx <= 0:
+                continue
+            metric_part = line[:sp_idx].strip()
+            try:
+                val = float(line[sp_idx + 1:].strip())
+            except ValueError:
+                continue
+            if "{" in metric_part and metric_part.endswith("}"):
+                b_idx = metric_part.index("{")
+                mname = metric_part[:b_idx]
+                lbls = {k: v.replace('\\"', '"').replace('\\\\', '\\') for k, v in label_re.findall(metric_part[b_idx + 1:-1])}
+            else:
+                mname = metric_part
+                lbls = {}
+
+            if mname in ("windows_cs_hostname", "windows_os_hostname") and lbls.get("hostname"):
+                hostname = lbls["hostname"]
+            elif mname == "windows_os_info":
+                os_cap = lbls.get("product") or os_cap
+                os_ver = lbls.get("version") or os_ver
+            elif mname in ("windows_system_system_up_time", "windows_system_boot_time_timestamp"):
+                uptime_raw = val
+            elif mname == "windows_cs_logical_processors":
+                cores_val = int(val)
+            elif mname == "windows_cpu_logical_processor" and lbls.get("core"):
+                cpu_cores_set.add(lbls["core"])
+            elif mname in ("windows_os_visible_memory_bytes", "windows_cs_physical_memory_bytes", "windows_memory_physical_total_bytes"):
+                if val > mem_total_b:
+                    mem_total_b = val
+            elif mname in ("windows_os_physical_memory_free_bytes", "windows_memory_physical_free_bytes", "windows_memory_available_bytes"):
+                if val > mem_free_b:
+                    mem_free_b = val
+            elif mname == "windows_logical_disk_size_bytes":
+                vol = lbls.get("volume", "")
+                if vol and "harddiskvolume" not in vol.lower():
+                    disk_size[vol] = val
+            elif mname == "windows_logical_disk_free_bytes":
+                vol = lbls.get("volume", "")
+                if vol and "harddiskvolume" not in vol.lower():
+                    disk_free[vol] = val
+            elif mname == "windows_service_info":
+                sn = lbls.get("service") or lbls.get("name") or ""
+                if sn:
+                    svc_meta[sn] = {
+                        "display_name": lbls.get("display_name") or sn,
+                        "path_name": lbls.get("path_name") or "",
+                    }
+            elif mname == "windows_service_process":
+                sn = lbls.get("service") or lbls.get("name") or ""
+                pid_s = lbls.get("process_id") or ""
+                if sn and pid_s.isdigit():
+                    svc_pids[sn] = int(pid_s)
+            elif mname == "windows_service_state":
+                sn = lbls.get("service") or lbls.get("name") or ""
+                st = (lbls.get("state") or "").lower()
+                if sn and st == "running" and val >= 0.5:
+                    svc_running[sn] = True
+                elif sn and sn not in svc_running:
+                    svc_running[sn] = False
+            elif mname in ("windows_cpu_time_total", "windows_cpu_time_seconds_total"):
+                core = lbls.get("core", "")
+                mode = (lbls.get("mode") or "").lower()
+                if core:
+                    cpu_cores_set.add(core)
+                if mode:
+                    cpu_modes[mode] = cpu_modes.get(mode, 0.0) + val
+            elif mname in ("windows_tcp_connections_established", "windows_tcp_connection_state"):
+                has_tcp_metric = True
+                if not lbls.get("state") or lbls.get("state") == "established":
+                    tcp_estab_v = int(val)
+            elif mname == "windows_net_current_bandwidth_bytes":
+                nic = lbls.get("nic", "")
+                if nic:
+                    nic_bw[nic] = val
+            elif mname == "windows_net_bytes_received_total":
+                nic = lbls.get("nic", "")
+                if nic:
+                    nic_rx[nic] = val
+            elif mname == "windows_net_bytes_sent_total":
+                nic = lbls.get("nic", "")
+                if nic:
+                    nic_tx[nic] = val
+            elif mname == "windows_net_nic_address_info":
+                nic = lbls.get("nic", "")
+                addr = lbls.get("address", "")
+                if nic and addr and lbls.get("family", "ipv4").lower() == "ipv4":
+                    nic_ips.setdefault(nic, [])
+                    if addr not in nic_ips[nic]:
+                        nic_ips[nic].append(addr)
+            elif mname == "windows_net_nic_operation_status":
+                nic = lbls.get("nic", "")
+                if nic and (lbls.get("status") or "").lower() == "up":
+                    nic_up[nic] = val >= 0.5
+
+        uptime_sec = int(max(0, now_ts - uptime_raw)) if uptime_raw > 1_000_000_000 else int(max(0, uptime_raw))
+        mem_used_b = max(0.0, mem_total_b - mem_free_b)
+        mem_tot_gb = round(mem_total_b / (1024 ** 3), 2) if mem_total_b > 0 else 0.0
+        mem_usd_gb = round(mem_used_b / (1024 ** 3), 2) if mem_total_b > 0 else 0.0
+        mem_p = round((mem_used_b / mem_total_b) * 100.0, 1) if mem_total_b > 0 else 0.0
+
+        d_list = []
+        for vol, tot_b in sorted(disk_size.items()):
+            if tot_b <= 0:
+                continue
+            fr_b = disk_free.get(vol, 0.0)
+            us_b = max(0.0, tot_b - fr_b)
+            mnt = f"{vol}\\" if not vol.endswith("\\") else vol
+            d_list.append({
+                "mount": mnt,
+                "label": "",
+                "used_gb": round(us_b / (1024 ** 3), 2),
+                "total_gb": round(tot_b / (1024 ** 3), 2),
+                "percent": round((us_b / tot_b) * 100.0, 1),
+            })
+
+        s_list = [
+            {
+                "name": sn,
+                "display_name": svc_meta.get(sn, {}).get("display_name", sn),
+                "path_name": svc_meta.get(sn, {}).get("path_name", ""),
+                "state": "Running" if is_up else "Stopped",
+                "pid": svc_pids.get(sn, 0),
+            }
+            for sn, is_up in svc_running.items()
+        ]
+        p_list = [
+            {"pid": svc_pids[sn], "name": svc_meta.get(sn, {}).get("display_name", sn), "cpu_sec": 0.0, "mem_mb": 0.0}
+            for sn in svc_running
+            if svc_running[sn] and svc_pids.get(sn, 0) > 0
+        ]
+        n_list = []
+        for idx_i, nic in enumerate(sorted(set(nic_bw.keys()) | set(nic_rx.keys()) | set(nic_ips.keys())), 1):
+            is_up = nic_up.get(nic, True)
+            n_list.append({
+                "index": str(idx_i), "name": nic, "ips": nic_ips.get(nic, []), "speed_mbps": int((nic_bw.get(nic, 0) * 8) / 1_000_000),
+                "admin_status": "up" if is_up else "down", "oper_status": "up" if is_up else "down",
+                "in_bytes": int(nic_rx.get(nic, 0)), "out_bytes": int(nic_tx.get(nic, 0)),
+            })
+
+        return {
+            "hostname": hostname or target.get("name") or host,
+            "os_caption": os_cap,
+            "os_version": os_ver,
+            "uptime_seconds": uptime_sec,
+            "cpu_cores": cores_val or len(cpu_cores_set) or 1,
+            "cpu_modes": cpu_modes,
+            "cpu_percent": 0.0,
+            "memory_percent": mem_p,
+            "memory_used_gb": mem_usd_gb,
+            "memory_total_gb": mem_tot_gb,
+            "disks": d_list,
+            "services": s_list,
+            "processes": p_list,
+            "tcp_states": {"established": tcp_estab_v, "listen": 0, "close_wait": 0, "syn_recv": 0, "time_wait": 0},
+            "has_tcp_sessions": has_tcp_metric,
+            "tcp_ports": [],
+            "udp_ports": [],
+            "interfaces": n_list,
+        }
+
+    try:
+        t_start_scrape = time.monotonic()
+        async with httpx.AsyncClient(verify=False, auth=basic_auth, timeout=httpx.Timeout(float(timeout_sec), connect=10.0)) as client:
+            resp = await client.get(url, headers=headers)
+            if resp.status_code == 404:
+                prom_url = f"{base_url}/metrics"
+                prom_hdrs = {"Accept": "text/plain"}
+                if token and not exp_user:
+                    prom_hdrs["Authorization"] = f"Bearer {token}"
+                prom_resp = await client.get(prom_url, headers=prom_hdrs)
+                if prom_resp.status_code == 401:
+                    raise ConnectionError("Windows Exporter rejected Bearer Token (401 Unauthorized).")
+                if prom_resp.status_code == 403:
+                    raise ConnectionError("Windows Exporter blocked this N-Monitor IP (403 Forbidden).")
+                if prom_resp.status_code >= 400:
+                    raise ConnectionError(f"Windows Exporter returned HTTP {prom_resp.status_code}: {prom_resp.text[:160]}")
+                data = _parse_prom_metrics(prom_resp.text)
+                prev_modes = prev.get("cpu_raw_counters") or {}
+                cur_modes = data.get("cpu_modes") or {}
+                if not prev_modes and cur_modes and (time.monotonic() - t_start_scrape) < 5.0:
+                    await asyncio.sleep(0.35)
+                    prom_resp2 = await client.get(prom_url, headers=prom_hdrs)
+                    if prom_resp2.status_code == 200:
+                        data2 = _parse_prom_metrics(prom_resp2.text)
+                        prev_modes = cur_modes
+                        cur_modes = data2.get("cpu_modes") or {}
+                        data["cpu_modes"] = cur_modes
+                if prev_modes and cur_modes:
+                    d_tot = sum(max(0.0, cur_modes.get(k, 0.0) - prev_modes.get(k, 0.0)) for k in set(cur_modes) | set(prev_modes))
+                    d_idle = max(0.0, cur_modes.get("idle", 0.0) - prev_modes.get("idle", 0.0))
+                    if d_tot > 0:
+                        data["cpu_percent"] = round(max(0.0, min(100.0, ((d_tot - d_idle) / d_tot) * 100.0)), 1)
+            else:
+                if resp.status_code == 401:
+                    raise ConnectionError("Windows Exporter rejected Bearer Token (401 Unauthorized).")
+                if resp.status_code == 403:
+                    raise ConnectionError("Windows Exporter blocked this N-Monitor IP (403 Forbidden — check allowed_ips).")
+                if resp.status_code >= 400:
+                    raise ConnectionError(f"Windows Exporter returned HTTP {resp.status_code}: {resp.text[:160]}")
+                data = resp.json()
+    except Exception as exc:
+        err_desc = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+        msg = f"Windows Exporter unreachable at {url}: {err_desc}"
+        cloud_err = _match_local_cloud_instance(host, target.get("name") or "")
+        err_disp_name = cloud_err.get("instance_name") or target.get("name") or host
+        new_events = list(prev.get("events") or [])
+        if prev.get("status") != "Down":
+            new_events.insert(0, {"timestamp": now_ts, "time_iso": now_iso, "type": "UNREACHABLE", "subject": err_disp_name, "detail": str(exc)})
+        if not is_probe:
+            record_monitoring_event(
+                category="SNMP", resource_type="SNMP Host", resource_id=t_id,
+                resource_name=err_disp_name, action="DOWN", severity="critical",
+                summary=f"{err_disp_name} ({host}): Windows Exporter Unreachable",
+                details=msg, source="windows_exporter", ts=now_ts, environment=env_role,
+                meta={"raw_resource_id": cloud_err.get("instance_id") or host, "host": host, "os_name": "Windows"},
+            )
+        return {
+            "id": t_id, "name": target.get("name") or host, "sys_name": prev.get("sys_name") or target.get("name") or host,
+            "sys_descr": prev.get("sys_descr") or "", "host": host, "port": port,
+            "os_type": "Windows", "snmp_version": "exporter", "role": env_role,
+            "enabled": bool(target.get("enabled", True)), "status": "Down",
+            "status_summary": "Windows Exporter Unreachable", "error": msg,
+            "timeout_error": "timed out" in str(exc).lower() or "timeout" in str(exc).lower(),
+            "uptime": prev.get("uptime") or "N/A", "uptime_ticks": prev.get("uptime_ticks") or 0,
+            "last_reboot_iso": prev.get("last_reboot_iso") or "-", "last_reboot_reason": prev.get("last_reboot_reason") or "",
+            "last_down_reason": msg, "last_down_iso": now_iso,
+            "cpu_percent": 0.0, "memory_percent": 0.0, "memory_used_gb": 0.0, "memory_total_gb": 0.0,
+            "sessions_established": 0, "disks": [], "block_devices": [],
+            "service_checks": prev.get("service_checks") or [], "port_checks": prev.get("port_checks") or [],
+            "discovered_ports": [], "top_processes": [], "total_processes": 0, "interfaces": [],
+            "cpu_time_series": prev.get("cpu_time_series") or [], "mem_time_series": prev.get("mem_time_series") or [],
+            "session_time_series": prev.get("session_time_series") or [],
+            "service_pid_map": prev.get("service_pid_map") or {}, "service_state_map": prev.get("service_state_map") or {},
+            "if_counters": prev.get("if_counters") or {}, "events": new_events[:60],
+            "last_polled_ts": now_ts, "last_polled_iso": now_iso,
+        }
+
+    sys_name = str(data.get("hostname") or target.get("name") or host)
+    os_cap = str(data.get("os_caption") or "Windows Server")
+    os_ver = str(data.get("os_version") or "")
+    sys_descr = f"{os_cap} ({os_ver})".strip()
+    uptime_sec = int(data.get("uptime_seconds") or 0)
+    uptime_ticks = uptime_sec * 100
+    uptime_str = _format_uptime(uptime_ticks)
+    cpu_pct = round(float(data.get("cpu_percent") or 0.0), 1)
+    cpu_cores = int(data.get("cpu_cores") or 1)
+    mem_pct = round(float(data.get("memory_percent") or 0.0), 1)
+    mem_used_gb = round(float(data.get("memory_used_gb") or 0.0), 2)
+    mem_total_gb = round(float(data.get("memory_total_gb") or 0.0), 2)
+    raw_disks = data.get("disks") or []
+    disks = []
+    for dk in raw_disks:
+        if not isinstance(dk, dict):
+            continue
+        tot_g = float(dk.get("total_gb") or 0.0)
+        if dk.get("used_gb") is not None:
+            usd_g = float(dk.get("used_gb") or 0.0)
+        elif dk.get("free_gb") is not None and tot_g > 0:
+            usd_g = max(0.0, tot_g - float(dk.get("free_gb") or 0.0))
+        else:
+            usd_g = 0.0
+        pct_d = float(dk.get("percent")) if dk.get("percent") is not None else (round((usd_g / tot_g) * 100.0, 1) if tot_g > 0 else 0.0)
+        disks.append({
+            "mount": str(dk.get("mount") or dk.get("volume") or "C:\\"),
+            "label": str(dk.get("label") or ""),
+            "used_gb": round(usd_g, 2),
+            "total_gb": round(tot_g, 2),
+            "percent": round(pct_d, 1),
+        })
+    st_tot = data.get("tcp_states") or {"established": 0, "listen": 0, "close_wait": 0, "syn_recv": 0, "time_wait": 0}
+    tcp_estab = int(st_tot.get("established") or 0)
+
+    port_map: Dict[int, Dict[str, int]] = {}
+    for tp in (data.get("tcp_ports") or []):
+        lp = int(tp.get("port") or 0)
+        if lp > 0:
+            port_map[lp] = {
+                "listen": int(tp.get("listen") or 0),
+                "established": int(tp.get("established") or 0),
+                "close_wait": int(tp.get("close_wait") or 0),
+                "syn_recv": int(tp.get("syn_recv") or 0),
+            }
+    udp_set = {int(u) for u in (data.get("udp_ports") or []) if str(u).isdigit()}
+    hung_thresh = int(gcfg.get("hung_socket_threshold") or 25)
+    mon_ports = {int(x) for x in (target.get("monitored_ports") or []) if str(x).isdigit()}
+
+    # If exporter didn't provide per-port TCP table (e.g. Prometheus windows_exporter),
+    # concurrently probe required + monitored + standard Windows/server TCP ports.
+    if not port_map:
+        common_win_ports = {
+            21, 22, 23, 25, 53, 80, 88, 110, 135, 139, 143, 389, 443, 445, 464, 465,
+            587, 636, 993, 995, 1433, 1434, 1521, 2179, 2375, 2376, 3000, 3268, 3269,
+            3306, 3389, 5000, 5432, 5672, 5900, 5985, 5986, 6379, 8000, 8080, 8443,
+            9000, 9090, 9100, 9182, 9200, 27017, int(port),
+        }
+        probe_ports = sorted(set(req_ports) | mon_ports | common_win_ports)
+        if probe_ports:
+            async def _tcp_probe(tp_num: int) -> Tuple[int, bool]:
+                try:
+                    _r, _w = await asyncio.wait_for(asyncio.open_connection(host, tp_num), timeout=1.0)
+                    _w.close()
+                    try:
+                        await _w.wait_closed()
+                    except Exception:
+                        pass
+                    return tp_num, True
+                except Exception:
+                    return tp_num, False
+
+            probe_res = await asyncio.gather(*(_tcp_probe(p) for p in probe_ports))
+            req_or_mon = set(req_ports) | mon_ports
+            for p_num, is_open in probe_res:
+                if is_open or p_num in req_or_mon:
+                    port_map[p_num] = {
+                        "listen": 1 if is_open else 0,
+                        "established": 0,
+                        "close_wait": 0,
+                        "syn_recv": 0,
+                    }
+
+    all_ports = sorted(set(req_ports) | mon_ports | {p for p, v in port_map.items() if v["listen"] > 0} | udp_set)
+    port_checks = []
+    for rp in all_ports:
+        ps = port_map.get(rp, {"listen": 0, "established": 0, "close_wait": 0, "syn_recv": 0})
+        is_udp = rp in udp_set
+        is_listen = ps["listen"] > 0 or is_udp
+        stalled = ps["close_wait"] + ps["syn_recv"]
+        pst = "Stopped" if not is_listen else ("Hung" if stalled >= hung_thresh else "Listening")
+        port_checks.append({
+            "port": rp, "protocol": "UDP" if (is_udp and ps["listen"] == 0) else "TCP",
+            "status": pst, "required": rp in req_ports, "monitored": rp in mon_ports,
+            "established": ps["established"], "close_wait": ps["close_wait"], "syn_recv": ps["syn_recv"],
+        })
+    discovered_ports = sorted(
+        [{"port": lp, "established": inf["established"], "close_wait": inf["close_wait"]} for lp, inf in port_map.items() if inf["listen"] > 0],
+        key=lambda x: x["port"],
+    )
+    if not st_tot.get("listen") and discovered_ports:
+        st_tot["listen"] = len(discovered_ports)
+
+    win_svcs = data.get("services") or []
+    win_procs = data.get("processes") or []
+    proc_by_pid = {int(p.get("pid") or 0): p for p in win_procs if p.get("pid")}
+    service_checks = []
+    for svc_name in req_services:
+        needle = svc_name.lower()
+        matched_svcs = [
+            s for s in win_svcs
+            if needle in str(s.get("name") or "").lower()
+            or needle in str(s.get("display_name") or "").lower()
+            or needle in str(s.get("path_name") or "").lower()
+        ]
+        matched_procs = [p for p in win_procs if needle in str(p.get("name") or "").lower()]
+        running_pids = sorted({int(s.get("pid") or 0) for s in matched_svcs if str(s.get("state") or "").lower() == "running" and int(s.get("pid") or 0) > 0} | {int(p.get("pid") or 0) for p in matched_procs if int(p.get("pid") or 0) > 0})
+        is_running = any(str(s.get("state") or "").lower() == "running" for s in matched_svcs) or len(matched_procs) > 0
+        mem_mb = round(sum(float(proc_by_pid.get(pid, {}).get("mem_mb") or 0.0) for pid in running_pids), 1)
+        cpu_s = round(sum(float(proc_by_pid.get(pid, {}).get("cpu_sec") or 0.0) for pid in running_pids), 1)
+        service_checks.append({
+            "name": svc_name,
+            "status": "Running" if is_running else "Stopped",
+            "ports": _match_listening_ports_static(svc_name, set(port_map.keys()) | udp_set),
+            "process_count": len(running_pids) if running_pids else len(matched_svcs),
+            "pids": running_pids[:8],
+            "mem_mb": mem_mb,
+            "cpu_sec": cpu_s,
+        })
+
+    top_processes = sorted(win_procs, key=lambda p: (float(p.get("mem_mb") or 0), float(p.get("cpu_sec") or 0)), reverse=True)[:40]
+    prev_if_counters = prev.get("if_counters") or {}
+    prev_polled_ts = int(prev.get("last_polled_ts") or 0)
+    dt_sec = max(1, now_ts - prev_polled_ts) if prev_polled_ts > 0 else 0
+    cur_if_counters: Dict[str, Dict[str, int]] = {}
+    interfaces = []
+    for nic in (data.get("interfaces") or []):
+        nic_idx = str(nic.get("index") or "")
+        nic_name = str(nic.get("name") or nic.get("descr") or "NIC")
+        sp_mbps = int(nic.get("speed_mbps") or 0)
+        sp_str = f"{round(sp_mbps / 1000, 1):g} Gbps" if sp_mbps >= 1000 else (f"{sp_mbps} Mbps" if sp_mbps > 0 else "-")
+        op_st = str(nic.get("oper_status") or "up").lower()
+        st_label = "Up" if op_st == "up" else "Down"
+        in_b = int(nic.get("in_bytes") or 0)
+        out_b = int(nic.get("out_bytes") or 0)
+        cur_if_counters[nic_idx or nic_name] = {"in": in_b, "out": out_b}
+        rx_mbps = 0.0
+        tx_mbps = 0.0
+        p_cnt = prev_if_counters.get(nic_idx or nic_name)
+        if p_cnt and dt_sec > 0:
+            d_in = max(0, in_b - int(p_cnt.get("in") or 0))
+            d_out = max(0, out_b - int(p_cnt.get("out") or 0))
+            rx_mbps = round((d_in * 8) / (dt_sec * 1_000_000), 3)
+            tx_mbps = round((d_out * 8) / (dt_sec * 1_000_000), 3)
+        interfaces.append({
+            "index": nic_idx,
+            "name": nic_name,
+            "ips": nic.get("ips") or [],
+            "mtu": 1500,
+            "speed": sp_str,
+            "speed_mbps": sp_mbps,
+            "status": st_label,
+            "admin_status": str(nic.get("admin_status") or "up"),
+            "oper_status": op_st,
+            "rx_mbps": rx_mbps,
+            "tx_mbps": tx_mbps,
+            "in_mbps": rx_mbps,
+            "out_mbps": tx_mbps,
+            "in_errors": 0, "out_errors": 0, "in_discards": 0, "out_discards": 0,
+        })
+
+    cloud_match = _match_local_cloud_instance(host, sys_name)
+    disp_host_name = cloud_match.get("instance_name") or target.get("name") or sys_name or host
+    stopped_svcs = [s for s in service_checks if s["status"] == "Stopped"]
+    stopped_ports = [p for p in port_checks if p.get("required") and p["status"] == "Stopped"]
+    reasons = []
+    if stopped_svcs:
+        reasons.append(f"{len(stopped_svcs)} Service(s) Stopped")
+    if stopped_ports:
+        reasons.append(f"{len(stopped_ports)} Port(s) Stopped")
+    if cpu_pct >= float(gcfg.get("cpu_crit_pct") or 90):
+        reasons.append(f"CPU Critical ({cpu_pct}%)")
+    if mem_pct >= float(gcfg.get("mem_crit_pct") or 95):
+        reasons.append(f"Memory Critical ({mem_pct}%)")
+    overall_status = "Critical" if (stopped_svcs or stopped_ports or cpu_pct >= float(gcfg.get("cpu_crit_pct") or 90) or mem_pct >= float(gcfg.get("mem_crit_pct") or 95)) else (
+        "Warning" if (cpu_pct >= float(gcfg.get("cpu_warn_pct") or 75) or mem_pct >= float(gcfg.get("mem_warn_pct") or 80)) else "Healthy"
+    )
+
+    if not is_probe and t_id != "test":
+        _record_snmp_metric(t_id, now_ts, cpu_pct, mem_pct, tcp_estab)
+    pt_lbl = datetime.fromtimestamp(now_ts, timezone.utc).strftime("%H:%M:%S")
+    cpu_series = (list(prev.get("cpu_time_series") or []) + [{"ts": now_ts, "label": pt_lbl, "value": cpu_pct}])[-60:]
+    mem_series = (list(prev.get("mem_time_series") or []) + [{"ts": now_ts, "label": pt_lbl, "value": mem_pct}])[-60:]
+    sess_series = (list(prev.get("session_time_series") or []) + [{"ts": now_ts, "label": pt_lbl, "value": tcp_estab}])[-60:]
+    last_reboot_ts = now_ts - uptime_sec if uptime_sec > 0 else 0
+    last_reboot_iso = datetime.fromtimestamp(last_reboot_ts, timezone.utc).strftime("%Y-%m-%d %H:%M:%S") if last_reboot_ts > 0 else "-"
+
+    return {
+        "id": t_id, "name": disp_host_name, "sys_name": sys_name, "sys_descr": sys_descr,
+        "sys_location": "Windows Exporter", "host": host, "port": port,
+        "instance_id": cloud_match.get("instance_id") or "", "region": cloud_match.get("region") or "",
+        "availability_zone": cloud_match.get("availability_zone") or "", "os_info": os_cap,
+        "account_name": cloud_match.get("account_name") or "", "account_id": cloud_match.get("account_id") or "",
+        "os_type": "Windows", "snmp_version": "exporter", "role": env_role,
+        "enabled": bool(target.get("enabled", True)), "status": overall_status,
+        "status_summary": " | ".join(reasons) if reasons else f"All {len(service_checks)} Services & {len(port_checks)} Ports OK",
+        "error": None, "uptime": uptime_str, "uptime_ticks": uptime_ticks,
+        "last_reboot_iso": last_reboot_iso, "last_reboot_reason": "", "last_down_reason": "", "last_down_iso": "",
+        "host_restarted": False, "cpu_percent": cpu_pct, "cpu_cores": cpu_cores,
+        "cpu_user": None, "cpu_sys": None, "cpu_raw_counters": data.get("cpu_modes") or {},
+        "load_avg": {"m1": None, "m5": None, "m15": None},
+        "memory_percent": mem_pct, "memory_used_gb": mem_used_gb, "memory_total_gb": mem_total_gb,
+        "sessions_established": tcp_estab, "tcp_state_totals": st_tot,
+        "disks": disks, "block_devices": [], "service_checks": service_checks,
+        "port_checks": port_checks, "discovered_ports": discovered_ports,
+        "top_processes": top_processes, "total_processes": len(win_procs),
+        "interfaces": interfaces, "fg_data": {},
+        "cpu_time_series": cpu_series, "mem_time_series": mem_series, "session_time_series": sess_series,
+        "service_pid_map": {}, "service_state_map": {}, "port_state_map": {}, "active_alerts": [],
+        "has_tcp_sessions": bool(data.get("has_tcp_sessions", bool(data.get("tcp_ports")))),
+        "if_counters": cur_if_counters, "events": list(prev.get("events") or [])[:60],
+        "last_polled_ts": now_ts, "last_polled_iso": now_iso,
+    }
+
+
+def _match_listening_ports_static(svc_name: str, listening_set: set) -> List[int]:
+    low_n = (svc_name or "").lower()
+    found: List[int] = []
+    for svc_k, kports in KNOWN_SERVICE_PORTS.items():
+        if svc_k in low_n:
+            for kp in kports:
+                if kp in listening_set and kp not in found:
+                    found.append(kp)
+    return sorted(found)
+
+
 async def poll_single_snmp_target(
     target: Dict[str, Any],
     prev_entry: Optional[Dict[str, Any]] = None,
@@ -774,39 +1313,49 @@ async def _poll_single_snmp_target_impl(
             "last_polled_iso": now_iso,
         }
 
+    if (target.get("snmp_version") or "").lower() == "exporter":
+        return await _poll_windows_exporter_target(target, prev_entry=prev_entry, is_probe=is_probe)
+
     engine = SnmpEngine()
     auth_data = _build_auth_data(target)
     try:
         pkt_timeout = 4.0 if timeout_sec >= 60 else 3.0
         transport = await UdpTransportTarget.create((host, port), timeout=pkt_timeout, retries=1)
-        # 1. Core System + UCD Scalars + TCP Established
-        err_ind, err_stat, _err_idx, sys_vbs = await get_cmd(
-            engine,
-            auth_data,
-            transport,
-            ContextData(),
+        # 1. Core System + UCD Scalars (Linux) + TCP Established
+        is_windows = (target.get("os_type") or "").lower() == "windows"
+        core_oids = [
             ObjectType(ObjectIdentity(OID_SYS_DESCR)),
             ObjectType(ObjectIdentity(OID_SYS_OBJECT_ID)),
             ObjectType(ObjectIdentity(OID_SYS_UPTIME)),
             ObjectType(ObjectIdentity(OID_SYS_NAME)),
             ObjectType(ObjectIdentity(OID_SYS_LOCATION)),
             ObjectType(ObjectIdentity(OID_TCP_CURR_ESTAB)),
-            ObjectType(ObjectIdentity(OID_UCD_CPU_IDLE)),
-            ObjectType(ObjectIdentity(OID_UCD_CPU_USER)),
-            ObjectType(ObjectIdentity(OID_UCD_CPU_SYS)),
-            ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_USER)),
-            ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_NICE)),
-            ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_SYS)),
-            ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_IDLE)),
-            ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_WAIT)),
-            ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_SOFTIRQ)),
-            ObjectType(ObjectIdentity(OID_UCD_LOAD_1)),
-            ObjectType(ObjectIdentity(OID_UCD_LOAD_5)),
-            ObjectType(ObjectIdentity(OID_UCD_LOAD_15)),
-            ObjectType(ObjectIdentity(OID_UCD_MEM_TOTAL)),
-            ObjectType(ObjectIdentity(OID_UCD_MEM_AVAIL)),
-            ObjectType(ObjectIdentity(OID_UCD_MEM_BUFFER)),
-            ObjectType(ObjectIdentity(OID_UCD_MEM_CACHED)),
+        ]
+        if not is_windows:
+            core_oids.extend([
+                ObjectType(ObjectIdentity(OID_UCD_CPU_IDLE)),
+                ObjectType(ObjectIdentity(OID_UCD_CPU_USER)),
+                ObjectType(ObjectIdentity(OID_UCD_CPU_SYS)),
+                ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_USER)),
+                ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_NICE)),
+                ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_SYS)),
+                ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_IDLE)),
+                ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_WAIT)),
+                ObjectType(ObjectIdentity(OID_UCD_CPU_RAW_SOFTIRQ)),
+                ObjectType(ObjectIdentity(OID_UCD_LOAD_1)),
+                ObjectType(ObjectIdentity(OID_UCD_LOAD_5)),
+                ObjectType(ObjectIdentity(OID_UCD_LOAD_15)),
+                ObjectType(ObjectIdentity(OID_UCD_MEM_TOTAL)),
+                ObjectType(ObjectIdentity(OID_UCD_MEM_AVAIL)),
+                ObjectType(ObjectIdentity(OID_UCD_MEM_BUFFER)),
+                ObjectType(ObjectIdentity(OID_UCD_MEM_CACHED)),
+            ])
+        err_ind, err_stat, _err_idx, sys_vbs = await get_cmd(
+            engine,
+            auth_data,
+            transport,
+            ContextData(),
+            *core_oids,
         )
         if err_ind or err_stat:
             err_text = str(err_ind or err_stat)
@@ -1066,8 +1615,9 @@ async def _poll_single_snmp_target_impl(
                 # Fixed / removable / network disk mount or volume
                 if descr.startswith(("/", "C:", "D:", "E:")) or ":\\" in descr:
                     if not any(descr.startswith(skip) for skip in ("/sys", "/proc", "/dev", "/run", "/boot/efi")):
+                        clean_mount = re.sub(r"^([A-Za-z]:\\)\s*Label:.*$", r"\1", descr).strip() or descr
                         disks.append({
-                            "mount": descr,
+                            "mount": clean_mount,
                             "used_gb": round(used_bytes / (1024 ** 3), 2),
                             "total_gb": round(total_bytes / (1024 ** 3), 2),
                             "percent": pct,
@@ -1813,10 +2363,14 @@ async def poll_all_snmp_targets() -> Dict[str, Any]:
 def get_snmp_dashboard_payload(window_seconds: int = 86400) -> Dict[str, Any]:
     targets = load_snmp_targets()
     gcfg = load_snmp_config()
+    disk_cache = load_snmp_cache()
+    if disk_cache:
+        snmp_live_cache.clear()
+        snmp_live_cache.update(disk_cache)
     win = max(300, min(RETENTION_30D_SECONDS, int(window_seconds or 86400)))
     entries: List[Dict[str, Any]] = []
     for t in targets:
-        live = dict(snmp_live_cache.get(t["id"]) or {})
+        live = dict(disk_cache.get(t["id"]) or snmp_live_cache.get(t["id"]) or {})
         db_series = _query_snmp_metrics(t["id"], win)
         if db_series["cpu_time_series"]:
             live["cpu_time_series"] = db_series["cpu_time_series"]
@@ -1938,6 +2492,9 @@ class SnmpTargetPayload(BaseModel):
     v3_auth_key: str = ""
     v3_priv_proto: str = "AES128"
     v3_priv_key: str = ""
+    exporter_username: str = ""
+    exporter_token: str = ""
+    exporter_tls: bool = False
     role: str = "Production"
     use_global_defaults: bool = True
     required_services: List[str] = []
@@ -1955,6 +2512,18 @@ class SnmpGlobalConfigPayload(BaseModel):
     hung_socket_threshold: int = 25
     default_services: List[Dict[str, Any]]
     default_ports: List[Dict[str, Any]]
+
+
+@snmp_router.get("/api/snmp/windows-exporter/{filename}")
+def api_get_windows_exporter_file(filename: str):
+    allowed = {"nmon_windows_exporter.ps1", "install-nmon-exporter.ps1"}
+    if filename not in allowed:
+        raise HTTPException(status_code=404, detail="File not found")
+    fpath = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "windows-exporter", filename)
+    if not os.path.exists(fpath):
+        raise HTTPException(status_code=404, detail="Exporter script not found on server")
+    with open(fpath, "r", encoding="utf-8") as f:
+        return PlainTextResponse(f.read(), media_type="text/plain; charset=utf-8")
 
 
 @snmp_router.get("/api/snmp/targets")
@@ -2072,6 +2641,8 @@ async def api_update_snmp_target(target_id: str, payload: SnmpTargetPayload):
                     upd["v3_auth_key"] = t.get("v3_auth_key", "")
                 if not upd.get("v3_priv_key"):
                     upd["v3_priv_key"] = t.get("v3_priv_key", "")
+            if upd.get("snmp_version") == "exporter" and (not upd.get("exporter_token") or upd.get("exporter_token") == "***"):
+                upd["exporter_token"] = t.get("exporter_token", "")
             upd["id"] = target_id
             upd["created_at"] = t.get("created_at", "")
             targets[i] = upd
@@ -2151,6 +2722,9 @@ async def api_poll_one_snmp_target(target_id: str):
     target = next((t for t in targets if t.get("id") == target_id), None)
     if not target:
         raise HTTPException(status_code=404, detail="SNMP target not found.")
+    disk_cache = load_snmp_cache()
+    if disk_cache:
+        snmp_live_cache.update(disk_cache)
     live = await poll_single_snmp_target(target, prev_entry=snmp_live_cache.get(target_id))
     snmp_live_cache[target_id] = live
     save_snmp_cache(snmp_live_cache)

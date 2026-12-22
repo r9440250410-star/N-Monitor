@@ -34,7 +34,7 @@ from aws_db_collector import sync_aws_account_databases
 from aws_lb_collector import sync_aws_account_lb
 from aws_storage_collector import sync_aws_account_storage
 from monitoring_store import check_cloud_instance_thresholds, purge_cloud_baseline, record_aws_cache_diff, record_monitoring_event
-from secrets_crypto import decrypt_dict_fields, encrypt_dict_fields
+from secrets_crypto import decrypt_dict_fields, encrypt_dict_fields, preserve_locked_fields_from_file
 from tenant_context import TenantPath, reset_current_account_id, set_current_account_id
 from user_auth import list_active_account_ids
 
@@ -83,7 +83,8 @@ def load_aws_accounts() -> List[Dict[str, Any]]:
 
 
 def save_aws_accounts(items: List[Dict[str, Any]]) -> None:
-    _atomic_write_json(AWS_ACCOUNTS_FILE, encrypt_dict_fields(items, ("secret_access_key",)))
+    safe = preserve_locked_fields_from_file(AWS_ACCOUNTS_FILE, items, ("secret_access_key",))
+    _atomic_write_json(AWS_ACCOUNTS_FILE, encrypt_dict_fields(safe, ("secret_access_key",)))
 
 
 def empty_aws_vpc_cache() -> Dict[str, Any]:
@@ -721,9 +722,9 @@ def _refresh_aws_ec2_metrics_blocking() -> None:
                 "memory_percent",
                 "network_in_bytes",
                 "network_out_bytes",
-                "disk_read_bytes",
-                "disk_write_bytes",
-                "status_check_failed",
+                "network_packets_in",
+                "network_packets_out",
+                "metrics_history",
                 "metrics_updated_at",
             ):
                 if k in met:
@@ -749,6 +750,9 @@ async def _periodic_aws_metrics_loop() -> None:
 
 
 async def _sync_one_tenant_aws(acct_id: str, sem: asyncio.Semaphore) -> None:
+    from secrets_crypto import is_tenant_dek_locked
+    if is_tenant_dek_locked(acct_id):
+        return
     async with sem:
         ctx_tok = set_current_account_id(acct_id)
         try:

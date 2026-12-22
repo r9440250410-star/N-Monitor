@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from fastapi import APIRouter, Body, Query
-from tenant_context import TenantPath
+from tenant_context import TenantPath, tenant_path
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MONITORING_DB = TenantPath("monitoring_events.db")
@@ -766,8 +766,63 @@ def _extract_snapshot(item: Dict[str, Any], resource_type: str) -> Dict[str, Any
         snap["ipv4_ip"] = str(item.get("ipv4_address") or "")
         snap["rules_count"] = len(item.get("security_rules") or [])
     elif resource_type == "WAF Firewall":
-        snap["policy_name"] = str(item.get("policy_name") or item.get("web_app_firewall_policy_id") or "")
-        snap["attached_lbs_count"] = len(item.get("load_balancers") or [])
+        pol = item.get("policy") if isinstance(item.get("policy"), dict) else {}
+        snap["policy_name"] = str(pol.get("display_name") or item.get("policy_name") or item.get("web_app_firewall_policy_id") or "")
+        snap["default_access_action"] = str(pol.get("default_access_action") or "")
+        snap["attached_lb"] = str(item.get("load_balancer_name") or item.get("load_balancer_id") or "")
+        ac_all = (pol.get("access_control_rules") or []) + (pol.get("response_access_control_rules") or [])
+        rl_all = pol.get("rate_limiting_rules") or []
+        pr_all = (pol.get("protection_rules") or []) + (pol.get("response_protection_rules") or [])
+        acts_all = pol.get("actions") or []
+        snap["access_rules_count"] = len(ac_all)
+        snap["rate_rules_count"] = len(rl_all)
+        snap["protection_rules_count"] = len(pr_all)
+        snap["actions_count"] = len(acts_all)
+        snap["access_rules_items"] = sorted(
+            f"{r.get('name') or ''}|{r.get('type') or ''}|{r.get('action_name') or ''}|{r.get('condition') or ''}"
+            for r in ac_all if isinstance(r, dict)
+        )
+        snap["rate_rules_items"] = sorted(
+            f"{r.get('name') or ''}|{r.get('action_name') or ''}|{','.join(str(x) for x in (r.get('configurations') or []))}|{r.get('condition') or ''}"
+            for r in rl_all if isinstance(r, dict)
+        )
+        snap["protection_rules_items"] = sorted(
+            f"{r.get('name') or ''}|{r.get('action_name') or ''}|{bool(r.get('is_body_inspection_enabled'))}|{r.get('protection_capabilities_count', len(r.get('protection_capabilities') or []))}"
+            for r in pr_all if isinstance(r, dict)
+        )
+        snap["actions_items"] = sorted(
+            f"{a.get('name') or ''}|{a.get('type') or ''}"
+            for a in acts_all if isinstance(a, dict)
+        )
+        snap["logs_status"] = ",".join(f"{l.get('log_group') or '-'}/{l.get('log_name')}:{l.get('status')}" for l in (item.get("lb_logs") or []))
+    elif resource_type == "WAF Policy":
+        pol = item.get("policy") if isinstance(item.get("policy"), dict) else item
+        ac_all = (pol.get("access_control_rules") or []) + (pol.get("response_access_control_rules") or [])
+        rl_all = pol.get("rate_limiting_rules") or []
+        pr_all = (pol.get("protection_rules") or []) + (pol.get("response_protection_rules") or [])
+        acts_all = pol.get("actions") or []
+        att_fws = item.get("attached_firewalls") or []
+        snap["default_access_action"] = str(pol.get("default_access_action") or "")
+        snap["attached_firewalls_items"] = sorted(
+            f"{fw.get('firewall_name') or fw.get('firewall_id') or ''}|{fw.get('load_balancer_name') or fw.get('load_balancer_id') or ''}"
+            for fw in att_fws if isinstance(fw, dict)
+        )
+        snap["access_rules_items"] = sorted(
+            f"{r.get('name') or ''}|{r.get('type') or ''}|{r.get('action_name') or ''}|{r.get('condition') or ''}"
+            for r in ac_all if isinstance(r, dict)
+        )
+        snap["rate_rules_items"] = sorted(
+            f"{r.get('name') or ''}|{r.get('action_name') or ''}|{','.join(str(x) for x in (r.get('configurations') or []))}|{r.get('condition') or ''}"
+            for r in rl_all if isinstance(r, dict)
+        )
+        snap["protection_rules_items"] = sorted(
+            f"{r.get('name') or ''}|{r.get('action_name') or ''}|{bool(r.get('is_body_inspection_enabled'))}|{r.get('protection_capabilities_count', len(r.get('protection_capabilities') or []))}"
+            for r in pr_all if isinstance(r, dict)
+        )
+        snap["actions_items"] = sorted(
+            f"{a.get('name') or ''}|{a.get('type') or ''}"
+            for a in acts_all if isinstance(a, dict)
+        )
     elif resource_type == "Identity Domain":
         snap["license_type"] = str(item.get("license_type") or "")
         snap["users_count"] = len(item.get("users") or [])
@@ -805,6 +860,11 @@ _ITEM_LABELS = {
     "objects_items": ("Added Object", "Removed Object"),
     "artifact_items": ("Published Artifact", "Removed Artifact"),
     "statement_items": ("Added Policy Statement", "Removed Policy Statement"),
+    "access_rules_items": ("Added WAF Access Rule", "Removed WAF Access Rule"),
+    "rate_rules_items": ("Added WAF Rate Rule", "Removed WAF Rate Rule"),
+    "protection_rules_items": ("Added WAF Protection Rule", "Removed WAF Protection Rule"),
+    "actions_items": ("Added WAF Action", "Removed WAF Action"),
+    "attached_firewalls_items": ("Attached Firewall/ALB", "Detached Firewall/ALB"),
 }
 
 
@@ -933,6 +993,7 @@ _OCI_DOMAIN_MAP: Dict[str, Tuple[str, List[Tuple[str, str]]]] = {
         [
             ("network_firewalls", "Network Firewall"),
             ("waf_firewalls", "WAF Firewall"),
+            ("waf_policies", "WAF Policy"),
             ("identity_domains", "Identity Domain"),
             ("network_sources", "Network Source"),
             ("iam_policies", "IAM Policy"),
@@ -1137,7 +1198,7 @@ def _extract_aws_snapshot(item: Dict[str, Any], resource_type: str) -> Dict[str,
 def _aws_account_label_map() -> Dict[str, str]:
     """Read configured AWS account_id -> account_label/display_name mapping."""
     out: Dict[str, str] = {}
-    cfg_path = os.path.join(BASE_DIR, "aws_accounts.json")
+    cfg_path = tenant_path("aws_accounts.json")
     try:
         if os.path.exists(cfg_path):
             with open(cfg_path, "r", encoding="utf-8") as f:
@@ -1152,7 +1213,7 @@ def _aws_account_label_map() -> Dict[str, str]:
     return out
 
 
-def _format_snap_details(snap: Dict[str, Any]) -> str:
+def _format_snap_details(snap: Dict[str, Any], full_lists: bool = False) -> str:
     """Format all meaningful snapshot configuration fields as '; '-separated key=value pairs."""
     skip = {"rules_hash", "tenancy_id", "tenancy_name", "account_id", "name", "region", "compartment"}
     parts: List[str] = []
@@ -1160,8 +1221,9 @@ def _format_snap_details(snap: Dict[str, Any]) -> str:
         if k in skip or v in ("", None, [], {}):
             continue
         if isinstance(v, list):
-            preview = " | ".join(str(x) for x in v[:4])
-            if len(v) > 4:
+            items_to_show = v if full_lists else v[:4]
+            preview = " | ".join(str(x) for x in items_to_show)
+            if not full_lists and len(v) > 4:
                 preview += f" (+{len(v) - 4} more)"
             parts.append(f"{k}={preview}")
         else:
@@ -1195,8 +1257,12 @@ def _record_domain_cache_diff(
                 """,
                 (category,),
             ).fetchall()
-            is_first_seed = len(existing_rows) == 0
+            has_any_baseline = bool(conn.execute("SELECT 1 FROM resource_baseline LIMIT 1").fetchone())
+            has_cat_events = bool(conn.execute("SELECT 1 FROM monitoring_events WHERE category = ? LIMIT 1", (category,)).fetchone())
+            is_first_seed = (len(existing_rows) == 0) and (not has_any_baseline) and (not has_cat_events)
             seeded_types = {row[0] for row in existing_rows}
+            if not is_first_seed:
+                seeded_types.update(t for _, t in collections)
             baseline_by_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
             deleted_names: Dict[Tuple[str, str], str] = {}
             for rtype, rid, rname, fp, sjson, status in existing_rows:
@@ -1265,8 +1331,11 @@ def _record_domain_cache_diff(
                         if not is_first_seed and rtype in seeded_types:
                             recreated = (rtype, rname) in deleted_names
                             action = "RECREATED" if recreated else "CREATED"
-                            summary = f"{rtype} '{rname}' {action.lower()}"
-                            details = _format_snap_details(snap)
+                            if rtype == "WAF Firewall":
+                                summary = f"WAF Firewall '{rname}' attached to ALB '{snap.get('attached_lb') or '-'}' (WAF Policy: '{snap.get('policy_name') or '-'}')"
+                            else:
+                                summary = f"{rtype} '{rname}' {action.lower()}"
+                            details = _format_snap_details(snap, full_lists=(rtype in ("WAF Firewall", "WAF Policy")))
                             events_to_insert.append((
                                 now_ts, now_iso, category, rtype, rid, rname,
                                 action, "info", summary, details, source_tag,
@@ -1362,11 +1431,16 @@ def _record_domain_cache_diff(
                                 "private_ip": str(psnap.get("private_ip") or ""),
                                 "public_ip": str(psnap.get("public_ip") or ""),
                             }
+                        del_summary = f"{rtype} '{rname}' deleted or removed"
+                        if rtype == "WAF Firewall":
+                            del_summary = f"WAF Firewall '{rname}' deleted/detached from ALB '{psnap.get('attached_lb') or '-'}' (WAF Policy: '{psnap.get('policy_name') or '-'}')"
+                        elif rtype == "WAF Policy":
+                            del_summary = f"WAF Policy '{rname}' deleted (with all configurations)"
                         events_to_insert.append((
                             now_ts, now_iso, category, rtype, rid, rname,
                             "DELETED", "warning",
-                            f"{rtype} '{rname}' deleted or removed",
-                            _format_snap_details(psnap),
+                            del_summary,
+                            _format_snap_details(psnap, full_lists=(rtype in ("WAF Firewall", "WAF Policy"))),
                             source_tag,
                         ))
                         event_meta_list.append({

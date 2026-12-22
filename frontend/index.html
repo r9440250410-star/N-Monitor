@@ -5618,13 +5618,10 @@
       instances: [
         { key: "cpu_percent", title: "CPU Utilization", unit: "%", color: "#0ea5e9" },
         { key: "memory_percent", title: "Memory Utilization", unit: "%", color: "#8b5cf6" },
-        { key: "load_average", title: "Load Average (1m)", unit: "", color: "#14b8a6" },
-        { key: "net_bytes_in", title: "Network Bytes In", unit: " B/s", color: "#6366f1" },
-        { key: "net_bytes_out", title: "Network Bytes Out", unit: " B/s", color: "#0284c7" },
-        { key: "disk_bytes_read", title: "Disk Bytes Read", unit: " B/s", color: "#16a34a" },
-        { key: "disk_bytes_written", title: "Disk Bytes Written", unit: " B/s", color: "#d97706" },
-        { key: "disk_iops_read", title: "Disk Read IOPS", unit: " IOPS", color: "#ec4899" },
-        { key: "disk_iops_written", title: "Disk Write IOPS", unit: " IOPS", color: "#dc2626" }
+        { key: "disk_iops_read", title: "Disk Read I/O", unit: " IOPS", color: "#16a34a" },
+        { key: "disk_iops_written", title: "Disk Write I/O", unit: " IOPS", color: "#d97706" },
+        { key: "net_bytes_in", title: "Network Receive Bytes", unit: " B", color: "#6366f1" },
+        { key: "net_bytes_out", title: "Network Transmit Bytes", unit: " B", color: "#0284c7" }
       ],
       alb: [
         { key: "http_requests", title: "HTTP Requests", unit: "", color: "#0ea5e9" },
@@ -5670,6 +5667,58 @@
         { key: "packets_out", title: "FastConnect Packets Out", unit: "", color: "#6366f1" },
         { key: "connection_state", title: "Connection State", unit: "", color: "#16a34a" },
         { key: "drop_packets", title: "Dropped Packets", unit: "", color: "#dc2626" }
+      ],
+      postgresql: [
+        { key: "cpu_utilization", title: "CPU Utilization", unit: "%", color: "#0ea5e9" },
+        { key: "db_connections", title: "DB Connections", unit: "", color: "#14b8a6" },
+        { key: "memory_utilization", title: "Memory Utilization", unit: "%", color: "#8b5cf6" },
+        { key: "used_storage", title: "Used Storage", unit: " GB", color: "#0284c7" },
+        { key: "write_latency", title: "Write Latency", unit: " ms", color: "#d97706" },
+        { key: "read_latency", title: "Read Latency", unit: " ms", color: "#6366f1" },
+        { key: "active_sessions", title: "Active Sessions", unit: "", color: "#16a34a" },
+        { key: "idle_sessions", title: "Idle Sessions", unit: "", color: "#64748b" },
+        { key: "long_running_queries", title: "Number of Long-running Queries", unit: "", color: "#dc2626" }
+      ],
+      mysql: [
+        { key: "cpu_utilization", title: "CPU utilization", unit: "%", color: "#0ea5e9" },
+        { key: "memory_usage", title: "Memory usage", unit: " GiB", color: "#6366f1" },
+        { key: "memory_utilization", title: "Memory utilization", unit: "%", color: "#8b5cf6" },
+        { key: "disk_space_utilization", title: "Disk space utilization", unit: "%", color: "#d97706" },
+        { key: "current_connections", title: "Current connections", unit: "", color: "#0284c7" },
+        { key: "active_connections", title: "Active connections", unit: "", color: "#14b8a6" },
+        { key: "network_receive_bytes", title: "Network receive bytes", unit: " MiB/s", color: "#16a34a" },
+        { key: "network_transmit_bytes", title: "Network transmit bytes", unit: " MiB/s", color: "#0d9488" },
+        { key: "storage_usage", title: "Storage usage", unit: " GiB", color: "#f59e0b" }
+      ],
+      autonomous: [
+        { key: "cpu_utilization", title: "CPU utilization", unit: "%", color: "#0ea5e9" },
+        { key: "storage_utilization", title: "Storage utilization", unit: "%", color: "#f59e0b" },
+        { key: "sessions", title: "Sessions", unit: "", color: "#14b8a6" },
+        { key: "execute_count", title: "Execute count", unit: "", color: "#8b5cf6" },
+        { key: "database_availability", title: "Database availability", unit: "", color: "#16a34a" },
+        { key: "failed_connections", title: "Failed connections", unit: "", color: "#dc2626" }
+      ],
+      base_db: [
+        { key: "cpu_utilization", title: "CPU Utilization", unit: "%", color: "#0ea5e9" },
+        { key: "memory_utilization", title: "Memory Utilization", unit: "%", color: "#8b5cf6" },
+        { key: "load_average", title: "Load Average", unit: "", color: "#14b8a6" }
+      ],
+      nosql: [
+        { key: "read_units", title: "Read Units", unit: "", color: "#0ea5e9" },
+        { key: "write_units", title: "Write Units", unit: "", color: "#8b5cf6" },
+        { key: "storage_utilization", title: "Storage Utilization", unit: "%", color: "#f59e0b" }
+      ],
+      api_gateway: [
+        { key: "http_requests", title: "HTTP Requests", unit: "", color: "#0ea5e9" },
+        { key: "http_responses", title: "HTTP Responses", unit: "", color: "#16a34a" },
+        { key: "latency", title: "Latency", unit: " ms", color: "#d97706" }
+      ],
+      network_firewall: [
+        { key: "packets_received", title: "Packets Received", unit: "", color: "#0ea5e9" },
+        { key: "packets_sent", title: "Packets Sent", unit: "", color: "#8b5cf6" },
+        { key: "bytes_received", title: "Bytes Received", unit: " B", color: "#14b8a6" },
+        { key: "bytes_sent", title: "Bytes Sent", unit: " B", color: "#6366f1" },
+        { key: "active_sessions", title: "Active Sessions", unit: "", color: "#16a34a" }
       ]
     };
 
@@ -6457,77 +6506,90 @@
       `;
     }
 
+    let dashHoverTimer = null;
+    function dashCancelKpiHoverTimer() {
+      if (dashHoverTimer) {
+        clearTimeout(dashHoverTimer);
+        dashHoverTimer = null;
+      }
+    }
+
     function dashHoverKpi(catId) {
-      const panel = document.getElementById("dashHoverPanel");
-      if (!panel) return;
-      panel.style.display = "grid";
-      document.querySelectorAll(".dash-kpi-card[data-kpi-id]").forEach(el => {
-        const isMatch = el.getAttribute("data-kpi-id") === catId;
-        el.style.borderColor = isMatch ? (el.getAttribute("data-kpi-color") || "var(--accent)") : "";
-        el.style.boxShadow = isMatch ? "0 4px 14px rgba(15,23,42,0.08)" : "";
-      });
-      const detailBox = document.getElementById("dashRotDetailBox");
-      const segGrp = document.getElementById("dashRotSegGroup");
-      const orbit = document.getElementById("dashRotatorOrbit");
-      const orbitDot = document.getElementById("dashRotatorOrbitDot");
-      const cVal = document.getElementById("dashRotCenterVal");
-      const cLbl = document.getElementById("dashRotCenterLbl");
-      const cSub = document.getElementById("dashRotCenterSub");
+      dashCancelKpiHoverTimer();
+      dashHoverTimer = setTimeout(() => {
+        dashHoverTimer = null;
+        const panel = document.getElementById("dashHoverPanel");
+        if (!panel) return;
+        panel.style.display = "grid";
+        document.querySelectorAll(".dash-kpi-card[data-kpi-id]").forEach(el => {
+          const isMatch = el.getAttribute("data-kpi-id") === catId;
+          el.style.borderColor = isMatch ? (el.getAttribute("data-kpi-color") || "var(--accent)") : "";
+          el.style.boxShadow = isMatch ? "0 4px 14px rgba(15,23,42,0.08)" : "";
+        });
+        const detailBox = document.getElementById("dashRotDetailBox");
+        const segGrp = document.getElementById("dashRotSegGroup");
+        const orbit = document.getElementById("dashRotatorOrbit");
+        const orbitDot = document.getElementById("dashRotatorOrbitDot");
+        const cVal = document.getElementById("dashRotCenterVal");
+        const cLbl = document.getElementById("dashRotCenterLbl");
+        const cSub = document.getElementById("dashRotCenterSub");
 
-      if (catId === "ALL") {
-        dashHoveredIdx = -1;
-        const total = dashRotatorItems.reduce((a, b) => a + b.count, 0);
-        if (segGrp) segGrp.classList.remove("has-selection");
-        document.querySelectorAll(".dash-rotator-seg").forEach(el => el.classList.remove("active"));
-        if (orbit) orbit.style.display = "none";
-        if (cVal) { cVal.textContent = String(total); cVal.style.color = "#0284c7"; }
-        if (cLbl) cLbl.textContent = "Total Live Resources";
-        if (cSub) cSub.textContent = `${dashRotatorItems.length} Modules`;
-        if (detailBox) {
-          detailBox.innerHTML = `
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
-              <span style="font-size:17.3px;font-weight:400;color:#0284c7;">All Onboarded OCI Modules (${dashRotatorItems.length})</span>
-              <span class="color-pill pill-vcn">${total} Total Resources</span>
-            </div>
-            <div class="table-wrap">
-              <table>
-                <thead><tr><th>Module</th><th>Resources</th><th>Share</th><th>Summary</th></tr></thead>
-                <tbody>
-                  ${dashRotatorItems.map(it => `
-                    <tr style="cursor:pointer;" onclick="dashOpenPage('${escapeAttr(it.page)}', '${escapeAttr(it.tab || "")}')">
-                      <td><span style="display:inline-flex;align-items:center;gap:6px;"><span style="width:8px;height:8px;border-radius:50%;background:${it.color};display:inline-block;"></span>${escapeHtml(it.label)}</span></td>
-                      <td>${it.count}</td>
-                      <td>${it.pct}%</td>
-                      <td style="color:var(--text-muted);">${escapeHtml(it.summary)}</td>
-                    </tr>
-                  `).join("")}
-                </tbody>
-              </table>
-            </div>
-          `;
+        if (catId === "ALL") {
+          dashHoveredIdx = -1;
+          const total = dashRotatorItems.reduce((a, b) => a + b.count, 0);
+          if (segGrp) segGrp.classList.remove("has-selection");
+          document.querySelectorAll(".dash-rotator-seg").forEach(el => el.classList.remove("active"));
+          if (orbit) orbit.style.display = "none";
+          if (cVal) { cVal.textContent = String(total); cVal.style.color = "#0284c7"; }
+          if (cLbl) cLbl.textContent = "Total Live Resources";
+          if (cSub) cSub.textContent = `${dashRotatorItems.length} Modules`;
+          if (detailBox) {
+            detailBox.innerHTML = `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+                <span style="font-size:17.3px;font-weight:400;color:#0284c7;">All Onboarded OCI Modules (${dashRotatorItems.length})</span>
+                <span class="color-pill pill-vcn">${total} Total Resources</span>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Module</th><th>Resources</th><th>Share</th><th>Summary</th></tr></thead>
+                  <tbody>
+                    ${dashRotatorItems.map(it => `
+                      <tr style="cursor:pointer;" onclick="dashOpenPage('${escapeAttr(it.page)}', '${escapeAttr(it.tab || "")}')">
+                        <td><span style="display:inline-flex;align-items:center;gap:6px;"><span style="width:8px;height:8px;border-radius:50%;background:${it.color};display:inline-block;"></span>${escapeHtml(it.label)}</span></td>
+                        <td>${it.count}</td>
+                        <td>${it.pct}%</td>
+                        <td style="color:var(--text-muted);">${escapeHtml(it.summary)}</td>
+                      </tr>
+                    `).join("")}
+                  </tbody>
+                </table>
+              </div>
+            `;
+          }
+          return;
         }
-        return;
-      }
 
-      const idx = dashRotatorItems.findIndex(it => it.id === catId);
-      if (idx < 0) return;
-      dashHoveredIdx = idx;
-      const item = dashRotatorItems[idx];
-      const hasSlice = !!(item && item.count > 0);
-      if (segGrp) segGrp.classList.toggle("has-selection", hasSlice);
-      document.querySelectorAll(".dash-rotator-seg").forEach(el => el.classList.toggle("active", Number(el.getAttribute("data-idx")) === idx));
-      if (orbit) {
-        orbit.style.display = hasSlice ? "block" : "none";
-        if (hasSlice && item.midDeg !== undefined) orbit.style.transform = `rotate(${item.midDeg}deg)`;
-      }
-      if (orbitDot) orbitDot.setAttribute("fill", item.color);
-      if (cVal) { cVal.textContent = String(item.count); cVal.style.color = item.color; }
-      if (cLbl) cLbl.textContent = item.label;
-      if (cSub) cSub.textContent = `${item.pct}% of resources`;
-      if (detailBox) detailBox.innerHTML = renderDashDetailHtml(item);
+        const idx = dashRotatorItems.findIndex(it => it.id === catId);
+        if (idx < 0) return;
+        dashHoveredIdx = idx;
+        const item = dashRotatorItems[idx];
+        const hasSlice = !!(item && item.count > 0);
+        if (segGrp) segGrp.classList.toggle("has-selection", hasSlice);
+        document.querySelectorAll(".dash-rotator-seg").forEach(el => el.classList.toggle("active", Number(el.getAttribute("data-idx")) === idx));
+        if (orbit) {
+          orbit.style.display = hasSlice ? "block" : "none";
+          if (hasSlice && item.midDeg !== undefined) orbit.style.transform = `rotate(${item.midDeg}deg)`;
+        }
+        if (orbitDot) orbitDot.setAttribute("fill", item.color);
+        if (cVal) { cVal.textContent = String(item.count); cVal.style.color = item.color; }
+        if (cLbl) cLbl.textContent = item.label;
+        if (cSub) cSub.textContent = `${item.pct}% of resources`;
+        if (detailBox) detailBox.innerHTML = renderDashDetailHtml(item);
+      }, 50);
     }
 
     function dashClearKpiHover() {
+      dashCancelKpiHoverTimer();
       dashHoveredIdx = -1;
       const panel = document.getElementById("dashHoverPanel");
       if (panel) panel.style.display = "none";
@@ -6769,7 +6831,7 @@
           </div>
           <div id="dashInteractiveZone" onmouseleave="dashClearKpiHover()" style="display:flex;flex-direction:column;gap:12px;">
           <div class="dash-kpi-grid">
-            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="ALL" data-kpi-color="#0284c7" onmouseenter="dashHoverKpi('ALL')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="ALL" data-kpi-color="#0284c7" onmouseenter="dashHoverKpi('ALL')" onmouseleave="dashCancelKpiHoverTimer()">
               <span class="dash-mini-ring">${renderDashMiniRotator(total, 0, 0, "#0284c7", total, "total")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">Total Live Resources</div>
@@ -6779,7 +6841,7 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Networking" data-kpi-color="#0ea5e9" onmouseenter="dashHoverKpi('Networking')" onclick="dashOpenPage('Networking')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Networking" data-kpi-color="#0ea5e9" onmouseenter="dashHoverKpi('Networking')" onmouseleave="dashCancelKpiHoverTimer()" onclick="dashOpenPage('Networking')">
               <span class="dash-mini-ring">${renderDashMiniRotator((networkData.vcns || []).length, 0, 0, "#0284c7", (networkData.vcns || []).length, "network")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">Networking (VCNs)</div>
@@ -6789,7 +6851,7 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Instances" data-kpi-color="#8b5cf6" onmouseenter="dashHoverKpi('Instances')" onclick="dashOpenPage('Instances')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Instances" data-kpi-color="#8b5cf6" onmouseenter="dashHoverKpi('Instances')" onmouseleave="dashCancelKpiHoverTimer()" onclick="dashOpenPage('Instances')">
               <span class="dash-mini-ring">${renderDashMiniRotator(instRun, 0, instDown, "#16a34a", insts.length, "compute")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">Compute Instances</div>
@@ -6799,7 +6861,7 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Storage" data-kpi-color="#f59e0b" onmouseenter="dashHoverKpi('Storage')" onclick="dashOpenPage('Storage')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Storage" data-kpi-color="#f59e0b" onmouseenter="dashHoverKpi('Storage')" onmouseleave="dashCancelKpiHoverTimer()" onclick="dashOpenPage('Storage')">
               <span class="dash-mini-ring">${renderDashMiniRotator(stTotal, 0, 0, "#d97706", stTotal, "storage")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">Storage Resources</div>
@@ -6809,7 +6871,7 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Databases" data-kpi-color="#e11d48" onmouseenter="dashHoverKpi('Databases')" onclick="dashOpenPage('Databases')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Databases" data-kpi-color="#e11d48" onmouseenter="dashHoverKpi('Databases')" onmouseleave="dashCancelKpiHoverTimer()" onclick="dashOpenPage('Databases')">
               <span class="dash-mini-ring">${renderDashMiniRotator(dbAvail, dbDown, 0, "#e11d48", dbList.length, "database")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">Databases</div>
@@ -6819,7 +6881,7 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Oracle Services" data-kpi-color="#2563eb" onmouseenter="dashHoverKpi('Oracle Services')" onclick="dashOpenPage('Oracle Services')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Oracle Services" data-kpi-color="#2563eb" onmouseenter="dashHoverKpi('Oracle Services')" onmouseleave="dashCancelKpiHoverTimer()" onclick="dashOpenPage('Oracle Services')">
               <span class="dash-mini-ring">${renderDashMiniRotator(osItem.count, 0, 0, "#2563eb", osItem.count, "services")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">Oracle Service's</div>
@@ -6829,7 +6891,7 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Security" data-kpi-color="#dc2626" onmouseenter="dashHoverKpi('Security')" onclick="dashOpenPage('Security')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Security" data-kpi-color="#dc2626" onmouseenter="dashHoverKpi('Security')" onmouseleave="dashCancelKpiHoverTimer()" onclick="dashOpenPage('Security')">
               <span class="dash-mini-ring">${renderDashMiniRotator(secItem.count, 0, 0, "#dc2626", secItem.count, "security")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">Security &amp; Identity</div>
@@ -6839,7 +6901,7 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Load Balancing" data-kpi-color="#14b8a6" onmouseenter="dashHoverKpi('Load Balancing')" onclick="dashOpenPage('Load Balancing')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Load Balancing" data-kpi-color="#14b8a6" onmouseenter="dashHoverKpi('Load Balancing')" onmouseleave="dashCancelKpiHoverTimer()" onclick="dashOpenPage('Load Balancing')">
               <span class="dash-mini-ring">${renderDashMiniRotator(lbsCount, 0, 0, "#0d9488", lbsCount, "lb")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">Load Balancers</div>
@@ -6849,7 +6911,7 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="IPSec" data-kpi-color="#ec4899" onmouseenter="dashHoverKpi('IPSec')" onclick="dashOpenPage('Customer Connectivity', 'ipsec')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="IPSec" data-kpi-color="#ec4899" onmouseenter="dashHoverKpi('IPSec')" onmouseleave="dashCancelKpiHoverTimer()" onclick="dashOpenPage('Customer Connectivity', 'ipsec')">
               <span class="dash-mini-ring">${renderDashMiniRotator(ipsecUp, ipsecPartial, ipsecDown, "#16a34a", ipsecList.length, "ipsec")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">IPSec Connections</div>
@@ -6863,7 +6925,7 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="FastConnect" data-kpi-color="#6366f1" onmouseenter="dashHoverKpi('FastConnect')" onclick="dashOpenPage('Customer Connectivity', 'fastconnect')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="FastConnect" data-kpi-color="#6366f1" onmouseenter="dashHoverKpi('FastConnect')" onmouseleave="dashCancelKpiHoverTimer()" onclick="dashOpenPage('Customer Connectivity', 'fastconnect')">
               <span class="dash-mini-ring">${renderDashMiniRotator(fcUp, 0, Math.max(0, fcList.length - fcUp), "#6366f1", fcList.length, "fastconnect")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">FastConnect</div>
@@ -6873,7 +6935,7 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="DRG" data-kpi-color="#0284c7" onmouseenter="dashHoverKpi('DRG')" onclick="dashOpenPage('Customer Connectivity', 'drg')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="DRG" data-kpi-color="#0284c7" onmouseenter="dashHoverKpi('DRG')" onmouseleave="dashCancelKpiHoverTimer()" onclick="dashOpenPage('Customer Connectivity', 'drg')">
               <span class="dash-mini-ring">${renderDashMiniRotator(drgCount, 0, 0, "#0284c7", drgCount, "drg")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">DRGs</div>
@@ -6883,7 +6945,7 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="CPE" data-kpi-color="#a855f7" onmouseenter="dashHoverKpi('CPE')" onclick="dashOpenPage('Customer Connectivity', 'cpe')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="CPE" data-kpi-color="#a855f7" onmouseenter="dashHoverKpi('CPE')" onmouseleave="dashCancelKpiHoverTimer()" onclick="dashOpenPage('Customer Connectivity', 'cpe')">
               <span class="dash-mini-ring">${renderDashMiniRotator(cpeCount, 0, 0, "#8b5cf6", cpeCount, "cpe")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">CPE Devices</div>
@@ -6893,7 +6955,7 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="SNMP" data-kpi-color="#10b981" onmouseenter="dashHoverKpi('SNMP')" onclick="dashOpenPage('SNMP')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="SNMP" data-kpi-color="#10b981" onmouseenter="dashHoverKpi('SNMP')" onmouseleave="dashCancelKpiHoverTimer()" onclick="dashOpenPage('SNMP')">
               <span class="dash-mini-ring">${renderDashMiniRotator(snmpLive, snmpWarn, snmpCrit, "#16a34a", snmpTgts.length, "snmp")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">SNMP Endpoints</div>
@@ -6903,7 +6965,7 @@
                 </div>
               </div>
             </div>
-            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Firewalls" data-kpi-color="#f97316" onmouseenter="dashHoverKpi('Firewalls')" onclick="dashOpenPage('Firewalls')">
+            <div class="fw-kpi-card dash-kpi-card" data-kpi-id="Firewalls" data-kpi-color="#f97316" onmouseenter="dashHoverKpi('Firewalls')" onmouseleave="dashCancelKpiHoverTimer()" onclick="dashOpenPage('Firewalls')">
               <span class="dash-mini-ring">${renderDashMiniRotator(fwOnline, 0, fwCrit, "#ea580c", fws.length, "firewall")}</span>
               <div style="min-width:0;flex:1;">
                 <div class="lb-kpi-label">Firewalls</div>
@@ -8670,6 +8732,9 @@
         { id: "OCI Storage", label: "OCI Storage", color: "#d97706" },
         { id: "OCI Load Balancer", label: "Load Balancers", color: "#0d9488" },
         { id: "OCI Connectivity", label: "Connectivity", color: "#db2777" },
+        { id: "OCI Databases", label: "OCI Databases", color: "#0891b2" },
+        { id: "OCI Security", label: "OCI Security / WAF", color: "#6366f1" },
+        { id: "OCI Oracle Services", label: "Oracle Services", color: "#8b5cf6" },
         { id: "SNMP", label: "SNMP Monitor", color: "#16a34a" },
         { id: "Firewall", label: "Firewalls", color: "#ea580c" }
       ];
@@ -10117,17 +10182,17 @@
         const body = document.getElementById("nmonLoginBody");
         if (body) {
           body.innerHTML = `
-            <div style="padding:18px 14px;border-radius:10px;background:rgba(16,185,129,0.12);border:1px solid #10b981;color:#a7f3d0;">
-              <div style="font-size:17px;margin-bottom:8px;">Activation Link Sent</div>
-              <div style="font-size:14.4px;line-height:1.5;color:#e2e8f0;">
+            <div style="padding:20px 18px;border-radius:10px;background:rgba(16,185,129,0.12);border:1px solid #10b981;color:#a7f3d0;font-family:Calibri,Arial,sans-serif;font-weight:400;">
+              <div style="font-size:20px;margin-bottom:10px;color:#6ee7b7;">Activation Link Sent</div>
+              <div style="font-size:16.5px;line-height:1.55;color:#f1f5f9;">
                 ${escapeHtml(d.message || `Activation link sent to ${email}. Check your inbox to verify '${account_id}'.`)}
               </div>
-              <div style="margin-top:12px;font-size:13.5px;color:#94a3b8;">
+              <div style="margin-top:12px;font-size:15.5px;line-height:1.5;color:#cbd5e1;">
                 After verifying your email, the administrator will approve your workspace within 30 minutes and notify you by email.
               </div>
             </div>
             <div style="margin-top:18px;display:flex;justify-content:flex-end;">
-              <button type="button" class="btn-primary" style="width:100%;padding:9px 20px;" onclick="switchAuthModalTab('signin', true)">Back to Sign In</button>
+              <button type="button" class="btn-primary" style="width:100%;padding:10px 20px;font-size:16.5px;font-family:Calibri,Arial,sans-serif;font-weight:400;" onclick="switchAuthModalTab('signin', true)">Back to Sign In</button>
             </div>
           `;
         }
@@ -11148,9 +11213,9 @@
       const strokeColor = !isOnline ? "#94a3b8" : (pct >= 85 ? "#ef4444" : (pct >= 70 ? "#f97316" : (pct >= 50 ? "#eab308" : "#0ea5e9")));
       const badgeStyle = getFwGaugeBadgeStyle(title);
       const legendHtml = (legendItems || []).map(it => `
-        <div style="display:flex;align-items:center;justify-content:space-between;font-size:15.5px;gap:8px;">
-          <span style="display:flex;align-items:center;gap:6px;color:var(--text-muted);white-space:nowrap;"><span class="dot-indicator" style="background:${it.color || "#0ea5e9"};"></span>${escapeHtml(it.label)}</span>
-          <span style="color:var(--text-primary);white-space:nowrap;">${escapeHtml(it.value)}</span>
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:15.5px;gap:8px;min-width:0;">
+          <span style="display:flex;align-items:center;gap:6px;color:var(--text-muted);min-width:0;flex:1;overflow:hidden;" title="${escapeAttr(it.label)}"><span class="dot-indicator" style="background:${it.color || "#0ea5e9"};flex-shrink:0;"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(it.label)}</span></span>
+          <span style="color:var(--text-primary);white-space:nowrap;flex-shrink:0;">${escapeHtml(it.value)}</span>
         </div>
       `).join("");
 
@@ -11163,7 +11228,7 @@
             </svg>
             <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;">
               <span style="font-size:19.5px;color:var(--text-primary);line-height:1.1;">${isOnline ? (displayValue !== "" ? escapeHtml(displayValue) : Math.round(pct)) : "Offline"}<span style="font-size:14.4px;color:var(--text-muted);">${isOnline ? escapeHtml(unit) : ""}</span></span>
-              <span style="font-size:14.4px;color:var(--text-muted);margin-top:2px;">${escapeHtml(subtitle)}</span>
+              <span style="font-size:13px;color:var(--text-muted);margin-top:2px;max-width:78px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeAttr(subtitle)}">${escapeHtml(subtitle)}</span>
             </div>
           </div>
           <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;">
@@ -11183,10 +11248,14 @@
         const p1 = pts[i];
         const p2 = pts[i + 1];
         const p3 = pts[i + 2 < pts.length ? i + 2 : i + 1];
-        const cp1x = p1.svgX + (p2.svgX - p0.svgX) / 6;
-        const cp1y = p1.svgY + (p2.svgY - p0.svgY) / 6;
-        const cp2x = p2.svgX - (p3.svgX - p1.svgX) / 6;
-        const cp2y = p2.svgY - (p3.svgY - p1.svgY) / 6;
+        const minX = Math.min(p1.svgX, p2.svgX);
+        const maxX = Math.max(p1.svgX, p2.svgX);
+        const minY = Math.min(p1.svgY, p2.svgY);
+        const maxY = Math.max(p1.svgY, p2.svgY);
+        const cp1x = Math.max(minX, Math.min(maxX, p1.svgX + (p2.svgX - p1.svgX) / 3));
+        const cp2x = Math.max(minX, Math.min(maxX, p2.svgX - (p2.svgX - p1.svgX) / 3));
+        const cp1y = Math.max(minY, Math.min(maxY, p1.svgY + (p2.svgY - p0.svgY) / 6));
+        const cp2y = Math.max(minY, Math.min(maxY, p2.svgY - (p3.svgY - p1.svgY) / 6));
         d += ` C ${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p2.svgX},${p2.svgY}`;
       }
       return d;
@@ -11283,7 +11352,7 @@
       const tMin = hasRealTs ? Math.min(...tsList) : 0;
       const tMax = hasRealTs ? Math.max(...tsList) : 0;
       const tSpan = hasRealTs ? Math.max(60, tMax - tMin) : 1;
-      let gapThreshSec = 300;
+      let gapThreshSec = 360;
       if (hasRealTs) {
         const diffs = [];
         for (let k = 1; k < tsList.length; k++) {
@@ -11291,8 +11360,8 @@
           if (d > 0) diffs.push(d);
         }
         diffs.sort((a, b) => a - b);
-        const medStep = diffs.length ? diffs[Math.floor(diffs.length / 2)] : 60;
-        gapThreshSec = Math.max(300, Math.min(Math.max(300, tSpan / 10), medStep * 4));
+        const medStep = diffs.length ? diffs[Math.floor(diffs.length / 2)] : 300;
+        gapThreshSec = Math.max(360, Math.min(480, Math.round(medStep * 1.8)));
       }
 
       const segments = [];
@@ -13837,7 +13906,7 @@
             <td>
               <input type="hidden" id="snmpDefSvcOs_${idx}" value="${escapeAttr(s.os || "All")}" />
               <div class="snmp-pill-group">
-                ${["All", "Linux"].map(opt => `<button type="button" class="snmp-pill-opt ${(s.os || "All") === opt ? "active" : ""}" onclick="const h=document.getElementById('snmpDefSvcOs_${idx}');h.value='${opt}';this.parentElement.querySelectorAll('.snmp-pill-opt').forEach(b=>b.classList.remove('active'));this.classList.add('active');">${opt}</button>`).join("")}
+                ${["All", "Linux", "Windows"].map(opt => `<button type="button" class="snmp-pill-opt ${(s.os || "All") === opt ? "active" : ""}" onclick="const h=document.getElementById('snmpDefSvcOs_${idx}');h.value='${opt}';this.parentElement.querySelectorAll('.snmp-pill-opt').forEach(b=>b.classList.remove('active'));this.classList.add('active');">${opt}</button>`).join("")}
               </div>
             </td>
             <td style="text-align:right;"><button type="button" class="btn-danger" style="padding:4px 10px;" onclick="removeSnmpDefaultService(${idx})">Remove</button></td>
@@ -13858,7 +13927,7 @@
             <td>
               <input type="hidden" id="snmpDefPortOs_${idx}" value="${escapeAttr(p.os || "All")}" />
               <div class="snmp-pill-group">
-                ${["All", "Linux"].map(opt => `<button type="button" class="snmp-pill-opt ${(p.os || "All") === opt ? "active" : ""}" onclick="const h=document.getElementById('snmpDefPortOs_${idx}');h.value='${opt}';this.parentElement.querySelectorAll('.snmp-pill-opt').forEach(b=>b.classList.remove('active'));this.classList.add('active');">${opt}</button>`).join("")}
+                ${["All", "Linux", "Windows"].map(opt => `<button type="button" class="snmp-pill-opt ${(p.os || "All") === opt ? "active" : ""}" onclick="const h=document.getElementById('snmpDefPortOs_${idx}');h.value='${opt}';this.parentElement.querySelectorAll('.snmp-pill-opt').forEach(b=>b.classList.remove('active'));this.classList.add('active');">${opt}</button>`).join("")}
               </div>
             </td>
             <td style="text-align:right;"><button type="button" class="btn-danger" style="padding:4px 10px;" onclick="removeSnmpDefaultPort(${idx})">Remove</button></td>
@@ -13866,6 +13935,8 @@
         `).join("");
 
         const linuxSnippet = `# Configure SNMPv3 (authPriv SHA + AES-128) on Linux endpoint\n# In /etc/snmp/snmpd.conf:\ncreateUser my_snmp_user SHA "MyAuthPassword123" AES "MyPrivPassword123"\nrouser my_snmp_user priv\nview systemonly included .1.3.6.1.2.1\nview systemonly included .1.3.6.1.4.1.2021\nload 12 10 5\ndisk / 10%\nsudo systemctl enable --now snmpd\nsudo firewall-cmd --add-rich-rule='rule family="ipv4" source address="${serverHost}/32" port protocol="udp" port="161" accept' --permanent && sudo firewall-cmd --reload`;
+        const winExporterSnippet = `# Recommended: N-Monitor Windows Exporter (PowerShell Admin — TCP 9182 + Bearer Token)\n$dir = "$env:TEMP\\nmon-win-exporter"; New-Item -ItemType Directory -Force -Path $dir | Out-Null\n[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12\nInvoke-WebRequest -Uri "https://${serverHost}/api/snmp/windows-exporter/nmon_windows_exporter.ps1" -OutFile "$dir\\nmon_windows_exporter.ps1"\nInvoke-WebRequest -Uri "https://${serverHost}/api/snmp/windows-exporter/install-nmon-exporter.ps1" -OutFile "$dir\\install-nmon-exporter.ps1"\npowershell -ExecutionPolicy Bypass -File "$dir\\install-nmon-exporter.ps1" -NMonitorServerIP "${serverHost}"`;
+        const windowsSnippet = `# Alternative: Hardened Windows SNMPv2c Setup (PowerShell as Administrator)\nInstall-WindowsFeature SNMP-Service, RSAT-SNMP\nRemove-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\SNMP\\Parameters\\ValidCommunities" -Name "public" -ErrorAction SilentlyContinue\nSet-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\SNMP\\Parameters\\ValidCommunities" -Name "NMon_Win_Strong_9xK4mP2qR8vL" -Value 4\nSet-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\SNMP\\Parameters\\PermittedManagers" -Name "1" -Value "${serverHost}"\nRestart-Service SNMP\nNew-NetFirewallRule -DisplayName "N-Monitor SNMP UDP 161" -Direction Inbound -Protocol UDP -LocalPort 161 -RemoteAddress ${serverHost} -Action Allow`;
 
         body.innerHTML = `
           <div class="${animClass} line-stack">
@@ -13917,12 +13988,28 @@
 
             <div class="fw-panel-card">
               <div class="fw-section-title" style="margin-bottom:8px;">Endpoint SNMP Agent Quick Setup (No Proprietary Agent Required)</div>
-              <div class="edl-card">
-                <div style="display:flex;justify-content:space-between;align-items:center;">
-                  <span style="color:var(--vcn-accent);font-size:16.7px;">Linux Agent (snmpd)</span>
-                  <button type="button" class="btn-secondary" style="padding:3px 9px;font-size:14.9px;" onclick="navigator.clipboard.writeText(document.getElementById('snmpLinuxCmd').textContent); showFwToast('Copied Linux snmpd setup');">Copy</button>
+              <div class="fw-grid-2">
+                <div class="edl-card">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span style="color:var(--vcn-accent);font-size:16.7px;">Linux Agent (snmpd)</span>
+                    <button type="button" class="btn-secondary" style="padding:3px 9px;font-size:14.9px;" onclick="navigator.clipboard.writeText(document.getElementById('snmpLinuxCmd').textContent); showFwToast('Copied Linux snmpd setup');">Copy</button>
+                  </div>
+                  <pre id="snmpLinuxCmd" style="white-space:pre-wrap;font-size:14.9px;color:var(--text-primary);margin:0;">${escapeHtml(linuxSnippet)}</pre>
                 </div>
-                <pre id="snmpLinuxCmd" style="white-space:pre-wrap;font-size:14.9px;color:var(--text-primary);margin:0;">${escapeHtml(linuxSnippet)}</pre>
+                <div class="edl-card">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span style="color:#0284c7;font-size:16.7px;">Windows Exporter (Recommended · TCP 9182 + Token)</span>
+                    <button type="button" class="btn-secondary" style="padding:3px 9px;font-size:14.9px;" onclick="navigator.clipboard.writeText(document.getElementById('snmpWinExpCmd').textContent); showFwToast('Copied Windows Exporter install');">Copy</button>
+                  </div>
+                  <pre id="snmpWinExpCmd" style="white-space:pre-wrap;font-size:14.9px;color:var(--text-primary);margin:0;">${escapeHtml(winExporterSnippet)}</pre>
+                </div>
+                <div class="edl-card">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span style="color:var(--text-secondary);font-size:16.7px;">Windows Agent (Hardened SNMPv2c · UDP 161)</span>
+                    <button type="button" class="btn-secondary" style="padding:3px 9px;font-size:14.9px;" onclick="navigator.clipboard.writeText(document.getElementById('snmpWinCmd').textContent); showFwToast('Copied Windows SNMP setup');">Copy</button>
+                  </div>
+                  <pre id="snmpWinCmd" style="white-space:pre-wrap;font-size:14.9px;color:var(--text-primary);margin:0;">${escapeHtml(windowsSnippet)}</pre>
+                </div>
               </div>
             </div>
           </div>
@@ -13957,7 +14044,7 @@
               ${[
                 { v: "ALL", lbl: "All Platforms" },
                 { v: "Linux", lbl: "Linux" },
-                { v: "Windows", lbl: "Windows (Soon)" }
+                { v: "Windows", lbl: "Windows" }
               ].map(o => `<button type="button" class="snmp-pill-opt ${snmpOsFilter === o.v ? "active" : ""}" onclick="snmpOsFilter='${o.v}'; renderSnmpBodyOnly(false);">${o.lbl}</button>`).join("")}
             </div>
             ${snmpStatusFilter !== "ALL" ? `<button type="button" class="btn-secondary" onclick="snmpStatusFilter='ALL'; renderSnmpBodyOnly(false);">Clear Filter (${escapeHtml(snmpStatusFilter)})</button>` : ""}
@@ -14075,10 +14162,13 @@
                 { label: "RAM Used", value: `${mem}%`, color: memColor },
                 { label: "Allocated", value: t.memory_total_gb ? `${t.memory_used_gb} / ${t.memory_total_gb} GB` : "-", color: "#8b5cf6" }
               ])}
-              ${renderFwDonutGaugeSvg("Disk Usage", diskPct, online, "%", primaryDisk ? primaryDisk.mount : "Storage", "", [
-                { label: primaryDisk ? primaryDisk.mount : "Root Disk", value: primaryDisk ? `${primaryDisk.used_gb} / ${primaryDisk.total_gb} GB` : "-", color: "#0ea5e9" },
-                { label: "Volumes", value: String((t.disks || []).length), color: "#16a34a" }
-              ])}
+              ${(() => {
+                const diskMountShort = primaryDisk ? (String(primaryDisk.mount || "").replace(/^([A-Za-z]:\\)\s*Label:.*$/i, "$1").trim() || "Storage") : "Storage";
+                return renderFwDonutGaugeSvg("Disk Usage", diskPct, online, "%", diskMountShort, "", [
+                  { label: primaryDisk ? diskMountShort : "Root Disk", value: primaryDisk ? `${primaryDisk.used_gb ?? 0} / ${primaryDisk.total_gb ?? 0} GB` : "-", color: "#0ea5e9" },
+                  { label: "Volumes", value: String((t.disks || []).length), color: "#16a34a" }
+                ]);
+              })()}
               ${renderFwDonutGaugeSvg("Session Table", Math.min(100, sess > 0 ? Math.max(8, Math.round((sess / 500) * 100)) : 0), online, " ESTAB", "TCP Sessions", String(sess), [
                 { label: "Established", value: String(sess), color: "#16a34a" },
                 { label: "Listening", value: String(stTot.listen ?? (t.discovered_ports || []).length), color: "#0ea5e9" },
@@ -14092,7 +14182,7 @@
               ${renderFwSparkChartSvg("Active TCP Sessions Trend", `Concurrent ESTABLISHED (${winLabel} Saved)`, t.session_time_series, [], sess, "", "#16a34a", { inlineSub: true })}
             </div>
             <div class="line-stack">
-              ${renderSnmpCollapsibleModule(`${t.id}:identity`, "var(--comp-accent)", "pill-comp", "Host & SNMP Agent Identity", `SNMP${t.snmp_version || "v2c"} · ${t.host}:${t.port || 161}`, `
+              ${renderSnmpCollapsibleModule(`${t.id}:identity`, "var(--comp-accent)", "pill-comp", "Host & Agent Identity", `${t.snmp_version === "exporter" ? "Windows Exporter" : "SNMP" + (t.snmp_version || "v2c")} · ${t.host}:${t.port || 161}`, `
                 <div class="line-kv-list">
                   <div class="line-kv-row"><span class="line-kv-label">System Hostname</span><span class="line-kv-val">${escapeHtml(t.sys_name || t.name || "-")}</span></div>
                   <div class="line-kv-row"><span class="line-kv-label">OS / Firmware (sysDescr)</span><span class="line-kv-val">${escapeHtml(t.sys_descr || "-")}</span></div>
@@ -14220,7 +14310,13 @@
                 <div class="table-wrap">
                   <table>
                     <thead><tr><th>Interface</th><th>Status</th><th>Speed</th><th>RX / TX Mbps</th></tr></thead>
-                    <tbody>${ifaces.length ? ifaces.map(i => `<tr><td>${escapeHtml(i.name)}</td><td>${snmpStatusPill(i.status)}</td><td>${escapeHtml(i.speed)}</td><td>${i.rx_mbps} / ${i.tx_mbps}</td></tr>`).join("") : `<tr><td colspan="4">No interfaces reported</td></tr>`}</tbody>
+                    <tbody>${ifaces.length ? ifaces.map(i => {
+                      const st = i.status || (i.oper_status === "up" ? "Up" : (i.oper_status === "down" ? "Down" : "Unknown"));
+                      const sp = i.speed || (i.speed_mbps >= 1000 ? `${Math.round(i.speed_mbps / 100) / 10} Gbps` : (i.speed_mbps ? `${i.speed_mbps} Mbps` : "-"));
+                      const rx = i.rx_mbps ?? i.in_mbps ?? 0;
+                      const tx = i.tx_mbps ?? i.out_mbps ?? 0;
+                      return `<tr><td>${escapeHtml(i.name)}</td><td>${snmpStatusPill(st)}</td><td>${escapeHtml(sp)}</td><td>${rx} / ${tx}</td></tr>`;
+                    }).join("") : `<tr><td colspan="4">No interfaces reported</td></tr>`}</tbody>
                   </table>
                 </div>
               `)}
@@ -14253,7 +14349,7 @@
               <span class="icon-badge icon-vcn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/></svg></span>
               <span class="vcn-group-title">${escapeHtml(t.name)}</span>
               <span class="color-pill pill-rt">${escapeHtml(t.os_info || t.os_type)}</span>
-              <span class="color-pill pill-neutral">SNMP${escapeHtml(t.snmp_version || "v2c")}</span>
+              <span class="color-pill pill-neutral">${escapeHtml(t.snmp_version === "exporter" ? "Windows Exporter" : "SNMP" + (t.snmp_version || "v2c"))}</span>
               ${t.availability_zone || t.region ? `<span class="color-pill pill-subnet">${escapeHtml(t.availability_zone || t.region)}</span>` : ""}
               ${t.host_restarted ? `<span class="status-pill status-warning">Restarted</span>` : ""}
             </div>
@@ -14269,7 +14365,7 @@
             </div>
             <div class="vcn-group-right" onclick="event.stopPropagation();">
               <span class="color-pill pill-vcn">${escapeHtml(t.host)}:${t.port || 161}</span>
-              <span class="color-pill pill-subnet">Sess: ${online ? sess : "-"}</span>
+              <span class="color-pill pill-subnet">${online && t.snmp_version === "exporter" && t.has_tcp_sessions === false && sess === 0 ? `Ports: ${(t.discovered_ports || []).length} Up` : `Sess: ${online ? sess : "-"}`}</span>
               <span class="color-pill pill-neutral">${escapeHtml(t.uptime || "-")}</span>
               ${snmpStatusPill(t.status)}
               <button type="button" class="btn-secondary" style="padding:4px 10px;font-size:15.5px;display:inline-flex;align-items:center;gap:5px;" ${snmpPollingIds.has(t.id) ? "disabled" : ""} onclick="pollOneSnmp('${escapeAttr(t.id)}')">${snmpPollingIds.has(t.id) ? '<span class="snmp-spin" style="color:#0ea5e9;">↻</span> Polling...' : "Poll"}</button>
@@ -14289,21 +14385,31 @@
     }
 
     function selectSnmpModalOs(osVal) {
+      const normalizedOs = String(osVal || "").toLowerCase() === "windows" ? "Windows" : "Linux";
       const inp = document.getElementById("smOs");
-      if (inp) inp.value = osVal;
+      if (inp) inp.value = normalizedOs;
       const wrap = document.getElementById("smOsDropdown");
       if (wrap) wrap.classList.remove("open");
       document.querySelectorAll("[data-sm-os]").forEach(el => {
-        el.classList.toggle("active", el.getAttribute("data-sm-os") === osVal);
+        el.classList.toggle("active", el.getAttribute("data-sm-os") === normalizedOs);
       });
       const lbl = document.getElementById("smOsBtnLabel");
       const sub = document.getElementById("smOsBtnSub");
       const ico = document.getElementById("smOsBtnIcon");
-      if (lbl) lbl.textContent = "Linux Server";
-      if (sub) sub.textContent = "Active · SNMPd MIBs";
-      if (ico) {
-        ico.className = "icon-badge icon-vcn";
-        ico.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/></svg>`;
+      if (normalizedOs === "Windows") {
+        if (lbl) lbl.textContent = "Windows Server";
+        if (sub) sub.textContent = "Active · HOST-RESOURCES MIBs";
+        if (ico) {
+          ico.className = "icon-badge icon-gw";
+          ico.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>`;
+        }
+      } else {
+        if (lbl) lbl.textContent = "Linux Server";
+        if (sub) sub.textContent = "Active · SNMPd MIBs";
+        if (ico) {
+          ico.className = "icon-badge icon-vcn";
+          ico.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/></svg>`;
+        }
       }
       onSnmpPlatformChange();
     }
@@ -14316,8 +14422,18 @@
       });
       const v2 = document.getElementById("smV2Wrap");
       const v3 = document.getElementById("smV3Wrap");
+      const exp = document.getElementById("smExporterWrap");
+      const portEl = document.getElementById("smPort");
+      const portLbl = document.getElementById("smPortLabel");
       if (v2) v2.style.display = ver === "v2c" ? "block" : "none";
       if (v3) v3.style.display = ver === "v3" ? "block" : "none";
+      if (exp) exp.style.display = ver === "exporter" ? "block" : "none";
+      if (portLbl) portLbl.textContent = ver === "exporter" ? "Exporter TCP Port" : "SNMP UDP Port";
+      if (portEl) {
+        const curP = Number(portEl.value);
+        if (ver === "exporter" && (!curP || curP === 161)) portEl.value = "9182";
+        if (ver !== "exporter" && (!curP || curP === 9182)) portEl.value = "161";
+      }
       invalidateSnmpModalAuth();
     }
 
@@ -14348,15 +14464,56 @@
       });
     }
 
+    function generateStrongSnmpCommunity() {
+      const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%_-";
+      const arr = new Uint32Array(24);
+      window.crypto.getRandomValues(arr);
+      let out = "NMon_";
+      for (let i = 0; i < arr.length; i++) out += chars[arr[i] % chars.length];
+      const inp = document.getElementById("smCommunity");
+      if (inp) {
+        inp.value = out;
+        invalidateSnmpModalAuth();
+      }
+    }
+
     function onSnmpPlatformChange() {
+      const osVal = String(document.getElementById("smOs")?.value || "Linux").toLowerCase() === "windows" ? "Windows" : "Linux";
       const noteEl = document.getElementById("smPlatformNote");
       const badgeEl = document.getElementById("smSelectedDeviceBadge");
       const custWrap = document.getElementById("smCustomSec");
+      const reqSvcsEl = document.getElementById("smReqSvcs");
+      const reqPortsEl = document.getElementById("smReqPorts");
+      const v3Btn = document.querySelector("[data-sm-ver='v3']");
+      const expBtn = document.querySelector("[data-sm-ver='exporter']");
+      const verGrid = v3Btn ? v3Btn.parentElement : null;
+      const winAuthTip = document.getElementById("smWinStrongAuthTip");
+      const curVer = document.getElementById("smVer")?.value || "v3";
+
       if (badgeEl) {
-        badgeEl.textContent = "Selected: Linux Server";
+        badgeEl.textContent = osVal === "Windows" ? "Selected: Windows Server" : "Selected: Linux Server";
       }
       if (noteEl) {
-        noteEl.textContent = "Linux Server selected: polls SNMPv2-MIB, HOST-RESOURCES-MIB, UCD-SNMP-MIB, TCP-MIB & UDP-MIB for CPU, RAM, Disk, Services & all listening ports. Hostname is pulled automatically from sysName.";
+        noteEl.textContent = osVal === "Windows"
+          ? "Windows Server selected: use Windows Exporter (TCP 9182 + Bearer Token, recommended for real CPU %, Win32_Service & Drive metrics) or SNMPv2c (UDP 161). Hostname is pulled automatically."
+          : "Linux Server selected: polls SNMPv2-MIB, HOST-RESOURCES-MIB, UCD-SNMP-MIB, TCP-MIB & UDP-MIB for CPU, RAM, Disk, Services & all listening ports. Hostname is pulled automatically from sysName.";
+      }
+      if (reqSvcsEl) {
+        reqSvcsEl.placeholder = osVal === "Windows" ? "e.g. svchost, lsass, spoolsv, sqlservr" : "e.g. nginx, dockerd, postgres";
+      }
+      if (reqPortsEl) {
+        reqPortsEl.placeholder = osVal === "Windows" ? "e.g. 3389, 443, 1433" : "e.g. 22, 443, 8443";
+      }
+      if (v3Btn) v3Btn.style.display = osVal === "Windows" ? "none" : "";
+      if (expBtn) expBtn.style.display = osVal === "Windows" ? "" : "none";
+      if (verGrid) verGrid.style.gridTemplateColumns = "1fr 1fr";
+      if (winAuthTip) winAuthTip.style.display = osVal === "Windows" ? "block" : "none";
+      if (osVal === "Windows" && curVer === "v3") {
+        selectSnmpModalVer("exporter");
+      } else if (osVal === "Linux" && curVer === "exporter") {
+        selectSnmpModalVer("v3");
+      } else {
+        selectSnmpModalVer(curVer);
       }
       if (custWrap) {
         custWrap.style.display = "block";
@@ -14391,39 +14548,39 @@
           <div class="snmp-step-card" style="border-left-color:#0284c7;">
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
               <span style="font-size:17.3px;color:#0284c7;">1. Select Device Platform &amp; Target Host (Name Auto-Fetched from Agent)</span>
-              <span class="color-pill pill-vcn" id="smSelectedDeviceBadge">Selected: Linux Server</span>
+              <span class="color-pill pill-vcn" id="smSelectedDeviceBadge">Selected: ${osInit === "Windows" ? "Windows Server" : "Linux Server"}</span>
             </div>
             <div class="fw-form-grid" style="margin-bottom:10px;">
               <div>
                 <label class="fw-label">Selected Device / OS</label>
-                <input type="hidden" id="smOs" value="Linux" />
+                <input type="hidden" id="smOs" value="${escapeAttr(osInit)}" />
                 <div class="snmp-gselect" id="smOsDropdown">
                   <button type="button" class="snmp-gselect-btn" onclick="toggleSnmpOsDropdown(event)">
                     <span style="display:flex;align-items:center;gap:9px;min-width:0;">
-                      <span id="smOsBtnIcon" class="icon-badge icon-vcn">
+                      <span id="smOsBtnIcon" class="icon-badge ${osInit === "Windows" ? "icon-gw" : "icon-vcn"}">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/></svg>
                       </span>
                       <span style="min-width:0;">
-                        <div id="smOsBtnLabel" style="font-size:15.5px;color:var(--text-primary);">Linux Server</div>
-                        <div id="smOsBtnSub" style="font-size:13.2px;color:#16a34a;">Active · SNMPd MIBs</div>
+                        <div id="smOsBtnLabel" style="font-size:15.5px;color:var(--text-primary);">${osInit === "Windows" ? "Windows Server" : "Linux Server"}</div>
+                        <div id="smOsBtnSub" style="font-size:13.2px;color:#16a34a;">${osInit === "Windows" ? "Active · HOST-RESOURCES MIBs" : "Active · SNMPd MIBs"}</div>
                       </span>
                     </span>
                     <span style="color:var(--text-muted);">${chevronSvg()}</span>
                   </button>
                   <div class="snmp-gselect-menu">
-                    <button type="button" class="snmp-gselect-opt active" data-sm-os="Linux" onclick="selectSnmpModalOs('Linux')">
+                    <button type="button" class="snmp-gselect-opt ${osInit !== "Windows" ? "active" : ""}" data-sm-os="Linux" onclick="selectSnmpModalOs('Linux')">
                       <span style="display:flex;align-items:center;gap:9px;">
                         <span class="icon-badge icon-vcn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/></svg></span>
                         <span><div style="font-size:15.5px;">Linux Server</div><div style="font-size:13.2px;color:var(--text-muted);">SNMPv2-MIB · HOST-RESOURCES · UCD</div></span>
                       </span>
                       <span class="status-pill status-enabled">Active</span>
                     </button>
-                    <button type="button" class="snmp-gselect-opt disabled" disabled>
+                    <button type="button" class="snmp-gselect-opt ${osInit === "Windows" ? "active" : ""}" data-sm-os="Windows" onclick="selectSnmpModalOs('Windows')">
                       <span style="display:flex;align-items:center;gap:9px;">
-                        <span class="icon-badge icon-neutral"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/></svg></span>
-                        <span><div style="font-size:15.5px;">Windows Server</div><div style="font-size:13.2px;color:var(--text-muted);">WMI / SNMP Service</div></span>
+                        <span class="icon-badge icon-gw"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg></span>
+                        <span><div style="font-size:15.5px;">Windows Server</div><div style="font-size:13.2px;color:var(--text-muted);">SNMPv2-MIB · HOST-RESOURCES · TCP/UDP</div></span>
                       </span>
-                      <span class="status-pill status-disabled">Coming Soon</span>
+                      <span class="status-pill status-enabled">Active</span>
                     </button>
                   </div>
                 </div>
@@ -14441,9 +14598,15 @@
             <input type="hidden" id="smVer" value="${escapeAttr(ver)}" />
             <div class="fw-grid-2" style="margin-bottom:12px;align-items:end;">
               <div>
-                <label class="fw-label">SNMP Version</label>
+                <label class="fw-label">Collection Mode / Auth</label>
                 <div class="snmp-vis-grid" style="grid-template-columns:1fr 1fr;">
-                  <button type="button" class="snmp-vis-card ${ver === "v3" ? "active" : ""}" data-sm-ver="v3" onclick="selectSnmpModalVer('v3')">
+                  <button type="button" class="snmp-vis-card ${ver === "exporter" ? "active" : ""}" data-sm-ver="exporter" style="display:${osInit === "Windows" ? "" : "none"};" onclick="selectSnmpModalVer('exporter')">
+                    <div>
+                      <div style="font-size:15.5px;color:var(--text-primary);">Windows Exporter</div>
+                      <div style="font-size:13.8px;color:#16a34a;">TCP 9182 · Bearer Token</div>
+                    </div>
+                  </button>
+                  <button type="button" class="snmp-vis-card ${ver === "v3" ? "active" : ""}" data-sm-ver="v3" style="display:${osInit === "Windows" ? "none" : ""};" onclick="selectSnmpModalVer('v3')">
                     <div>
                       <div style="font-size:15.5px;color:var(--text-primary);">SNMPv3 (Auth / Priv)</div>
                       <div style="font-size:13.8px;color:#16a34a;">Encrypted · Recommended</div>
@@ -14457,7 +14620,7 @@
                   </button>
                 </div>
               </div>
-              <div><label class="fw-label">SNMP UDP Port</label><input type="number" class="fw-input" id="smPort" oninput="invalidateSnmpModalAuth()" value="${escapeAttr(String(existing?.port || 161))}" /></div>
+              <div><label class="fw-label" id="smPortLabel">${ver === "exporter" ? "Exporter TCP Port" : "SNMP UDP Port"}</label><input type="number" class="fw-input" id="smPort" oninput="invalidateSnmpModalAuth()" value="${escapeAttr(String(existing?.port || (ver === "exporter" ? 9182 : 161)))}" /></div>
             </div>
 
             <div style="margin-bottom:12px;">
@@ -14479,9 +14642,34 @@
               </div>
             </div>
 
+            <div id="smExporterWrap" style="display:${ver === "exporter" ? "block" : "none"};">
+              <div class="fw-grid-2" style="margin-bottom:8px;">
+                <div>
+                  <label class="fw-label">Username (Basic Auth · Optional)</label>
+                  <input type="text" id="smExporterUser" oninput="invalidateSnmpModalAuth()" value="${escapeAttr(existing?.exporter_username || "")}" placeholder="e.g. prometheus (blank for Bearer token)" />
+                </div>
+                <div>
+                  <label class="fw-label">Password / Bearer Token</label>
+                  <input type="password" id="smExporterToken" oninput="invalidateSnmpModalAuth()" value="${escapeAttr(existing?.exporter_token ? "***" : "")}" placeholder="Basic auth password or Bearer token" />
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+                <label class="checkbox-inline"><input type="checkbox" id="smExporterTls" onchange="invalidateSnmpModalAuth()" ${existing?.exporter_tls ? "checked" : ""} /><span>Use HTTPS (TLS)</span></label>
+              </div>
+              <div style="padding:8px 10px;border-radius:6px;background:var(--bg-subtle);font-size:13.5px;color:var(--text-muted);line-height:1.45;">
+                Supports both Prometheus <code>windows_exporter</code> (HTTPS + Basic Auth <code>/metrics</code>) and N-Monitor Windows Exporter (Bearer Token <code>/metrics.json</code>).
+              </div>
+            </div>
+
             <div id="smV2Wrap" style="display:${ver === "v2c" ? "block" : "none"};">
-              <label class="fw-label">Community String</label>
-              <input type="text" id="smCommunity" oninput="invalidateSnmpModalAuth()" value="${escapeAttr(existing ? (existing.community || "***") : "public")}" />
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
+                <label class="fw-label" style="margin-bottom:0;">Community String</label>
+                <button type="button" class="btn-secondary" style="padding:3px 10px;font-size:13.2px;" onclick="generateStrongSnmpCommunity()">Generate Strong Community</button>
+              </div>
+              <input type="text" id="smCommunity" oninput="invalidateSnmpModalAuth()" value="${escapeAttr(existing ? (existing.community || "***") : "")}" placeholder="Enter community string (e.g. MySecureCommunity123)" />
+              <div id="smWinStrongAuthTip" style="display:${osInit === "Windows" ? "block" : "none"};margin-top:8px;padding:8px 10px;border-radius:6px;background:var(--bg-subtle);font-size:13.5px;color:var(--text-muted);line-height:1.45;">
+                <strong>Windows SNMPv2c Strong Auth Best Practices:</strong> Avoid <code>public</code>/<code>private</code>; use a 24+ char random Read-Only community string, restrict <code>PermittedManagers</code> to the N-Monitor server IP, and lock Windows Firewall UDP 161 to that IP only (use IPsec/VPN for untrusted WAN links).
+              </div>
             </div>
 
             <div id="smV3Wrap" style="display:${ver === "v3" ? "block" : "none"};">
@@ -14570,12 +14758,15 @@
         os_type: document.getElementById("smOs")?.value || "Linux",
         role: (document.getElementById("smRole")?.value || "Production").trim(),
         snmp_version: document.getElementById("smVer")?.value || "v3",
-        community: document.getElementById("smCommunity")?.value || "public",
+        community: (document.getElementById("smCommunity")?.value || "").trim(),
         v3_username: (document.getElementById("smV3User")?.value || "").trim(),
         v3_auth_proto: document.getElementById("smV3AuthProto")?.value || "SHA",
         v3_auth_key: document.getElementById("smV3AuthKey")?.value || "",
         v3_priv_proto: document.getElementById("smV3PrivProto")?.value || "AES128",
         v3_priv_key: document.getElementById("smV3PrivKey")?.value || "",
+        exporter_username: (document.getElementById("smExporterUser")?.value || "").trim(),
+        exporter_token: (document.getElementById("smExporterToken")?.value || "").trim(),
+        exporter_tls: !!document.getElementById("smExporterTls")?.checked,
         use_global_defaults: !!document.getElementById("smUseGlobal")?.checked,
         required_services: svcs,
         required_ports: ports,
@@ -14598,6 +14789,10 @@
         if (errEl) { errEl.textContent = "Target IP Address or FQDN is required before testing."; errEl.style.display = "block"; }
         return;
       }
+      if (payload.snmp_version === "v2c" && !payload.community) {
+        if (errEl) { errEl.textContent = "Community String is required for SNMPv2c before testing."; errEl.style.display = "block"; }
+        return;
+      }
       const timeoutSec = payload.request_timeout_sec || 30;
       const isV3 = payload.snmp_version === "v3";
       const authUser = isV3 ? (payload.v3_username || "-") : "Community";
@@ -14608,34 +14803,34 @@
       document.getElementById("snmpAuthOverlay")?.remove();
       const overlay = document.createElement("div");
       overlay.id = "snmpAuthOverlay";
-      overlay.style.cssText = "position:absolute;inset:0;z-index:50;background:rgba(15,23,42,0.72);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:24px;border-radius:14px;";
+      overlay.style.cssText = "position:absolute;inset:0;z-index:50;background:rgba(15,23,42,0.22);display:flex;align-items:center;justify-content:center;padding:24px;border-radius:14px;";
       overlay.innerHTML = `
-        <div style="width:100%;max-width:480px;background:var(--bg-card,#0f172a);border:1px solid rgba(56,189,248,0.35);border-radius:14px;padding:22px 24px;box-shadow:0 20px 50px rgba(0,0,0,0.45);display:flex;flex-direction:column;gap:14px;">
+        <div style="width:100%;max-width:480px;background:var(--bg-surface);border:1px solid var(--border-color);border-radius:12px;padding:20px 22px;box-shadow:0 16px 40px rgba(15,23,42,0.18);display:flex;flex-direction:column;gap:14px;font-weight:400;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
             <div style="display:flex;align-items:center;gap:10px;">
-              <span id="snmpAuthSpinIcon" class="snmp-spin" style="display:inline-block;width:20px;height:20px;border:2.5px solid rgba(56,189,248,0.25);border-top-color:#38bdf8;border-radius:50%;"></span>
-              <span id="snmpAuthOverlayTitle" style="font-size:18.4px;color:var(--text-primary);font-weight: 400;">Authenticating SNMP Endpoint...</span>
+              <span id="snmpAuthSpinIcon" class="snmp-spin" style="display:inline-block;width:18px;height:18px;border:2px solid var(--border-color);border-top-color:var(--accent);border-radius:50%;"></span>
+              <span id="snmpAuthOverlayTitle" style="font-size:17px;color:var(--text-primary);font-weight:400;">Authenticating SNMP Endpoint...</span>
             </div>
-            <span id="snmpAuthTimerBadge" class="color-pill pill-vcn" style="font-family:Consolas,monospace;font-size:14.4px;">0.0s / ${timeoutSec}s</span>
+            <span id="snmpAuthTimerBadge" class="color-pill pill-vcn" style="font-size:13.5px;font-weight:400;">0.0s / ${timeoutSec}s</span>
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:12px 14px;border-radius:10px;background:var(--bg-subtle);border:1px solid var(--border-color);font-size:14.9px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:12px 14px;border-radius:10px;background:var(--bg-subtle);border:1px solid var(--border-color);font-size:14.5px;">
             <div>
-              <div style="font-size:12.7px;color:var(--text-muted);margin-bottom:2px;">Destination IP : Port</div>
-              <div style="color:var(--text-primary);font-family:Consolas,monospace;">${escapeHtml(payload.host)}:${payload.port}</div>
+              <div style="font-size:12.5px;color:var(--text-muted);margin-bottom:2px;">Destination IP : Port</div>
+              <div style="color:var(--text-primary);">${escapeHtml(payload.host)}:${payload.port}</div>
             </div>
             <div>
-              <div style="font-size:12.7px;color:var(--text-muted);margin-bottom:2px;">Username</div>
-              <div style="color:var(--text-primary);font-family:Consolas,monospace;">${escapeHtml(authUser)}</div>
+              <div style="font-size:12.5px;color:var(--text-muted);margin-bottom:2px;">${isV3 ? "Username" : "Auth Mode"}</div>
+              <div style="color:var(--text-primary);">${escapeHtml(authUser)}</div>
             </div>
             <div style="grid-column:span 2;">
-              <div style="font-size:12.7px;color:var(--text-muted);margin-bottom:2px;">Auth &amp; Encryption</div>
+              <div style="font-size:12.5px;color:var(--text-muted);margin-bottom:2px;">Auth &amp; Encryption</div>
               <div style="color:var(--text-primary);">${escapeHtml(authSpec)}</div>
             </div>
           </div>
-          <div id="snmpAuthOverlayStatus" style="font-size:14.9px;color:var(--text-muted);line-height:1.45;">
-            Verifying SNMPv3 / SNMPv2c handshake and polling system MIBs...
+          <div id="snmpAuthOverlayStatus" style="font-size:14.5px;color:var(--text-muted);line-height:1.45;">
+            Verifying ${isV3 ? "SNMPv3" : "SNMPv2c"} handshake and polling system MIBs...
           </div>
-          <div id="snmpAuthOverlayActions" style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+          <div id="snmpAuthOverlayActions" style="display:flex;justify-content:flex-end;gap:8px;margin-top:2px;">
             <button type="button" class="btn-danger" id="snmpAuthCancelBtn">Cancel</button>
           </div>
         </div>
@@ -14684,7 +14879,13 @@
           const titleEl = document.getElementById("snmpAuthOverlayTitle");
           if (titleEl) { titleEl.textContent = "Authentication / Poll Failed"; titleEl.style.color = "#ef4444"; }
           const stEl = document.getElementById("snmpAuthOverlayStatus");
-          if (stEl) stEl.innerHTML = `<div class="alert-error" style="margin:0;">${escapeHtml(d.detail || "SNMP test failed.")}</div>`;
+          const rawDetail = d.detail || "SNMP test failed.";
+          const extraHint = (payload.snmp_version === "v2c" && rawDetail.toLowerCase().includes("timeout"))
+            ? " Check that the Community String matches the target agent (SNMPv2c silently drops wrong communities), UDP 161 is open, and PermittedManagers allows this server."
+            : (payload.snmp_version === "exporter" && rawDetail.toLowerCase().includes("timeout"))
+              ? ` Check that TCP ${payload.port} is open in the Windows Firewall / Cloud Security List and the Windows Exporter service is running.`
+              : "";
+          if (stEl) stEl.innerHTML = `<div class="alert-error" style="margin:0;">${escapeHtml(rawDetail + extraHint)}</div>`;
           const actEl = document.getElementById("snmpAuthOverlayActions");
           if (actEl) actEl.innerHTML = `<button type="button" class="btn-secondary" onclick="document.getElementById('snmpAuthOverlay')?.remove()">Back to Edit</button>`;
           return;

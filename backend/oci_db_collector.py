@@ -184,6 +184,32 @@ def sync_tenancy_databases(tenancy: dict) -> Dict[str, Any]:
                 except oci.exceptions.ServiceError:
                     pass
 
+                urls = getattr(adb, "connection_urls", None)
+                adb_urls = {
+                    "apex_url": getattr(urls, "apex_url", None) if urls else None,
+                    "sql_dev_web_url": getattr(urls, "sql_dev_web_url", None) if urls else None,
+                    "graph_studio_url": getattr(urls, "graph_studio_url", None) if urls else None,
+                    "oml_url": getattr(urls, "machine_learning_notebook_url", None) if urls else None,
+                    "data_transforms_url": getattr(urls, "database_transforms_url", None) if urls else None,
+                    "ords_url": getattr(urls, "ords_url", None) if urls else None,
+                    "mongo_db_url": getattr(urls, "mongo_db_url", None) if urls else None,
+                    "spatial_studio_url": getattr(urls, "spatial_studio_url", None) if urls else None,
+                    "essbase_url": getattr(urls, "essbase_url", None) if urls else None,
+                    "mcp_url": getattr(urls, "mcp_url", None) if urls else None,
+                    "a2a_url": getattr(urls, "a2a_url", None) if urls else None,
+                }
+                key_hist = [
+                    {
+                        "key_name": "Oracle-managed key" if str(getattr(kh, "id", "") or "").upper() == "ORACLE_MANAGED_KEY" else (getattr(kh, "id", "-") or "-"),
+                        "activated": _serialize_dt(getattr(kh, "time_activated", None)),
+                    }
+                    for kh in (getattr(adb, "key_history_entry", None) or [])
+                ]
+                wl_ips = list(getattr(adb, "whitelisted_ips", None) or [])
+                sub_id_adb = getattr(adb, "subnet_id", None)
+                access_type = "Virtual cloud network" if sub_id_adb else ("Allowlist" if wl_ips else "Allow secure access from everywhere")
+                contacts = [getattr(c, "email", "") for c in (getattr(adb, "customer_contacts", None) or []) if getattr(c, "email", None)]
+
                 databases.append({
                     "id": adb.id,
                     "display_name": adb.display_name or adb.db_name or "-",
@@ -191,12 +217,13 @@ def sync_tenancy_databases(tenancy: dict) -> Dict[str, Any]:
                     "service_family": "Autonomous Database",
                     "engine": workload_label,
                     "engine_version": getattr(adb, "db_version", "") or "-",
-                    "role": str(getattr(adb, "role", None) or ("Dedicated" if getattr(adb, "is_dedicated", False) else "Serverless")).title(),
+                    "role": str(getattr(adb, "role", None) or "Primary").title(),
                     "lifecycle_state": getattr(adb, "lifecycle_state", "") or "UNKNOWN",
                     "size_display": f"{compute_cnt or '-'} {compute_model} · {sto_tb or '-'} TB" if sto_tb else f"{compute_cnt or '-'} {compute_model} · {sto_gb or '-'} GB",
                     "compute_count": compute_cnt,
                     "compute_model": compute_model,
                     "storage_gb": sto_gb,
+                    "storage_tb": sto_tb,
                     "auto_scaling": bool(getattr(adb, "is_auto_scaling_enabled", False)),
                     "storage_auto_scaling": bool(getattr(adb, "is_auto_scaling_for_storage_enabled", False)),
                     "cpu_percent": cpu_pct,
@@ -206,7 +233,7 @@ def sync_tenancy_databases(tenancy: dict) -> Dict[str, Any]:
                     "port": 1522 if getattr(adb, "is_mtls_connection_required", False) else 1521,
                     "connection_strings": all_conns,
                     "mtls_required": bool(getattr(adb, "is_mtls_connection_required", False)),
-                    "whitelisted_ips": list(getattr(adb, "whitelisted_ips", None) or []),
+                    "whitelisted_ips": wl_ips,
                     "vcn_name": vcn_map.get(vcn_id, "-"),
                     "subnet_name": sub_info.get("name", "-") if sub_id else "Public / Shared",
                     "nsg_names": [nsg_map.get(nid, nid) for nid in nsg_ids],
@@ -218,6 +245,28 @@ def sync_tenancy_databases(tenancy: dict) -> Dict[str, Any]:
                         "failed_recovery_sec": getattr(adb, "failed_data_recovery_in_seconds", None),
                     },
                     "maintenance_display": getattr(adb, "autonomous_maintenance_schedule_type", "") or "REGULAR",
+                    "adb_details": {
+                        "workload_type": workload_label,
+                        "instance_type": "Always Free" if getattr(adb, "is_free_tier", False) else "Paid",
+                        "character_set": getattr(adb, "character_set", "AL32UTF8") or "AL32UTF8",
+                        "ncharacter_set": getattr(adb, "ncharacter_set", "AL16UTF16") or "AL16UTF16",
+                        "auto_start_stop": "Enabled" if getattr(adb, "scheduled_operations", None) else "Disabled",
+                        "open_mode": "Read/write" if str(getattr(adb, "open_mode", "READ_WRITE") or "READ_WRITE").upper() == "READ_WRITE" else "Read only",
+                        "dr_local": "Autonomous Data Guard" if getattr(adb, "is_local_data_guard_enabled", False) else "Backup-based",
+                        "dr_cross_region": "Enabled" if getattr(adb, "is_remote_data_guard_enabled", False) else "Not enabled",
+                        "backup_retention_days": getattr(adb, "backup_retention_period_in_days", 60) or 60,
+                        "next_long_term_backup": _serialize_dt(getattr(adb, "next_long_term_backup_time_stamp", None)),
+                        "db_management": str(getattr(adb, "database_management_status", "NOT_ENABLED") or "NOT_ENABLED").replace("_", " ").title(),
+                        "ops_insights": str(getattr(adb, "operations_insights_status", "NOT_ENABLED") or "NOT_ENABLED").replace("_", " ").title(),
+                        "data_safe": str(getattr(adb, "data_safe_status", "NOT_REGISTERED") or "NOT_REGISTERED").replace("_", " ").title(),
+                        "access_type": access_type,
+                        "acl_enabled": bool(wl_ips),
+                        "patch_level": str(getattr(adb, "autonomous_maintenance_schedule_type", "REGULAR") or "REGULAR").title(),
+                        "customer_contacts": ", ".join(contacts) if contacts else "None",
+                        "tools": adb_urls,
+                        "key_history": key_hist,
+                        "local_failover_limit_sec": getattr(adb, "local_adg_auto_failover_max_data_loss_limit", None),
+                    },
                     "backups_count": len(adb_bkps),
                     "freeform_tags": dict(getattr(adb, "freeform_tags", None) or {}),
                     "defined_tags": dict(getattr(adb, "defined_tags", None) or {}),
@@ -251,12 +300,30 @@ def sync_tenancy_databases(tenancy: dict) -> Dict[str, Any]:
                 nodes_list = []
                 try:
                     for nd in _safe_list_all(db_client.list_db_nodes, compartment_id=comp_id, db_system_id=dbs.id):
+                        priv_ip = "-"
+                        pub_ip = "-"
+                        dns_name = "-"
+                        vnic_id = getattr(nd, "vnic_id", None)
+                        if vnic_id:
+                            try:
+                                vnic_obj = vnet.get_vnic(vnic_id=vnic_id).data
+                                priv_ip = getattr(vnic_obj, "private_ip", None) or "-"
+                                pub_ip = getattr(vnic_obj, "public_ip", None) or "-"
+                                hl = getattr(vnic_obj, "hostname_label", None)
+                                dom = getattr(dbs, "domain", None)
+                                if hl and dom:
+                                    dns_name = f"{hl}.{dom}"
+                            except Exception:
+                                pass
                         nodes_list.append({
                             "id": nd.id,
                             "hostname": getattr(nd, "hostname", "") or "-",
                             "lifecycle_state": getattr(nd, "lifecycle_state", "") or "-",
                             "fault_domain": getattr(nd, "fault_domain", "") or "-",
                             "software_storage_gb": getattr(nd, "software_storage_size_in_gb", None),
+                            "private_ip": priv_ip,
+                            "public_ip": pub_ip,
+                            "dns_name": dns_name,
                         })
                 except oci.exceptions.ServiceError:
                     pass
@@ -271,6 +338,7 @@ def sync_tenancy_databases(tenancy: dict) -> Dict[str, Any]:
                 except oci.exceptions.ServiceError:
                     homes = []
 
+                base_db_list = []
                 for home in homes:
                     try:
                         h_dbs = _safe_list_all(db_client.list_databases, compartment_id=comp_id, db_home_id=home.id)
@@ -278,6 +346,14 @@ def sync_tenancy_databases(tenancy: dict) -> Dict[str, Any]:
                         h_dbs = []
                     for db_obj in h_dbs:
                         db_names.append(getattr(db_obj, "db_name", "") or "-")
+                        base_db_list.append({
+                            "id": getattr(db_obj, "id", ""),
+                            "name": getattr(db_obj, "db_name", "") or "-",
+                            "db_unique_name": getattr(db_obj, "db_unique_name", "") or "-",
+                            "state": getattr(db_obj, "lifecycle_state", "") or "-",
+                            "version": getattr(home, "db_version", "") or getattr(dbs, "version", "") or "-",
+                            "created": _serialize_dt(getattr(db_obj, "time_created", None)),
+                        })
                         try:
                             for pdb in _safe_list_all(db_client.list_pluggable_databases, database_id=db_obj.id):
                                 pdb_list.append({
@@ -331,10 +407,15 @@ def sync_tenancy_databases(tenancy: dict) -> Dict[str, Any]:
                     pass
 
                 cpu_pct = _fetch_oci_metric_latest(mon_client, comp_id, "oci_database", "CpuUtilization", "resourceId", dbs.id)
+                mem_pct = _fetch_oci_metric_latest(mon_client, comp_id, "oci_database", "MemoryUtilization", "resourceId", dbs.id)
                 sto_used = _fetch_oci_metric_latest(mon_client, comp_id, "oci_database", "StorageUsed", "resourceId", dbs.id)
 
                 ncnt = getattr(dbs, "node_count", 1) or 1
                 edition = str(getattr(dbs, "database_edition", "") or "ENTERPRISE_EDITION").replace("_", " ").title()
+                d_sto = getattr(dbs, "data_storage_size_in_gbs", None)
+                r_sto = getattr(dbs, "reco_storage_size_in_gb", None)
+                tot_sto = (int(d_sto or 0) + int(r_sto or 0)) if (d_sto is not None or r_sto is not None) else None
+                dco = getattr(dbs, "data_collection_options", None)
                 databases.append({
                     "id": dbs.id,
                     "display_name": dbs.display_name or "-",
@@ -342,16 +423,33 @@ def sync_tenancy_databases(tenancy: dict) -> Dict[str, Any]:
                     "service_family": "Base Database Service",
                     "engine": "Oracle Base DB",
                     "engine_version": getattr(dbs, "version", "") or edition,
+                    "shape_name": getattr(dbs, "shape", "-") or "-",
                     "role": f"{ncnt}-Node RAC" if ncnt > 1 else "Single Node",
                     "lifecycle_state": getattr(dbs, "lifecycle_state", "") or "UNKNOWN",
-                    "size_display": f"{getattr(dbs, 'shape', '-')} · {getattr(dbs, 'cpu_core_count', '-')} OCPU · {getattr(dbs, 'data_storage_size_in_gbs', '-')} GB",
-                    "compute_count": getattr(dbs, "cpu_core_count", None),
-                    "compute_model": "OCPU",
-                    "storage_gb": getattr(dbs, "data_storage_size_in_gbs", None),
+                    "size_display": f"{getattr(dbs, 'shape', '-')} · {getattr(dbs, 'compute_count', None) or getattr(dbs, 'cpu_core_count', '-')} ECPU · {d_sto or '-'} GB",
+                    "compute_count": getattr(dbs, "compute_count", None) or getattr(dbs, "cpu_core_count", None),
+                    "compute_model": "ECPU",
+                    "storage_gb": d_sto,
                     "auto_scaling": False,
                     "storage_auto_scaling": False,
                     "cpu_percent": cpu_pct,
+                    "memory_percent": mem_pct,
                     "storage_percent": round(sto_used, 1) if sto_used is not None else None,
+                    "base_details": {
+                        "shape": getattr(dbs, "shape", "-") or "-",
+                        "ecpu_count": getattr(dbs, "compute_count", None) or getattr(dbs, "cpu_core_count", None),
+                        "time_zone": getattr(dbs, "time_zone", "UTC") or "UTC",
+                        "edition": edition,
+                        "data_storage_gb": d_sto,
+                        "reco_storage_gb": r_sto,
+                        "total_storage_gb": tot_sto,
+                        "diagnostics_enabled": bool(getattr(dco, "is_diagnostics_events_enabled", False)) if dco else False,
+                        "hostname_prefix": getattr(dbs, "hostname", "-") or "-",
+                        "domain": getattr(dbs, "domain", "-") or "-",
+                        "scan_dns_name": getattr(dbs, "scan_dns_name", None) or "Unavailable",
+                        "databases": base_db_list,
+                        "patches_count": patches_cnt,
+                    },
                     "active_sessions": None,
                     "endpoint": getattr(dbs, "scan_dns_name", None) or getattr(dbs, "hostname", None) or "-",
                     "port": getattr(dbs, "listener_port", None) or 1521,
@@ -499,6 +597,10 @@ def sync_tenancy_databases(tenancy: dict) -> Dict[str, Any]:
                 sec_conn = getattr(full_ms, "secure_connections", None)
                 enc_det = getattr(full_ms, "encrypt_data", None)
                 del_pol = getattr(full_ms, "deletion_policy", None)
+                rest_obj = getattr(full_ms, "rest", None)
+                read_ep_obj = getattr(full_ms, "read_endpoint", None)
+                pitr_obj = getattr(bkp_pol, "pitr_policy", None) if bkp_pol else None
+                copy_pols = getattr(bkp_pol, "copy_policies", None) or [] if bkp_pol else []
 
                 cpu_pct = _fetch_oci_metric_latest(mon_client, comp_id, "oci_mysql_database", "CPUUtilization", "resourceId", ms.id)
                 mem_pct = _fetch_oci_metric_latest(mon_client, comp_id, "oci_mysql_database", "MemoryUtilization", "resourceId", ms.id)
@@ -540,6 +642,35 @@ def sync_tenancy_databases(tenancy: dict) -> Dict[str, Any]:
                     "certificate_type": getattr(sec_conn, "certificate_generation_type", "") if sec_conn else "-",
                     "encryption_key_type": getattr(enc_det, "key_generation_type", "") if enc_det else "SYSTEM",
                     "kms_key_id": getattr(enc_det, "kms_key_id", "") if enc_det else "",
+                    "mysql_details": {
+                        "time_updated": _serialize_dt(getattr(full_ms, "time_updated", None)),
+                        "access_mode": "All users" if str(getattr(full_ms, "access_mode", "")).upper() == "UNRESTRICTED" else (getattr(full_ms, "access_mode", "-") or "-"),
+                        "database_mode": "Read/write" if str(getattr(full_ms, "database_mode", "")).upper() == "READ_WRITE" else (getattr(full_ms, "database_mode", "-") or "-"),
+                        "configuration_id": getattr(full_ms, "configuration_id", "") or "-",
+                        "is_heatwave_attached": is_hw,
+                        "is_ha": is_ha,
+                        "port_x": getattr(full_ms, "port_x", None) or 33060,
+                        "rest_status": str(getattr(rest_obj, "configuration", "DISABLED") or "DISABLED").title() if rest_obj else "Disabled",
+                        "read_endpoint_enabled": bool(getattr(read_ep_obj, "is_enabled", False)) if read_ep_obj else False,
+                        "maintenance": {
+                            "window_start": getattr(maint_obj, "window_start_time", "-") if maint_obj else "-",
+                            "schedule_type": str(getattr(maint_obj, "maintenance_schedule_type", "REGULAR") or "REGULAR").title() if maint_obj else "-",
+                            "version_preference": str(getattr(maint_obj, "version_preference", "OLDEST") or "OLDEST").title() if maint_obj else "-",
+                            "version_track": str(getattr(maint_obj, "version_track_preference", "FOLLOW") or "FOLLOW").title() if maint_obj else "-",
+                            "time_scheduled": _serialize_dt(getattr(maint_obj, "time_scheduled", None)) if maint_obj else "-",
+                            "target_version": getattr(maint_obj, "target_version", "-") if maint_obj else "-",
+                        },
+                        "backup_plan": {
+                            "automatic_backups": "Enabled" if (bkp_pol and getattr(bkp_pol, "is_enabled", False)) else "Disabled",
+                            "backup_window": (getattr(bkp_pol, "window_start_time", "-") or "-") if bkp_pol else "-",
+                            "retention_days": getattr(bkp_pol, "retention_in_days", 0) if bkp_pol else 0,
+                            "pitr": "Enabled" if (pitr_obj and getattr(pitr_obj, "is_enabled", False)) else "Disabled",
+                            "soft_delete": str(getattr(bkp_pol, "soft_delete", "DISABLED") or "DISABLED").title() if bkp_pol else "Disabled",
+                            "cross_region_copy": "Enabled" if len(copy_pols) > 0 else "Disabled",
+                            "auto_backup_retention": "Enabled" if (del_pol and str(getattr(del_pol, "automatic_backup_retention", "")).upper() == "RETAIN") else "Disabled",
+                            "final_backup": "Enabled" if (del_pol and str(getattr(del_pol, "final_backup", "")).upper() != "SKIP_FINAL_BACKUP") else "Disabled",
+                        },
+                    },
                     "whitelisted_ips": [],
                     "vcn_name": vcn_map.get(vcn_id, "-"),
                     "subnet_name": sub_info.get("name", "-") if sub_id else "-",
@@ -619,20 +750,84 @@ def sync_tenancy_databases(tenancy: dict) -> Dict[str, Any]:
                 vcn_id = sub_info.get("vcn_id", "")
                 nsg_ids = list(getattr(net_det, "nsg_ids", None) or []) if net_det else []
                 primary_ip = getattr(net_det, "primary_db_endpoint_private_ip", None) or "-" if net_det else "-"
+                reader_enabled = bool(getattr(net_det, "is_reader_endpoint_enabled", False)) if net_det else False
                 sto_det = getattr(full_ps, "storage_details", None)
                 iops_val = getattr(sto_det, "iops", None) if sto_det else None
-                insts = [
-                    {
-                        "id": getattr(pi, "id", ""),
+                kms_key_id = getattr(sto_det, "kms_key_id", None) if sto_det else None
+                sto_ad = (getattr(sto_det, "availability_domain", None) if sto_det else None) or region
+
+                primary_fqdn = "-"
+                reader_fqdn = "-"
+                inst_ep_map: Dict[str, dict] = {}
+                try:
+                    conn_det = psql_client.get_connection_details(db_system_id=ps.id).data
+                    p_ep = getattr(conn_det, "primary_db_endpoint", None)
+                    if p_ep:
+                        primary_ip = getattr(p_ep, "ip_address", None) or primary_ip
+                        primary_fqdn = getattr(p_ep, "fqdn", None) or "-"
+                    r_ep = getattr(conn_det, "reader_endpoint", None)
+                    if r_ep:
+                        reader_enabled = True
+                        reader_fqdn = getattr(r_ep, "fqdn", None) or "-"
+                    for ie in (getattr(conn_det, "instance_endpoints", None) or []):
+                        iid = getattr(ie, "db_instance_id", "") or ""
+                        ep_obj = getattr(ie, "endpoint", None)
+                        if iid and ep_obj:
+                            inst_ep_map[iid] = {
+                                "ip": getattr(ep_obj, "ip_address", None) or "-",
+                                "fqdn": getattr(ep_obj, "fqdn", None) or "-",
+                            }
+                except Exception:
+                    pass
+
+                raw_insts = getattr(full_ps, "instances", None) or []
+                insts = []
+                for idx_i, pi in enumerate(raw_insts):
+                    iid = getattr(pi, "id", "") or ""
+                    ep_info = inst_ep_map.get(iid, {})
+                    insts.append({
+                        "id": iid,
                         "hostname": getattr(pi, "display_name", "") or "-",
                         "lifecycle_state": getattr(pi, "lifecycle_state", "") or "-",
-                        "availability_domain": getattr(pi, "availability_domain", "") or "-",
-                    }
-                    for pi in (getattr(full_ps, "instances", None) or [])
-                ]
+                        "type": "Primary" if idx_i == 0 else "Read Replica",
+                        "availability_domain": getattr(pi, "availability_domain", "") or sto_ad,
+                        "time_created": _serialize_dt(getattr(pi, "time_created", None)),
+                        "private_ip": ep_info.get("ip", primary_ip if idx_i == 0 else "-"),
+                        "fqdn": ep_info.get("fqdn", "-"),
+                    })
+
+                mp = getattr(full_ps, "management_policy", None)
+                bpol = getattr(mp, "backup_policy", None) if mp else None
+                bkind = str(getattr(bpol, "kind", "NONE") or "NONE") if bpol else "NONE"
+                b_enabled = bkind.upper() != "NONE"
+                b_ret = getattr(bpol, "retention_days", None) if bpol else None
+                b_copy = getattr(bpol, "copy_policy", None) if bpol else None
+                pitr_pol = getattr(mp, "pitr_policy", None) if mp else None
+                pitr_kind = str(getattr(pitr_pol, "kind", "NONE") or "NONE") if pitr_pol else "NONE"
+                pitr_enabled = pitr_kind.upper() != "NONE"
+                mw_start = str(getattr(mp, "maintenance_window_start", "") or "-") if mp else "-"
+                mw_day = mw_start.split()[0] if mw_start and mw_start != "-" else "-"
+                as_pol = getattr(mp, "autoscaling_policy", None) if mp else None
+                as_list = []
+                if as_pol:
+                    as_list.append({
+                        "name": getattr(as_pol, "display_name", None) or "Storage Autoscaling",
+                        "status": "Enabled",
+                        "policy_type": getattr(as_pol, "policy_type", None) or "STORAGE",
+                    })
 
                 cpu_pct = _fetch_oci_metric_latest(mon_client, comp_id, "oci_postgresql", "CpuUtilization", "resourceId", ps.id)
-                conns = _fetch_oci_metric_latest(mon_client, comp_id, "oci_postgresql", "ActiveConnections", "resourceId", ps.id)
+                mem_pct = _fetch_oci_metric_latest(mon_client, comp_id, "oci_postgresql", "MemoryUtilization", "resourceId", ps.id)
+                db_conns = _fetch_oci_metric_latest(mon_client, comp_id, "oci_postgresql", "Connections", "resourceId", ps.id)
+                used_sto = _fetch_oci_metric_latest(mon_client, comp_id, "oci_postgresql", "UsedStorage", "resourceId", ps.id)
+                write_lat = _fetch_oci_metric_latest(mon_client, comp_id, "oci_postgresql", "WriteLatency", "resourceId", ps.id)
+                read_lat = _fetch_oci_metric_latest(mon_client, comp_id, "oci_postgresql", "ReadLatency", "resourceId", ps.id)
+                act_sess = _fetch_oci_metric_latest(mon_client, comp_id, "oci_postgresql", "ActiveSessions", "resourceId", ps.id)
+                idle_sess = _fetch_oci_metric_latest(mon_client, comp_id, "oci_postgresql", "IdleSessions", "resourceId", ps.id)
+                long_q = _fetch_oci_metric_latest(mon_client, comp_id, "oci_postgresql", "LongRunningQueriesOverFiveMinutes", "resourceId", ps.id)
+
+                inst_cnt = getattr(full_ps, "instance_count", None) or len(insts) or 1
+                perf_tier = f"{int(iops_val // 1000)}K IOPS" if (iops_val and iops_val >= 1000) else (f"{iops_val} IOPS" if iops_val else "-")
 
                 databases.append({
                     "id": ps.id,
@@ -641,20 +836,63 @@ def sync_tenancy_databases(tenancy: dict) -> Dict[str, Any]:
                     "service_family": "OCI PostgreSQL",
                     "engine": "PostgreSQL",
                     "engine_version": getattr(full_ps, "db_version", "") or "-",
-                    "role": f"{len(insts)} Instance(s)" if len(insts) > 1 else "Primary",
+                    "shape_name": getattr(full_ps, "shape", "-") or "-",
+                    "role": "Standalone" if inst_cnt <= 1 else f"HA ({inst_cnt} nodes)",
                     "lifecycle_state": getattr(full_ps, "lifecycle_state", "") or "UNKNOWN",
                     "size_display": f"{getattr(full_ps, 'shape', '-')} · {getattr(full_ps, 'instance_ocpu_count', '-')} OCPU · {getattr(full_ps, 'instance_memory_size_in_gbs', '-')} GB RAM",
                     "compute_count": getattr(full_ps, "instance_ocpu_count", None),
+                    "memory_gb": getattr(full_ps, "instance_memory_size_in_gbs", None),
                     "compute_model": "OCPU",
                     "storage_gb": None,
-                    "auto_scaling": False,
-                    "storage_auto_scaling": True,
+                    "auto_scaling": bool(as_list),
+                    "storage_auto_scaling": bool(as_list),
                     "cpu_percent": cpu_pct,
-                    "storage_percent": None,
-                    "active_sessions": int(conns) if conns is not None else None,
+                    "memory_percent": mem_pct,
+                    "storage_percent": used_sto,
+                    "active_sessions": int(act_sess) if act_sess is not None else (int(db_conns) if db_conns is not None else None),
+                    "pg_metrics": {
+                        "cpu_utilization": cpu_pct,
+                        "db_connections": int(db_conns) if db_conns is not None else None,
+                        "memory_utilization": mem_pct,
+                        "used_storage": used_sto,
+                        "write_latency": write_lat,
+                        "read_latency": read_lat,
+                        "active_sessions": int(act_sess) if act_sess is not None else None,
+                        "idle_sessions": int(idle_sess) if idle_sess is not None else None,
+                        "long_running_queries": int(long_q) if long_q is not None else None,
+                    },
+                    "pg_details": {
+                        "performance_tier": perf_tier,
+                        "system_type": "Single node" if inst_cnt <= 1 else f"HA ({inst_cnt} nodes)",
+                        "role": "Standalone" if inst_cnt <= 1 else "Primary / Standby",
+                        "encryption_key": "Oracle-managed keys" if not kms_key_id else str(kms_key_id),
+                        "config_id": getattr(full_ps, "config_id", None) or "-",
+                        "reader_endpoint_enabled": reader_enabled,
+                        "primary_fqdn": primary_fqdn,
+                        "reader_fqdn": reader_fqdn,
+                        "time_updated": _serialize_dt(getattr(full_ps, "time_updated", None)),
+                        "management_policy": {
+                            "automatic_backups": "Enabled" if b_enabled else "Disabled",
+                            "backup_frequency": bkind.title() if b_enabled else "None",
+                            "backup_retention_days": b_ret if b_ret is not None else 0,
+                            "backup_copy": "Enabled" if b_copy else "Disabled",
+                            "backup_copy_kms": (getattr(b_copy, "kms_key_id", None) or "-") if b_copy else "-",
+                            "pitr": "Enabled" if pitr_enabled else "Disabled",
+                            "rpo_enforced": "Enabled" if pitr_enabled else "Disabled",
+                            "rpo_seconds": getattr(pitr_pol, "rpo_in_seconds", None) or 300 if pitr_pol else 300,
+                            "maintenance_day": mw_day,
+                            "maintenance_window": mw_start,
+                            "autoscaling_policies": as_list,
+                        },
+                    },
                     "endpoint": primary_ip,
                     "port": 5432,
-                    "connection_strings": {"optimized_storage_iops": str(iops_val or "-")},
+                    "connection_strings": {
+                        "Primary Endpoint": primary_ip,
+                        "Primary Endpoint FQDN": primary_fqdn,
+                        "Reader Endpoint FQDN": reader_fqdn,
+                        "Performance Tier": perf_tier,
+                    },
                     "mtls_required": False,
                     "whitelisted_ips": [],
                     "vcn_name": vcn_map.get(vcn_id, "-"),
@@ -663,7 +901,7 @@ def sync_tenancy_databases(tenancy: dict) -> Dict[str, Any]:
                     "license_model": "Open Source",
                     "data_guard_enabled": False,
                     "dataguard_details": None,
-                    "maintenance_display": "Managed",
+                    "maintenance_display": mw_start,
                     "backups_count": p_bkps_by_id.get(ps.id, 0),
                     "freeform_tags": dict(getattr(full_ps, "freeform_tags", None) or {}),
                     "defined_tags": dict(getattr(full_ps, "defined_tags", None) or {}),
@@ -671,10 +909,10 @@ def sync_tenancy_databases(tenancy: dict) -> Dict[str, Any]:
                     "compartment_id": comp_id,
                     "compartment_name": comp_name,
                     "region": region,
-                    "availability_domain": region,
+                    "availability_domain": sto_ad,
                     "tenancy_id": t_id,
                     "tenancy_name": t_name,
-                    "is_ha": len(insts) > 1,
+                    "is_ha": inst_cnt > 1,
                     "child_nodes": insts,
                 })
 

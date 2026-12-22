@@ -20,7 +20,7 @@ from aws_collector import _build_boto_session
 from oci_collector import build_oci_config
 
 from secrets_crypto import decrypt_dict_fields
-from tenant_context import TenantPath, reset_current_account_id, set_current_account_id
+from tenant_context import TenantPath, reset_current_account_id, set_current_account_id, tenant_path
 from user_auth import list_active_account_ids
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -157,7 +157,7 @@ def _build_resource_name_index() -> Dict[str, str]:
         ("connectivity_cache.json", ["ipsec_connections", "cpes", "drgs"]),
     ]
     for fname, keys in cache_files:
-        data = _load_json_safe(os.path.join(BASE_DIR, fname), {})
+        data = _load_json_safe(tenant_path(fname), {})
         if not isinstance(data, dict):
             continue
         for k in keys:
@@ -529,6 +529,9 @@ def _run_costing_sync_blocking(manual: bool = False) -> Dict[str, Any]:
 
     for t in enabled:
         t_label = str(t.get("name") or t.get("tenancy_ocid") or "Tenancy")
+        if str(t.get("private_key_pem") or "").startswith("enc:"):
+            errors.append(f"{t_label}: Workspace encryption key locked — please sign out and sign in again to unlock OCI credentials.")
+            continue
         try:
             cfg = build_oci_config(t)
             ident = oci.identity.IdentityClient(cfg)
@@ -694,9 +697,12 @@ async def sync_oci_costing(manual: bool = False) -> Dict[str, Any]:
 
 
 async def _costing_loop() -> None:
+    from secrets_crypto import is_tenant_dek_locked
     while True:
         try:
             for acct_id in list_active_account_ids():
+                if is_tenant_dek_locked(acct_id):
+                    continue
                 ctx_tok = set_current_account_id(acct_id)
                 try:
                     cache = _load_json_safe(COSTING_CACHE_FILE, {})

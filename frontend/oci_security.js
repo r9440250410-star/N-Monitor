@@ -90,9 +90,16 @@
           (securityData.iam_policies || []).length +
           (securityData.compartments || []).length
         );
+        const _notDeleted = (x) => !["DELETED", "TERMINATED"].includes(String((x && (x.lifecycle_state || x.state)) || "").toUpperCase());
+        const activeWafFws = (securityData.waf_firewalls || []).filter(_notDeleted);
+        const attachedPolIds = new Set(activeWafFws.map(w => (w.policy || {}).id).filter(Boolean));
+        const unattachedWafPols = (securityData.waf_policies || [])
+          .filter(p => p.id && !attachedPolIds.has(p.id) && _notDeleted(p))
+          .map(p => ({ ...p, load_balancer_id: "", load_balancer_name: "Not Attached", lb_logs: [], network_address_lists: [] }));
+        const allWafItems = [...activeWafFws, ...unattachedWafPols];
         const cntMap = {
-          nfw: summary.network_firewalls ?? (securityData.network_firewalls || []).length,
-          waf: summary.waf_firewalls ?? (securityData.waf_firewalls || []).length,
+          nfw: (securityData.network_firewalls || []).filter(_notDeleted).length,
+          waf: allWafItems.length,
           identity: idCount
         };
         tabsEl.innerHTML = SECURITY_TABS.map(tab => `
@@ -135,6 +142,7 @@
       const animClass = animate ? "animate-stage" : "";
       const q = secSearchFilter.trim().toLowerCase();
       const filterSec = (arr) => (arr || []).filter(x => {
+        if (["DELETED", "TERMINATED"].includes(String((x && (x.lifecycle_state || x.state)) || "").toUpperCase())) return false;
         if (secTenancyFilter !== "ALL" && x.tenancy_id !== secTenancyFilter) return false;
         const xReg = x.region || x.home_region;
         if (secRegionFilter !== "ALL" && xReg !== secRegionFilter) return false;
@@ -195,9 +203,22 @@
             </div>`;
         }).join("")}</div>`;
       } else if (activeSecTab === "waf") {
-        const items = filterSec(securityData.waf_firewalls);
+        const formatTitleCase = (val) => {
+          const s = String(val || "").trim();
+          if (!s || s === "-") return s || "-";
+          return s
+            .replace(/_/g, " ")
+            .toLowerCase()
+            .replace(/(^|\s)\S/g, (c) => c.toUpperCase());
+        };
+        const items = filterSec([
+          ...(securityData.waf_firewalls || []),
+          ...(securityData.waf_policies || [])
+            .filter(p => p.id && !(securityData.waf_firewalls || []).some(w => (w.policy || {}).id === p.id) && String(p.lifecycle_state || "").toUpperCase() !== "DELETED")
+            .map(p => ({ ...p, load_balancer_id: "", load_balancer_name: "Not Attached", lb_logs: [], network_address_lists: [] }))
+        ]);
         if (!items.length) {
-          target.innerHTML = `<div class="empty-state ${animClass}">No OCI Web Application Firewalls (WAF) found. Sync your tenancy from Settings → Accounts.</div>`;
+          target.innerHTML = `<div class="empty-state ${animClass}">No OCI Web Application Firewalls (WAF) found. Click <strong>Sync Security</strong> or check your tenancy in Settings → Accounts.</div>`;
           return;
         }
         target.innerHTML = `<div class="${animClass} vcn-group-list" style="gap:11px;">${items.map(w => {
@@ -206,21 +227,98 @@
           const curTab = secInnerTab[w.id] || "details";
           const pol = w.policy || {};
           const acRules = pol.access_control_rules || [];
+          const respAcRules = pol.response_access_control_rules || [];
           const rlRules = pol.rate_limiting_rules || [];
           const prRules = pol.protection_rules || [];
+          const respPrRules = pol.response_protection_rules || [];
           const acts = pol.actions || [];
+          const nals = w.network_address_lists || [];
+          const fwCount = w.load_balancer_id ? 1 : 0;
           const wTabBtn = (tId, label, cnt = null) => `<button type="button" class="inner-tab ${curTab === tId ? "active" : ""}" onclick="event.stopPropagation();setSecInnerTab('${escapeAttr(w.id)}','${tId}')">${tabIconSvg(tId)}<span>${label}</span>${cnt !== null ? `<span class="tab-count">${cnt}</span>` : ""}</button>`;
+          const renderCapsHtml = (caps) => {
+            if (!caps || !caps.length) return "";
+            return `<details class="fw-subcard" style="margin-top:6px;padding:8px 10px;"><summary style="cursor:pointer;font-size:14px;color:var(--text-muted);">Protection Capabilities (${caps.length})</summary><div class="table-wrap" style="margin-top:6px;"><table><thead><tr><th>Capability Name</th><th>Key</th><th>Version</th><th>Tags</th><th>Threshold</th><th>Exclusions</th><th>Action</th></tr></thead><tbody>${caps.map(pc => `<tr><td>${escapeHtml(pc.display_name || pc.key)}</td><td><code>${escapeHtml(pc.key)}</code></td><td>${escapeHtml(String(pc.version))}</td><td>${(pc.group_tags || []).map(gt => `<span class="color-pill pill-neutral" style="margin-right:3px;">${escapeHtml(gt)}</span>`).join("") || "-"}</td><td>${pc.collaborative_action_threshold ?? "-"}</td><td>${escapeHtml(pc.exclusions || "-")}</td><td>${pc.action_name ? `<span class="color-pill pill-nsg">${escapeHtml(pc.action_name)}</span>` : "-"}</td></tr>`).join("")}</tbody></table></div></details>`;
+          };
           let pHtml = "";
           if (curTab === "details") {
-            pHtml = `<div class="table-wrap"><table><thead><tr><th>WAF Name</th><th>OCID</th><th>Backend Type</th><th>Attached Load Balancer</th><th>WAF Policy</th><th>Default Access Action</th><th>Compartment</th><th>Region</th><th>Created</th><th>State</th></tr></thead><tbody><tr><td>${escapeHtml(w.display_name)}</td><td>${formatOcidCopy(w.id)}</td><td>${escapeHtml(w.backend_type)}</td><td><span class="color-pill pill-subnet">${escapeHtml(w.load_balancer_name)}</span></td><td><span class="color-pill pill-rt">${escapeHtml(pol.display_name || "-")}</span></td><td>${escapeHtml(pol.default_access_action || "-")}</td><td><span class="color-pill pill-comp">${escapeHtml(w.compartment_name)}</span></td><td>${escapeHtml(w.region)}</td><td>${escapeHtml(formatUtc(w.time_created))}</td><td>${statePillHtml(w.lifecycle_state)}</td></tr></tbody></table></div>`;
+            pHtml = `<div class="table-wrap"><table><thead><tr><th>WAF Name</th><th>OCID</th><th>Compartment</th><th>Total Attached Load Balancers</th></tr></thead><tbody><tr><td>${escapeHtml(w.display_name)}</td><td>${formatOcidCopy(w.id)}</td><td><span class="color-pill pill-comp">${escapeHtml(w.compartment_name)}</span></td><td><span class="color-pill pill-vcn">${fwCount}</span></td></tr></tbody></table></div>`;
+          } else if (curTab === "firewalls") {
+            const lbLogs = w.lb_logs || [];
+            const logRows = lbLogs.length ? lbLogs : [{ log_name: "-", log_group: "-", status: "Not Enabled" }];
+            pHtml = !w.load_balancer_id
+              ? `<div class="empty-state" style="padding:14px;">No Load Balancer or backend firewall attached.</div>`
+              : `<div class="table-wrap"><table><thead><tr><th>Firewall Name</th><th>Enforcement Point</th><th>Enforcement Point Name</th><th>Attachment State</th><th>Log Name</th><th>Log Group</th><th>Status</th></tr></thead><tbody>${logRows.map(lg => `<tr><td>${escapeHtml(w.display_name)}</td><td><span class="color-pill pill-neutral">${escapeHtml(formatTitleCase(w.backend_type || "LOAD_BALANCER"))}</span></td><td><span class="color-pill pill-subnet">${escapeHtml(w.load_balancer_name)}</span></td><td>${statePillHtml(w.lifecycle_state)}</td><td>${escapeHtml(lg.log_name)}</td><td>${lg.log_group && lg.log_group !== "-" ? `<span class="color-pill pill-comp">${escapeHtml(lg.log_group)}</span>` : "-"}</td><td><span class="status-pill ${lg.status === "Enabled" ? "status-enabled" : "status-disabled"}">${escapeHtml(lg.status)}</span></td></tr>`).join("")}</tbody></table></div>`;
           } else if (curTab === "access") {
-            pHtml = acRules.length === 0 ? `<div class="empty-state" style="padding:14px;">No Request Access Control rules configured.</div>` : `<div class="table-wrap"><table><thead><tr><th>Rule Name</th><th>Type</th><th>Action</th><th>Condition</th></tr></thead><tbody>${acRules.map(r => `<tr><td>${escapeHtml(r.name)}</td><td>${escapeHtml(r.type)}</td><td><span class="color-pill pill-vcn">${escapeHtml(r.action_name)}</span></td><td>${escapeHtml(r.condition || "-")}</td></tr>`).join("")}</tbody></table></div>`;
+            pHtml = `
+              <div style="display:flex;flex-direction:column;gap:10px;">
+                <details class="fw-subcard" style="padding:10px 12px;">
+                  <summary style="cursor:pointer;font-size:15.5px;color:var(--vcn-accent);">Request Access Control (${acRules.length})</summary>
+                  <div style="margin-top:8px;">
+                    ${acRules.length === 0 ? `<div class="empty-state" style="padding:12px;">No Request Access Control rules configured.</div>` : `<div class="table-wrap"><table><thead><tr><th>Rule Name</th><th>Type</th><th>Condition</th><th>Action</th></tr></thead><tbody>${acRules.map(r => `<tr><td>${escapeHtml(r.name)}</td><td><span class="color-pill pill-neutral">${escapeHtml(formatTitleCase(r.type))}</span></td><td><code>${escapeHtml(r.condition || "-")}</code></td><td><span class="color-pill pill-vcn">${escapeHtml(r.action_name)}</span></td></tr>`).join("")}</tbody></table></div>`}
+                  </div>
+                </details>
+                <details class="fw-subcard" style="padding:10px 12px;">
+                  <summary style="cursor:pointer;font-size:15.5px;color:var(--sec-accent);">Response Access Control (${respAcRules.length})</summary>
+                  <div style="margin-top:8px;">
+                    ${respAcRules.length === 0 ? `<div class="empty-state" style="padding:12px;">No Response Access Control rules configured.</div>` : `<div class="table-wrap"><table><thead><tr><th>Rule Name</th><th>Type</th><th>Condition</th><th>Action</th></tr></thead><tbody>${respAcRules.map(r => `<tr><td>${escapeHtml(r.name)}</td><td><span class="color-pill pill-neutral">${escapeHtml(formatTitleCase(r.type))}</span></td><td><code>${escapeHtml(r.condition || "-")}</code></td><td><span class="color-pill pill-sec">${escapeHtml(r.action_name)}</span></td></tr>`).join("")}</tbody></table></div>`}
+                  </div>
+                </details>
+              </div>`;
           } else if (curTab === "rate") {
-            pHtml = rlRules.length === 0 ? `<div class="empty-state" style="padding:14px;">No Rate Limiting rules configured.</div>` : `<div class="table-wrap"><table><thead><tr><th>Rule Name</th><th>Action</th><th>Limits</th><th>Condition</th></tr></thead><tbody>${rlRules.map(r => `<tr><td>${escapeHtml(r.name)}</td><td><span class="color-pill pill-rt">${escapeHtml(r.action_name)}</span></td><td>${(r.configurations || []).map(escapeHtml).join(", ") || "-"}</td><td>${escapeHtml(r.condition || "-")}</td></tr>`).join("")}</tbody></table></div>`;
+            pHtml = rlRules.length === 0 ? `<div class="empty-state" style="padding:14px;">No Rate Limiting rules configured.</div>` : `<div class="table-wrap"><table><thead><tr><th>Rule Name</th><th>Limits</th><th>Condition</th><th>Action Name</th></tr></thead><tbody>${rlRules.map(r => `<tr><td>${escapeHtml(r.name)}</td><td><span class="color-pill pill-subnet">${(r.configurations || []).map(escapeHtml).join(", ") || "-"}</span></td><td><code>${escapeHtml(r.condition || "-")}</code></td><td><span class="color-pill pill-rt">${escapeHtml(r.action_name || "-")}</span></td></tr>`).join("")}</tbody></table></div>`;
           } else if (curTab === "protection") {
-            pHtml = prRules.length === 0 ? `<div class="empty-state" style="padding:14px;">No Request Protection rules configured.</div>` : `<div class="table-wrap"><table><thead><tr><th>Rule Name</th><th>Action</th><th>Body Inspection</th><th>Capabilities</th></tr></thead><tbody>${prRules.map(r => `<tr><td>${escapeHtml(r.name)}</td><td><span class="color-pill pill-nsg">${escapeHtml(r.action_name)}</span></td><td>${r.is_body_inspection_enabled ? "Enabled" : "Disabled"}</td><td>${r.protection_capabilities_count}</td></tr>`).join("")}</tbody></table></div>`;
+            pHtml = `
+              <div style="display:flex;flex-direction:column;gap:10px;">
+                <details class="fw-subcard" style="padding:10px 12px;">
+                  <summary style="cursor:pointer;font-size:15.5px;color:var(--nsg-accent);">Request Protection Rules (${prRules.length})</summary>
+                  <div style="margin-top:8px;">
+                    ${prRules.length === 0 ? `<div class="empty-state" style="padding:12px;">No Request Protection rules configured.</div>` : prRules.map(r => `
+                      <div style="margin-bottom:8px;">
+                        <div class="table-wrap"><table><thead><tr><th>Rule Name</th><th>Protection Capabilities</th><th>Body Inspection</th><th>Default Action Name</th></tr></thead><tbody><tr><td>${escapeHtml(r.name)}</td><td><span class="color-pill pill-vcn">${r.protection_capabilities_count}</span></td><td><span class="status-pill ${r.is_body_inspection_enabled ? "status-enabled" : "status-disabled"}">${r.is_body_inspection_enabled ? "Enabled" : "Disabled"}</span></td><td><span class="color-pill pill-nsg">${escapeHtml(r.action_name || "-")}</span></td></tr></tbody></table></div>
+                        ${renderCapsHtml(r.protection_capabilities)}
+                      </div>
+                    `).join("")}
+                  </div>
+                </details>
+                <details class="fw-subcard" style="padding:10px 12px;">
+                  <summary style="cursor:pointer;font-size:15.5px;color:var(--rt-accent);">Response Protection Rules (${respPrRules.length})</summary>
+                  <div style="margin-top:8px;">
+                    ${respPrRules.length === 0 ? `<div class="empty-state" style="padding:12px;">No Response Protection rules configured.</div>` : respPrRules.map(r => `
+                      <div style="margin-bottom:8px;">
+                        <div class="table-wrap"><table><thead><tr><th>Rule Name</th><th>Protection Capabilities</th><th>Body Inspection</th><th>Default Action Name</th></tr></thead><tbody><tr><td>${escapeHtml(r.name)}</td><td><span class="color-pill pill-vcn">${r.protection_capabilities_count}</span></td><td><span class="status-pill ${r.is_body_inspection_enabled ? "status-enabled" : "status-disabled"}">${r.is_body_inspection_enabled ? "Enabled" : "Disabled"}</span></td><td><span class="color-pill pill-rt">${escapeHtml(r.action_name || "-")}</span></td></tr></tbody></table></div>
+                        ${renderCapsHtml(r.protection_capabilities)}
+                      </div>
+                    `).join("")}
+                  </div>
+                </details>
+              </div>`;
           } else if (curTab === "actions") {
-            pHtml = acts.length === 0 ? `<div class="empty-state" style="padding:14px;">No Policy Actions configured.</div>` : `<div class="table-wrap"><table><thead><tr><th>Action Name</th><th>Type</th></tr></thead><tbody>${acts.map(a => `<tr><td>${escapeHtml(a.name)}</td><td><span class="color-pill pill-gw">${escapeHtml(a.type)}</span></td></tr>`).join("")}</tbody></table></div>`;
+            const getRuleUsageHtml = (actName) => {
+              const items = [];
+              if (pol.default_access_action === actName) items.push({ mod: "Default Access", cls: "pill-vcn", val: "Policy Default" });
+              acRules.forEach(r => { if (r.action_name === actName) items.push({ mod: "Access Control", cls: "pill-subnet", val: r.name }); });
+              respAcRules.forEach(r => { if (r.action_name === actName) items.push({ mod: "Response Access", cls: "pill-sec", val: r.name }); });
+              rlRules.forEach(r => { if (r.action_name === actName) items.push({ mod: "Rate Limiting", cls: "pill-rt", val: r.name }); });
+              prRules.forEach(r => { if (r.action_name === actName) items.push({ mod: "Protection", cls: "pill-nsg", val: r.name }); });
+              respPrRules.forEach(r => { if (r.action_name === actName) items.push({ mod: "Response Protection", cls: "pill-comp", val: r.name }); });
+              if (!items.length) return `<span class="color-pill pill-neutral">Unused</span>`;
+              return `<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">${items.map(it => `<span style="display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:6px;background:var(--bg-subtle);border:1px solid var(--border-color);font-size:15.5px;"><span class="color-pill ${it.cls}" style="font-size:14.5px;padding:2px 9px;">${escapeHtml(it.mod)}</span><span style="color:var(--text-primary);font-size:15.5px;">${escapeHtml(it.val)}</span></span>`).join("")}</div>`;
+            };
+            pHtml = `
+              <div style="display:flex;flex-direction:column;gap:10px;">
+                <details class="fw-subcard" style="padding:10px 12px;">
+                  <summary style="cursor:pointer;font-size:15.5px;color:var(--gw-accent);">Policy Actions (${acts.length})</summary>
+                  <div style="margin-top:8px;">
+                    ${acts.length === 0 ? `<div class="empty-state" style="padding:12px;">No Policy Actions configured.</div>` : `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Rule Usage</th><th>Action Type</th></tr></thead><tbody>${acts.map(a => `<tr><td>${escapeHtml(a.name)}</td><td>${getRuleUsageHtml(a.name)}</td><td><span class="color-pill pill-gw">${escapeHtml(formatTitleCase(a.type))}</span></td></tr>`).join("")}</tbody></table></div>`}
+                  </div>
+                </details>
+                <details class="fw-subcard" style="padding:10px 12px;">
+                  <summary style="cursor:pointer;font-size:15.5px;color:var(--subnet-accent);">Network Address Lists (${nals.length})</summary>
+                  <div style="margin-top:8px;">
+                    ${nals.length === 0 ? `<div class="empty-state" style="padding:12px;">No Network Address Lists configured in this compartment.</div>` : `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Type</th><th>Addresses</th><th>State</th></tr></thead><tbody>${nals.map(n => `<tr><td>${escapeHtml(n.display_name)}</td><td><span class="color-pill pill-neutral">${escapeHtml(formatTitleCase(n.type))}</span></td><td>${escapeHtml([...(n.addresses || []), ...(n.vcn_addresses || [])].join(", ") || "-")}</td><td>${statePillHtml(n.lifecycle_state)}</td></tr>`).join("")}</tbody></table></div>`}
+                  </div>
+                </details>
+              </div>`;
           } else {
             const ft = Object.entries(w.freeform_tags || {});
             const dt = Object.entries(w.defined_tags || {});
@@ -229,11 +327,11 @@
           return `
             <div class="vcn-group-card sec-item-card ${isOpen ? "expanded" : ""}" data-sec-item="${escapeAttr(key)}">
               <button type="button" class="vcn-group-header" onclick="toggleSecItem('${escapeAttr(key)}')">
-                <div class="vcn-group-left">${chevronSvg()}${ociMonDotHtml(w.id, w.display_name, "WAF Firewall")}<span class="vcn-group-title">${escapeHtml(w.display_name)}</span><span class="color-pill pill-subnet">ALB: ${escapeHtml(w.load_balancer_name)}</span></div>
+                <div class="vcn-group-left">${chevronSvg()}${ociMonDotHtml(w.id, w.display_name, w.load_balancer_id ? "WAF Firewall" : "WAF Policy")}<span class="vcn-group-title">${escapeHtml(w.display_name)}</span><span class="color-pill ${w.load_balancer_id ? "pill-subnet" : "pill-neutral"}">ALB: ${escapeHtml(w.load_balancer_name || "Not Attached")}</span></div>
                 <div class="vcn-group-right"><span class="color-pill pill-rt">Policy: ${escapeHtml(pol.display_name || "-")}</span>${w.compartment_name && w.compartment_name !== "-" ? `<span class="color-pill pill-comp">${escapeHtml(w.compartment_name)}</span>` : ""}${w.region && w.region !== "-" ? `<span class="color-pill pill-neutral">${escapeHtml(w.region)}</span>` : ""}${statePillHtml(w.lifecycle_state)}</div>
               </button>
               <div class="vcn-group-body">
-                <div class="inner-tabs" style="margin-bottom:12px;">${wTabBtn("details", "Details")}${wTabBtn("access", "Access Control", acRules.length)}${wTabBtn("rate", "Rate Limiting", rlRules.length)}${wTabBtn("protection", "Request Protection", prRules.length)}${wTabBtn("actions", "Actions", acts.length)}${wTabBtn("tags", "Tags")}</div>
+                <div class="inner-tabs" style="margin-bottom:12px;">${wTabBtn("details", "Details")}${wTabBtn("firewalls", "Firewalls", fwCount)}${wTabBtn("access", "Access Control", acRules.length + respAcRules.length)}${wTabBtn("rate", "Rate Limiting", rlRules.length)}${wTabBtn("protection", "Protections", prRules.length + respPrRules.length)}${wTabBtn("actions", "Actions", acts.length + nals.length)}${wTabBtn("tags", "Tags")}</div>
                 <div class="tab-panel-smooth">${pHtml}</div>
               </div>
             </div>`;

@@ -47,15 +47,14 @@ def _fetch_cloudwatch_ec2_metrics(
         return {}
 
     end_time = datetime.now(timezone.utc)
-    start_time_1m = end_time - timedelta(minutes=15)
-    start_time_5m = end_time - timedelta(minutes=20)
+    start_time_1m = end_time - timedelta(hours=6)
+    start_time_5m = end_time - timedelta(hours=6)
     metric_specs = [
         ("CPUUtilization", "Average", "cpu_percent"),
-        ("NetworkIn", "Sum", "network_in_bytes"),
-        ("NetworkOut", "Sum", "network_out_bytes"),
-        ("DiskReadBytes", "Sum", "disk_read_bytes"),
-        ("DiskWriteBytes", "Sum", "disk_write_bytes"),
-        ("StatusCheckFailed", "Maximum", "status_check_failed"),
+        ("NetworkIn", "Average", "network_in_bytes"),
+        ("NetworkOut", "Average", "network_out_bytes"),
+        ("NetworkPacketsIn", "Average", "network_packets_in"),
+        ("NetworkPacketsOut", "Average", "network_packets_out"),
     ]
 
     def _run_cw_batch(batch_ids: List[str], period_sec: int, st_time: datetime) -> None:
@@ -91,12 +90,25 @@ def _fetch_cloudwatch_ec2_metrics(
                 continue
             iid, field_key = qmap[qid]
             vals = res.get("Values") or []
+            tss = res.get("Timestamps") or []
             if not vals:
                 continue
-            entry = metrics_by_id.setdefault(iid, {"metrics_updated_at": now_iso})
+            entry = metrics_by_id.setdefault(iid, {"metrics_updated_at": now_iso, "metrics_history": {}})
             if field_key not in entry:
                 val = float(vals[0])
                 entry[field_key] = round(val, 2) if field_key == "cpu_percent" else round(val, 0)
+            hist_map = entry.setdefault("metrics_history", {})
+            if field_key not in hist_map:
+                pts = []
+                for ts_obj, v_raw in zip(reversed(tss), reversed(vals)):
+                    ts_epoch = int(ts_obj.timestamp()) if hasattr(ts_obj, "timestamp") else 0
+                    pts.append({
+                        "ts": ts_epoch,
+                        "time_str": ts_obj.strftime("%Y-%m-%d %H:%M:%S") if hasattr(ts_obj, "strftime") else "",
+                        "time_short": ts_obj.strftime("%H:%M") if hasattr(ts_obj, "strftime") else "",
+                        "val": round(float(v_raw), 2) if field_key == "cpu_percent" else round(float(v_raw), 0),
+                    })
+                hist_map[field_key] = pts
 
     # Query 1-minute granularity first (for Detailed Monitoring), then fall back to 5-minute (Basic Monitoring)
     for batch_start in range(0, len(instance_ids), 80):
@@ -155,9 +167,20 @@ def _fetch_cloudwatch_ec2_metrics(
                 qid = res.get("Id", "")
                 iid_val = mem_qmap.get(qid)
                 vals = res.get("Values") or []
+                tss = res.get("Timestamps") or []
                 if iid_val and vals:
-                    entry = metrics_by_id.setdefault(iid_val, {"metrics_updated_at": now_iso})
+                    entry = metrics_by_id.setdefault(iid_val, {"metrics_updated_at": now_iso, "metrics_history": {}})
                     entry["memory_percent"] = round(float(vals[0]), 2)
+                    hist_map = entry.setdefault("metrics_history", {})
+                    hist_map["memory_percent"] = [
+                        {
+                            "ts": int(ts_obj.timestamp()) if hasattr(ts_obj, "timestamp") else 0,
+                            "time_str": ts_obj.strftime("%Y-%m-%d %H:%M:%S") if hasattr(ts_obj, "strftime") else "",
+                            "time_short": ts_obj.strftime("%H:%M") if hasattr(ts_obj, "strftime") else "",
+                            "val": round(float(v_raw), 2),
+                        }
+                        for ts_obj, v_raw in zip(reversed(tss), reversed(vals))
+                    ]
     except ClientError:
         pass
     except Exception:
